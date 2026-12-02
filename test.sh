@@ -10,8 +10,17 @@ TA_LIB=$HERE/$(basename -- "${BASH_SOURCE[0]}")
 
 case $(uname -s 2>/dev/null) in
     Darwin)               TA_HOST=macos ;;
-    MINGW*|MSYS*|CYGWIN*) TA_HOST=windows ;;
+    MINGW*|MSYS*|CYGWIN*) TA_HOST=windows; export MSYS=winsymlinks:nativestrict ;;
     *)                    TA_HOST=linux ;;
+esac
+
+#  Tools the suites need and the host may lack (llvm-dwarfdump, ffmpeg, a
+#  decoder library) can be dropped into tools/bin beside this script, or
+#  into the directory TURBOADA_TOOLS names; it goes on PATH when present.
+TA_TOOLS=${TURBOADA_TOOLS:-$TA_ROOT/tools/bin}
+case ":$PATH:" in
+    *":$TA_TOOLS:"*) ;;
+    *) [ ! -d "$TA_TOOLS" ] || { PATH=$TA_TOOLS:$PATH; export PATH; } ;;
 esac
 
 TA_TIMEOUT_DEFAULTS='acats       30   30   410
@@ -59,10 +68,10 @@ Commands:
   fuzz [CELL]         run the fuzz corpus, or one cell's directory
   gameplay [TIER] [NAME]
                       run the gameplay suite (gameplay/): its movement and
-                      fuzz tiers, or one TIER -- movement, fuzz, fun,
-                      behaviour, bench, audit or survival -- or one map,
-                      case or bench of it; all but movement and fuzz run
-                      only when named
+                      fuzz tiers and its scripted scenarios, or one TIER --
+                      movement, fuzz, fun, behaviour, bench, audit,
+                      survival or scenarios -- or one map, case, bench or
+                      scenario of it; the rest run only when named
   bench [MODE]        measure rather than test; see Benchmark modes below
   help                display this help and exit
 
@@ -128,14 +137,16 @@ The suites and what each test must do:
                 -- WITH: a.ada b.ll        files copied beside it and compiled with it
                 -- HOSTS: linux macos      hosts the test can judge; elsewhere it skips
                 -- EXPECT: error TEXT      compilation must fail, with TEXT in an error line
+                -- EXPECT: errors N        compilation must fail with exactly N error lines
                 -- EXPECT: note TEXT       TEXT must appear in a note line
                 -- EXPECT: warning TEXT    TEXT must appear in a warning line
                 -- EXPECT: no-warning      compilation must produce no warning at all
                 -- EXPECT: raise NAME      the run must end in \`Unhandled exception: NAME'
                 -- EXPECT: print TEXT      some line of the output must be exactly TEXT
-              EXPECT lines may repeat.  note is checked with error; warning,
-              no-warning and print combine with the others; error stops
-              before running; raise replaces the exit-0 rule.
+              EXPECT lines may repeat.  note and errors are checked with
+              error; warning, no-warning and print combine with the
+              others; error or errors stops before running; raise
+              replaces the exit-0 rule.
   fuzz        fuzz/CELL/NAME.ada, the feature-matrix corpus.  The first
               line says \`-- CLASS: A|B|C' (else the name's first letter):
               A and C must build, run, print PASSED and no FAILED; B is
@@ -162,7 +173,7 @@ The suites and what each test must do:
                                often a person-like bot beats each difficulty,
                                against gameplay/behaviour.tsv (on demand)
                 bench/BENCH    craft bench, one bench an item: recoil against
-                               the CoD4 weapon files, sprint, smooth (a client
+                               the reference kick table, sprint, smooth (a client
                                walk: camera jerk, pops, frame time and pacing),
                                rest, anim, speed, look and art (the remix
                                gates), each metric against gameplay/bench.tsv
@@ -173,21 +184,33 @@ The suites and what each test must do:
                                a clean end, the ledger adding up, the grade,
                                the wave reached, the first death, recruit
                                against veteran (on demand)
+                scenarios/NAME gameplay/scenarios/NAME/run.sh, a scripted
+                               scenario that builds the game itself and
+                               plays it (a build and a deterministic match,
+                               the console and the menus walked, serving
+                               across a NAT router); its exit code is its
+                               verdict, 77 a skip
+                scenarios/night_shift  the first wave against a player
+                               standing at the start, and its replay
+                               (on demand)
               Each tier's tables and verdicts land in test_results/RUN/
-              gameplay/TIER/ with report.md and report.html: heatmaps,
+              gameplay/TIER/ with report.html: heatmaps,
               distributions, and a reproduction command and replay for every
-              failure.  The game is GAME, else bin-<platform>/turboada-
-              example-game, built from turboada-example-game.ada when that is
-              newer; a game that does not answer --simulate makes every row a
-              skip, and one that does not build makes every row a failure.
+              failure.  The game is GAME, else bin-<platform>/te1, built
+              from turboada-example-game.ada when that is newer; a game
+              that does not answer --simulate makes every row a skip, and
+              one that does not build makes every row a failure (the
+              scripted scenarios build their own, and their logs land in
+              test_results/RUN/logs/gameplay/scenarios/).
 
 Every judge fails a compile that crashes (a signal, a timeout, an internal
 error, an LLVM error) whatever else it printed.
 
-A scenario script (repro/DIR/run.sh) starts
+A scenario script (repro/DIR/run.sh, or gameplay/scenarios/DIR/run.sh
+with one more ../) starts
 
     set -euo pipefail
-    . "\$(dirname -- "\${BASH_SOURCE[0]}")/../../test.sh"
+    . "\$(dirname -- "\${BASH_SOURCE[0]}")/../../testing/lib.sh"
     scenario
 
 and then has HERE (its directory), ADA83 (the compiler, absolute), WORK
@@ -226,13 +249,16 @@ Environment:
   BASELINE           baseline path (default: test.baseline; an older
                      acats.baseline is read when it is absent)
   KEEP_WORK          set to 1 to keep every test's working directory
+  TURBOADA_TOOLS     a directory of extra tools put on PATH when present
+                     (default: tools/bin beside this script): llvm-dwarfdump,
+                     ffmpeg, a decoder library, whatever the host lacks
   TAP                set to 1 to also write a TAP stream
   CI_MAX_FAILURES    failures whose logs ci prints (default: all)
   NO_ANIMATE         set to 1 to draw no progress indicators
   NO_COLOUR          set to 1 to draw no colour
 
 Gameplay environment (craft test documents each):
-  GAME               the game's command (default: bin-<platform>/turboada-example-game)
+  GAME               the game's command (default: bin-<platform>/te1)
   GAMEPLAY_MAPS      the maps directory (default: turboada-example-game-assets/maps)
   GAMEPLAY_FUZZ_SEEDS, GAMEPLAY_FUZZ_SECONDS, GAMEPLAY_FUZZ_BOTS
                      seeds per map (3), game seconds per run (60), bots per run (8)
@@ -245,8 +271,9 @@ Gameplay environment (craft test documents each):
 The caps per suite, in seconds; COMPILE_TIMEOUT, TEST_TIMEOUT and
 SCENARIO_TIMEOUT replace a column for every suite:
 $(printf '%s\n' "suite compile run item" "$TA_TIMEOUT_DEFAULTS" | awk '{ printf "  %-12s %7s %5s %6s\n", $1, $2, $3, $4 }')
-(item caps a scripted test, a repro scenario or a debug session, and an
-ACATS test, whose cap is computed from its compile, link and run caps.)
+(item caps a scripted test, a repro or gameplay scenario or a debug
+session, and an ACATS test, whose cap is computed from its compile, link
+and run caps.)
 
 Benchmark environment:
   REPEATS            timed repetitions after warmup (default: 7)
@@ -302,6 +329,83 @@ find_timeout(){
     return 1
 }
 
+
+#  host_tool NAME... prints the first of the named programs a user's machine
+#  has: on PATH, then where the stock installs put them -- LLVM_PATH and
+#  LLVM_HOME (the directory or its bin/), the Windows LLVM installers'
+#  "Program Files" / "LLVM" / "%LOCALAPPDATA%\\Programs\\LLVM" bin folders,
+#  the folder of gdb when it is on PATH (GNAT ships its binutils beside it),
+#  and the Linux and macOS distribution prefixes.  Callers pass the versioned
+#  spellings they accept (llvm-dwarfdump-18 ...) after the plain name.
+host_tool_dirs(){
+    local d
+    for d in "${LLVM_PATH:-}" "${LLVM_HOME:-}"; do
+        [ -n "$d" ] || continue
+        printf '%s\n' "$d/bin" "$d"
+    done
+    case $TA_HOST in
+        windows)
+            for d in "${ProgramFiles:-C:/Program Files}/LLVM/bin" "C:/LLVM/bin" \
+                     "${LOCALAPPDATA:-}/Programs/LLVM/bin" "${ProgramW6432:-}/LLVM/bin"; do
+                [ -n "$d" ] && printf '%s\n' "$d"
+            done
+            d=$(command -v gdb 2>/dev/null) && printf '%s\n' "$(dirname -- "$d")" ;;
+        macos)
+            printf '%s\n' /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin \
+                           /Library/Developer/CommandLineTools/usr/bin ;;
+        *)
+            for d in /usr/lib/llvm-*/bin /usr/local/llvm/bin /opt/llvm/bin; do
+                [ -d "$d" ] && printf '%s\n' "$d"
+            done ;;
+    esac
+}
+
+host_tool(){
+    local name found d
+    for name; do
+        found=$(command -v "$name" 2>/dev/null) && { printf '%s' "$found"; return 0; }
+    done
+    while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        for name; do
+            for found in "$d/$name" "$d/$name.exe"; do
+                [ -x "$found" ] && { printf '%s' "$found"; return 0; }
+            done
+        done
+    done < <(host_tool_dirs)
+    return 1
+}
+
+#  host_tool_newest NAME... prints the newest of every copy of the named
+#  programs the machine has (PATH, then host_tool_dirs), judged by the first
+#  "version N" its --version prints; a stock install with one copy is that
+#  copy.  tool_version PROGRAM prints that major number, 0 when unknown.
+tool_version(){
+    "$1" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -1 | grep . || echo 0
+}
+host_tool_newest(){
+    local name found d best='' best_version=-1 version
+    for name; do
+        while IFS= read -r found; do
+            [ -n "$found" ] || continue
+            version=$(tool_version "$found")
+            [ "$version" -gt "$best_version" ] && { best=$found; best_version=$version; }
+        done < <(command -v -a "$name" 2>/dev/null)
+    done
+    while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        for name; do
+            for found in "$d/$name" "$d/$name.exe"; do
+                [ -x "$found" ] || continue
+                version=$(tool_version "$found")
+                [ "$version" -gt "$best_version" ] && { best=$found; best_version=$version; }
+            done
+        done
+    done < <(host_tool_dirs)
+    [ -n "$best" ] && { printf '%s' "$best"; return 0; }
+    return 1
+}
+
 case ${TIMEOUT:-} in
     /*) [ -x "$TIMEOUT" ] || TIMEOUT=$(find_timeout) || TIMEOUT='' ;;
     *)  TIMEOUT=$(find_timeout) || TIMEOUT='' ;;
@@ -333,6 +437,22 @@ timeout_for(){
     esac
 }
 
+#  A Windows runtime writes CR LF; the judges compare LF.  crlf_free runs a
+#  command with its standard output stripped of CR, keeping its exit status
+#  (the status travels on fd 4, the output through tr on fd 3).  capture is
+#  the same on Windows and the plain command elsewhere; timed captures its
+#  command's output the same way on Windows when that output is not a
+#  terminal, so a scenario's $(timed run ./program) judges LF on every host.
+crlf_free(){
+    local status
+    { status=$( { { "$@"; printf '%d' "$?" >&4; } | tr -d '\r' >&3; } 4>&1 ); } 3>&1
+    return "${status:-1}"
+}
+
+capture(){
+    if [ "$TA_HOST" = windows ]; then crlf_free "$@"; else "$@"; fi
+}
+
 timed(){
     local secs=$1
     shift
@@ -341,7 +461,38 @@ timed(){
         run)     secs=${TA_T_RUN:-$(timeout_for "${TA_SUITE:-repro}" run)} ;;
         item)    secs=${TA_T_ITEM:-$(timeout_for "${TA_SUITE:-repro}" item)} ;;
     esac
-    if [ -n "${TIMEOUT:-}" ]; then "$TIMEOUT" -k "${KILL_GRACE:-5}" "$secs" "$@"; else "$@"; fi
+    if [ "$TA_HOST" = windows ] && [ ! -t 1 ]; then
+        if [ -n "${TIMEOUT:-}" ]; then crlf_free "$TIMEOUT" -k "${KILL_GRACE:-5}" "$secs" "$@"; else crlf_free "$@"; fi
+    elif [ -n "${TIMEOUT:-}" ]; then "$TIMEOUT" -k "${KILL_GRACE:-5}" "$secs" "$@"
+    else "$@"
+    fi
+}
+
+#  The C compiler a scenario builds its C parts with: $CC, else the first
+#  of cc, gcc and clang on PATH (a Windows host has gcc and clang, no cc).
+find_c_compiler(){
+    local candidate
+    for candidate in ${CC:-} cc gcc clang; do
+        command -v "$candidate" >/dev/null 2>&1 && { printf '%s\n' "$candidate"; return 0; }
+    done
+    return 1
+}
+TA_CC=$(find_c_compiler || true)
+
+#  The compiler looks for the LLVM library beside its own executable, then
+#  in TURBOADA_LLVM_LIB; a scenario that copies or links the compiler
+#  elsewhere keeps the library it was found with.
+export_llvm_library(){
+    [ -z "${TURBOADA_LLVM_LIB:-}" ] || return 0
+    local dir library
+    dir=$(dirname -- "$1")
+    for library in "$dir"/LLVM-C.dll "$dir"/libLLVM*.so* "$dir"/libLLVM*.dylib; do
+        [ -f "$library" ] || continue
+        TURBOADA_LLVM_LIB=$(abspath "$library")
+        export TURBOADA_LLVM_LIB
+        return 0
+    done
+    return 0
 }
 
 timed_out(){ [ "$1" -eq 124 ] || [ "$1" -eq 137 ]; }
@@ -373,7 +524,7 @@ acats_current(){
 #  rest are unpacked only when absent, so a working copy that keeps them in
 #  place is left untouched while a lean checkout -- the public repo, CI --
 #  fills them from the archive.
-TESTS_ZIP_SUITES="extensions project acats-bonus debug repro fuzz gameplay"
+TESTS_ZIP_SUITES="extensions project acats-bonus debug repro fuzz gameplay testing"
 
 corpus_complete(){
     acats_current || return 1
@@ -464,7 +615,8 @@ scenario(){
     HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[1]}")" && pwd)
     TA_SUITE=${TA_SUITE:-repro}
     ADA83=$(find_compiler) || ADA83=${ADA83:-$TA_ROOT/bin-$TA_HOST/ta}
-    export ADA83
+    export ADA83 TA_CC
+    export_llvm_library "$ADA83"
     work_dir "${HERE##*/}" || exit 2
 }
 
@@ -582,9 +734,9 @@ judge_headers(){
         return
     fi
 
-    if printf '%s\n' "$expect" | grep -q '^error '; then
+    if printf '%s\n' "$expect" | grep -qE '^errors? '; then
         if [ "$rc" -eq 0 ]; then
-            judged fail "compiled, but expected: $(printf '%s\n' "$expect" | grep '^error ' | head -1)"
+            judged fail "compiled, but expected: $(printf '%s\n' "$expect" | grep -E '^errors? ' | head -1)"
             return
         fi
         while IFS= read -r line; do
@@ -597,6 +749,13 @@ judge_headers(){
             grep -F -- "$line" "$dir/compile.log" | grep -q 'note:' ||
                 { judged fail "no note line contains: $line"; return; }
         done < <(printf '%s\n' "$expect" | sed -n 's/^note //p')
+        line=$(printf '%s\n' "$expect" | sed -n 's/^errors //p' | tail -1)
+        if [ -n "$line" ]; then
+            local errors
+            errors=$(grep -cE '^[^ ]+:[0-9]+:[0-9]+: error: ' "$dir/compile.log")
+            [ "$errors" -eq "$line" ] ||
+                { judged fail "expected $line errors, got $errors: $(grep -E ': error: ' "$dir/compile.log" | sed -n 2p | cut -c1-140)"; return; }
+        fi
         judged pass ''
         return
     fi
@@ -651,13 +810,14 @@ judge_extension(){
             return
         fi
     fi
-    build_program "$dir" "$name" "$src" ${fragments[@]+"${fragments[@]}"} || return 0
-
     symbol=$(ext_header "$src" SYMBOL)
     symbol_not=$(ext_header "$src" SYMBOL-NOT)
+    [ -z "$symbol$symbol_not" ] || fragments+=(-g)
+    build_program "$dir" "$name" "$src" ${fragments[@]+"${fragments[@]}"} || return 0
+
     if [ -n "$symbol$symbol_not" ]; then
-        nm_tool=$(command -v nm || command -v llvm-nm || true)
-        [ -n "$nm_tool" ] || { judged skip "symbol check needs nm, which is not on PATH"; return; }
+        nm_tool=$(host_tool nm llvm-nm llvm-nm-20 llvm-nm-19 llvm-nm-18 llvm-nm-17 llvm-nm-16 llvm-nm-15 llvm-nm-14 || true)
+        [ -n "$nm_tool" ] || { judged skip "symbol check needs nm or llvm-nm, and the host has neither"; return; }
         symbols=$("$nm_tool" "$PROGRAM" 2>/dev/null) || symbols=""
         grep -qE '[[:alnum:]]' <<<"$symbols" ||
             { judged skip "symbol check needs an unstripped binary; the linker kept no symbol table"; return; }
@@ -784,9 +944,11 @@ item_acats(){
 item_fuzz(){
     local name=$1 base=${1##*/} dir=$ITEM_DIR
     cp "$TA_ROOT/fuzz/$name.ada" "$dir/" && provide_report "$dir" || { row fuzz "$name" fail "HARNESS: cannot stage the test"; return; }
+    local flags
+    flags=$(headers FLAGS "$dir/$base.ada")
     if [ "$(fuzz_class "$dir/$base.ada")" = B ]
-    then judge_illegal "$dir" "$base" '' "$base.ada"
-    else judge_build_run "$dir" "$base.bin" "$base.ada"
+    then judge_illegal "$dir" "$base" '' $flags "$base.ada"
+    else judge_build_run "$dir" "$base.bin" $flags "$base.ada"
     fi
     row fuzz "$name" "$J_VERDICT" "$J_DETAIL"
 }
@@ -827,11 +989,6 @@ item_project(){
 
 item_gameplay(){
     local rc=0
-    if [ -f "$TA_ROOT/gameplay/$1/run.sh" ]; then
-        judge_scenario "$TA_ROOT/gameplay/$1"
-        row gameplay "$1" "$J_VERDICT" "$J_DETAIL"
-        return
-    fi
     [ -f "$TA_ROOT/craft" ] || { row gameplay "$1" skip "craft is not in the tree"; return; }
     command -v python3 >/dev/null 2>&1 || { row gameplay "$1" skip "python3 is not on PATH"; return; }
     ( cd "$TA_ROOT" && timed item ./craft test item "$1" --work "$ITEM_DIR" ) \
@@ -1463,6 +1620,7 @@ engine_setup(){
             ADA83=$(find_compiler) || die "no ta executable after building"
         fi
     fi
+    export_llvm_library "$ADA83"
 
     TA_WORK=$(mktemp -d "${TMPDIR:-/tmp}/turboada-run-XXXXXX") || die "cannot make a work directory"
     TA_REPORT_DIR=$TA_WORK/report
@@ -1537,12 +1695,6 @@ discover_suite(){
                 matches "$name" "$filter" && printf '3\trepro:%s\n' "$name"
             done ;;
         gameplay)
-            for d in gameplay/scenarios/*/; do
-                d=${d%/}
-                [[ -f $d/run.sh ]] || continue
-                name=${d#gameplay/}
-                matches "$name" "$filter" && printf '1\tgameplay:%s\n' "$name"
-            done
             if [[ -f craft ]] && command -v python3 >/dev/null 2>&1; then
                 ./craft test list "$filter"
             fi ;;
@@ -1666,10 +1818,10 @@ run_pool(){
 }
 
 gameplay_setup(){
-    local src=turboada-example-game.ada bin=bin-$TA_HOST/turboada-example-game
+    local src=turboada-example-game.ada bin=bin-$TA_HOST/te1
     TA_GAME='' TA_GAME_WHY=''
-    #  Scripted scenarios build the game themselves; the craft-driven tiers
-    #  need a probed binary, and no craft means none of those will run.
+    #  Scripted scenarios build the game themselves; the other craft-driven
+    #  tiers need a probed binary, and no craft means none of those will run.
     if [[ ! -f craft ]]; then
         TA_GAME_WHY='craft is not in the tree'
         export TA_GAME TA_GAME_WHY

@@ -31,6 +31,7 @@ package body Low_Level_IO is
       Data := Last_Send;
     end;
 end;
+with IO_Exceptions;
 package Text_IO is
   type File_Type is limited private;
   type File_Mode is (In_File, Out_File, Append_File);
@@ -40,12 +41,12 @@ package Text_IO is
   subtype Field is Integer range 0..Integer'Last;
   subtype Number_Base is Integer range 2..16;
   type Type_Set is (Lower_Case, Upper_Case);
-  Status_Error : exception;
-  Mode_Error   : exception;
-  Name_Error   : exception;
-  Use_Error    : exception;
-  Device_Error : exception;
-  End_Error    : exception;
+  Status_Error : exception renames IO_Exceptions.Status_Error;
+  Mode_Error   : exception renames IO_Exceptions.Mode_Error;
+  Name_Error   : exception renames IO_Exceptions.Name_Error;
+  Use_Error    : exception renames IO_Exceptions.Use_Error;
+  Device_Error : exception renames IO_Exceptions.Device_Error;
+  End_Error    : exception renames IO_Exceptions.End_Error;
   procedure Close (File : in out File_Type);
   function Col (File : File_Type) return Positive_Count;
   function Col return Positive_Count;
@@ -53,7 +54,7 @@ package Text_IO is
   function Current_Error return File_Type;
   function Current_Input return File_Type;
   function Current_Output return File_Type;
-  Data_Error   : exception;
+  Data_Error   : exception renames IO_Exceptions.Data_Error;
   procedure Delete (File : in out File_Type);
   function End_Of_File (File : File_Type) return Boolean;
   function End_Of_File return Boolean;
@@ -71,7 +72,7 @@ package Text_IO is
   procedure Get_Line (File : File_Type; Item : out String; Last : out Natural);
   procedure Get_Line (Item : out String; Last : out Natural);
   function Is_Open (File : File_Type) return Boolean;
-  Layout_Error : exception;
+  Layout_Error : exception renames IO_Exceptions.Layout_Error;
   function Line (File : File_Type) return Positive_Count;
   function Line return Positive_Count;
   function Line_Length (File : File_Type) return Count;
@@ -142,7 +143,7 @@ package Text_IO is
   package Float_IO is
     Default_Fore : Field := 2;
     Default_Aft  : Field := Number'Digits-1;
-    Default_Exp  : Field := 2;
+    Default_Exp  : Field := 3;
     procedure Get (File : File_Type; Item : out Number; Width : Field := 0);
     procedure Get (From : String; Item : out Number; Last : out Positive);
     procedure Get (Item : out Number; Width : Field := 0);
@@ -191,53 +192,44 @@ end;
 with System;
 package body Text_IO is
   type C_Size is range 0 .. 2 ** 63 - 1;
-  type C_Long is range -(2 ** (System.C_Long_Bits - 1)) .. 2 ** (System.C_Long_Bits - 1) - 1;
+  type C_Offset is range -(2 ** 63) .. 2 ** 63 - 1;
   type Long_Real is digits 15;
 
   function C_Fopen (Name : System.Address; Mode : System.Address) return System.Address;
-  pragma Import (C, C_Fopen, "fopen");
+  pragma Import (C, C_Fopen, "__ada_fopen");
 
   function C_Fclose (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fclose, "fclose");
+  pragma Import (C, C_Fclose, "__ada_fclose");
 
   function C_Fputc (C : Integer; Stream : System.Address) return Integer;
-  pragma Import (C, C_Fputc, "fputc");
+  pragma Import (C, C_Fputc, "__ada_fputc");
 
   function C_Fgetc (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fgetc, "fgetc");
+  pragma Import (C, C_Fgetc, "__ada_fgetc");
 
   function C_Fwrite_Raw (Pointer : System.Address; Size : C_Size; Count : C_Size; Stream : System.Address) return C_Size;
-  pragma Import (C, C_Fwrite_Raw, "fwrite");
+  pragma Import (C, C_Fwrite_Raw, "__ada_fwrite");
   function C_Fwrite (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer;
 
   function C_Fflush (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fflush, "fflush");
+  pragma Import (C, C_Fflush, "__ada_fflush");
 
   function C_Remove (Name : System.Address) return Integer;
-  pragma Import (C, C_Remove, "remove");
+  pragma Import (C, C_Remove, "__ada_remove");
 
-  function C_Ftell_Raw (Stream : System.Address) return C_Long;
-  pragma Import (C, C_Ftell_Raw, "ftell");
+  function C_Ftell_Raw (Stream : System.Address) return C_Offset;
+  pragma Import (C, C_Ftell_Raw, "__ada_ftell");
   function C_Ftell (Stream : System.Address) return Integer;
 
-  function C_Fseek_Raw (Stream : System.Address; Offset : C_Long; Whence : Integer) return Integer;
-  pragma Import (C, C_Fseek_Raw, "fseek");
+  function C_Fseek_Raw (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
+  pragma Import (C, C_Fseek_Raw, "__ada_fseek");
   function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer;
 
   function C_Tmpfile return System.Address;
-  pragma Import (C, C_Tmpfile, "tmpfile");
-
-  function C_Getenv (Name : System.Address) return System.Address;
-  pragma Import (C, C_Getenv, "getenv");
-
-  function C_Getpid return Integer;
-  pragma Import (C, C_Getpid, "getpid");
-
-  function C_Memcpy (Target : System.Address; Source : System.Address; Length : C_Size) return System.Address;
-  pragma Import (C, C_Memcpy, "memcpy");
+  pragma Import (C, C_Tmpfile, "__ada_tmpfile");
 
   function C_Fgets (Buffer : System.Address; Size : Integer; Stream : System.Address) return System.Address;
-  pragma Import (C, C_Fgets, "fgets");
+  pragma Import (C, C_Fgets, "__ada_fgets");
 
   function C_Memchr_Raw (Buffer : System.Address; Value : Integer; Length : C_Size) return System.Address;
   pragma Import (C, C_Memchr_Raw, "memchr");
@@ -283,7 +275,6 @@ package body Text_IO is
   Current_Output_Slot   :          Integer        := 2;
   Current_Error_Slot    :          Integer        := 3;
   Next_FCB              :          Integer        := 4;
-  Temporary_Serial      :          Integer        := 0;
   Null_Address          : constant System.Address := System.Null_Address;
   Put_Line_Buffer_Limit : constant Integer        := 4096;
   Get_Line_Chunk        : constant Integer        := 512;
@@ -301,7 +292,7 @@ package body Text_IO is
 
   function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer is
   begin
-    return C_Fseek_Raw (Stream, C_Long (Offset), Whence);
+    return C_Fseek_Raw (Stream, C_Offset (Offset), Whence);
   end C_Fseek;
 
   function C_Memchr (Buffer : System.Address; Value : Integer; Length : Integer) return System.Address is
@@ -399,72 +390,6 @@ package body Text_IO is
         end if;
       end loop;
     end;
-  function Open_Temporary return System.Address is
-    Mode_Text   : constant String         := 'w' & '+' & 'b' & 'D' & Character'Val (0);
-    TMP_Name    : constant String         := "TMP" & Character'Val (0);
-    TEMP_Name   : constant String         := "TEMP" & Character'Val (0);
-    TMPDIR_Name : constant String         := "TMPDIR" & Character'Val (0);
-    Prefix      : constant String         := "ta_tmp_";
-    Stream      :          System.Address := C_Tmpfile;
-    Pointer     :          System.Address;
-    Name_Buffer :          String (1..1100);
-    Last        :          Integer        := 0;
-    Length      :          Integer;
-    Ignore      :          Integer;
-    Scratch     :          System.Address;
-    procedure Append_Number (Value : Integer) is
-      Digits_Text :          String (1..12);
-      Remaining   :          Integer       := Value;
-      Count       :          Integer       := 0;
-      begin
-        if Remaining < 0 then Remaining := 0; end if;
-        loop
-          Count := Count + 1;
-          Digits_Text (Count) := Character'Val (Character'Pos ('0') + Remaining mod 10);
-          Remaining := Remaining / 10;
-          exit when Remaining = 0;
-        end loop;
-        for I in reverse 1..Count loop
-          Last := Last + 1;
-          Name_Buffer (Last) := Digits_Text (I);
-        end loop;
-      end;
-    begin
-      if Stream /= Null_Address then
-        return Stream;
-      end if;
-      Pointer := C_Getenv (TMP_Name'Address);
-      if Pointer = Null_Address then Pointer := C_Getenv (TEMP_Name'Address); end if;
-      if Pointer = Null_Address then Pointer := C_Getenv (TMPDIR_Name'Address); end if;
-      if Pointer /= Null_Address then
-        Length := C_Strlen (Pointer);
-        if Length > 0 and then Length <= 1000 then
-          Scratch := C_Memcpy (Name_Buffer'Address, Pointer, C_Size (Length));
-          Last := Length;
-        end if;
-      end if;
-      if Last = 0 then
-        Name_Buffer (1) := '.';
-        Last := 1;
-      end if;
-      Last := Last + 1;
-      Name_Buffer (Last) := '/';
-      for I in Prefix'Range loop
-        Last := Last + 1;
-        Name_Buffer (Last) := Prefix (I);
-      end loop;
-      Append_Number (C_Getpid);
-      Last := Last + 1;
-      Name_Buffer (Last) := '_';
-      Temporary_Serial := Temporary_Serial + 1;
-      Append_Number (Temporary_Serial);
-      Name_Buffer (Last + 1) := Character'Val (0);
-      Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
-      if Stream /= Null_Address then
-        Ignore := C_Remove (Name_Buffer'Address);
-      end if;
-      return Stream;
-    end;
   procedure Create (File : in out File_Type; Mode : File_Mode := Out_File; Name : String := ""; Form : String := "") is
     Table_Slot  :          Integer;
     Mode_Text   : constant String := Open_Mode_String (Mode);
@@ -488,7 +413,7 @@ package body Text_IO is
         File_Control_Blocks (Table_Slot).Name_Length := Name'Length;
         File_Control_Blocks (Table_Slot).Name (1..Name'Length) := Name;
       else
-        File_Control_Blocks (Table_Slot).Stream := Open_Temporary;
+        File_Control_Blocks (Table_Slot).Stream := C_Tmpfile;
         if File_Control_Blocks (Table_Slot).Stream = Null_Address then
           Next_FCB := Next_FCB - 1;
           raise Use_Error;
@@ -1912,7 +1837,7 @@ package body Text_IO is
               end loop;
             end if;
 
-            for Padding_Position in Exponent_Digit_Count + 1..Exp loop
+            for Padding_Position in Exponent_Digit_Count + 2..Exp loop
               Result_Length                  := Result_Length + 1;
               Result_Buffer (Result_Length) := '0';
             end loop;
@@ -2020,7 +1945,7 @@ package body Text_IO is
       return Mant;
     end;
   function Decimal_Real_Value (S : String) return Long_Real;
-  pragma Import (C, Decimal_Real_Value, "__ada_float_value");
+  pragma Import (Ada, Decimal_Real_Value, "__ada_float_value");
   function Real_Value (S : String) return Long_Real is
     Dot : Integer := 0;
     begin
@@ -2637,6 +2562,7 @@ begin
   Time_First := (Julian_Day (1901, 1, 1) - Epoch) * Day_Seconds;
   Time_Last := (Julian_Day (2099, 12, 31) - Epoch) * Day_Seconds + Day_Seconds;
 end;
+with IO_Exceptions;
 generic
   type Element_Type is private;
 package Direct_IO is
@@ -2644,13 +2570,13 @@ package Direct_IO is
   type File_Mode is (In_File, Inout_File, Out_File);
   type Count is range 0..Integer'Last;
   subtype Positive_Count is Count range 1..Count'Last;
-  Status_Error : exception;
-  Mode_Error   : exception;
-  Name_Error   : exception;
-  Use_Error    : exception;
-  Device_Error : exception;
-  End_Error    : exception;
-  Data_Error   : exception;
+  Status_Error : exception renames IO_Exceptions.Status_Error;
+  Mode_Error   : exception renames IO_Exceptions.Mode_Error;
+  Name_Error   : exception renames IO_Exceptions.Name_Error;
+  Use_Error    : exception renames IO_Exceptions.Use_Error;
+  Device_Error : exception renames IO_Exceptions.Device_Error;
+  End_Error    : exception renames IO_Exceptions.End_Error;
+  Data_Error   : exception renames IO_Exceptions.Data_Error;
   procedure Create (File : in out File_Type; Mode : File_Mode := Inout_File; Name : String := ""; Form : String := "");
   procedure Open (File : in out File_Type; Mode : File_Mode; Name : String; Form : String := "");
   procedure Close (File : in out File_Type);
@@ -2677,37 +2603,29 @@ end;
 with System;
 package body Direct_IO is
   type C_Size is range 0 .. 2 ** 63 - 1;
-  type C_Long is range -(2 ** (System.C_Long_Bits - 1)) .. 2 ** (System.C_Long_Bits - 1) - 1;
+  type C_Offset is range -(2 ** 63) .. 2 ** 63 - 1;
   function C_Fopen (Name : System.Address; Mode : System.Address) return System.Address;
-  pragma Import (C, C_Fopen, "fopen");
+  pragma Import (C, C_Fopen, "__ada_fopen");
   function C_Fclose (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fclose, "fclose");
+  pragma Import (C, C_Fclose, "__ada_fclose");
   function C_Fread_Raw (Pointer : System.Address; Size : C_Size; Count : C_Size; Stream : System.Address) return C_Size;
-  pragma Import (C, C_Fread_Raw, "fread");
+  pragma Import (C, C_Fread_Raw, "__ada_fread");
   function C_Fread (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer;
   function C_Fwrite_Raw (Pointer : System.Address; Size : C_Size; Count : C_Size; Stream : System.Address) return C_Size;
-  pragma Import (C, C_Fwrite_Raw, "fwrite");
+  pragma Import (C, C_Fwrite_Raw, "__ada_fwrite");
   function C_Fwrite (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer;
   function C_Remove (Name : System.Address) return Integer;
-  pragma Import (C, C_Remove, "remove");
-  function C_Fseek_Raw (Stream : System.Address; Offset : C_Long; Whence : Integer) return Integer;
-  pragma Import (C, C_Fseek_Raw, "fseek");
+  pragma Import (C, C_Remove, "__ada_remove");
+  function C_Fseek_Raw (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
+  pragma Import (C, C_Fseek_Raw, "__ada_fseek");
   function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer;
-  function C_Ftell_Raw (Stream : System.Address) return C_Long;
-  pragma Import (C, C_Ftell_Raw, "ftell");
+  function C_Ftell_Raw (Stream : System.Address) return C_Offset;
+  pragma Import (C, C_Ftell_Raw, "__ada_ftell");
   function C_Ftell (Stream : System.Address) return Integer;
   function C_Fflush (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fflush, "fflush");
+  pragma Import (C, C_Fflush, "__ada_fflush");
   function C_Tmpfile return System.Address;
-  pragma Import (C, C_Tmpfile, "tmpfile");
-  function C_Getenv (Name : System.Address) return System.Address;
-  pragma Import (C, C_Getenv, "getenv");
-  function C_Getpid return Integer;
-  pragma Import (C, C_Getpid, "getpid");
-  function C_Memcpy (Target : System.Address; Source : System.Address; Length : C_Size) return System.Address;
-  pragma Import (C, C_Memcpy, "memcpy");
-  function C_Strlen_Raw (Buffer : System.Address) return C_Size;
-  pragma Import (C, C_Strlen_Raw, "strlen");
+  pragma Import (C, C_Tmpfile, "__ada_tmpfile");
   Null_Address : constant System.Address := System.Null_Address;
   Seek_Set     : constant Integer        := 0;
   Seek_End     : constant Integer        := 2;
@@ -2722,7 +2640,6 @@ package body Direct_IO is
       Name        : String (1..1024);
     end record;
   File_Control_Blocks : array (1..99) of Control_Block;
-  Temporary_Serial    : Integer := 0;
   function C_Fread (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer is
   begin
     return Integer (C_Fread_Raw (Pointer, C_Size (Size), C_Size (Count), Stream));
@@ -2735,7 +2652,7 @@ package body Direct_IO is
 
   function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer is
   begin
-    return C_Fseek_Raw (Stream, C_Long (Offset), Whence);
+    return C_Fseek_Raw (Stream, C_Offset (Offset), Whence);
   end C_Fseek;
 
   function C_Ftell (Stream : System.Address) return Integer is
@@ -2802,72 +2719,6 @@ package body Direct_IO is
         File_Control_Blocks (Table_Slot).Slot := Header;
       end if;
     end;
-  function Open_Temporary return System.Address is
-    Mode_Text   : constant String         := 'w' & '+' & 'b' & 'D' & Character'Val (0);
-    TMP_Name    : constant String         := "TMP" & Character'Val (0);
-    TEMP_Name   : constant String         := "TEMP" & Character'Val (0);
-    TMPDIR_Name : constant String         := "TMPDIR" & Character'Val (0);
-    Prefix      : constant String         := "ta_tmp_";
-    Stream      :          System.Address := C_Tmpfile;
-    Pointer     :          System.Address;
-    Name_Buffer :          String (1..1100);
-    Last        :          Integer        := 0;
-    Length      :          Integer;
-    Ignore      :          Integer;
-    Scratch     :          System.Address;
-    procedure Append_Number (Value : Integer) is
-      Digits_Text :          String (1..12);
-      Remaining   :          Integer       := Value;
-      Count       :          Integer       := 0;
-      begin
-        if Remaining < 0 then Remaining := 0; end if;
-        loop
-          Count := Count + 1;
-          Digits_Text (Count) := Character'Val (Character'Pos ('0') + Remaining mod 10);
-          Remaining := Remaining / 10;
-          exit when Remaining = 0;
-        end loop;
-        for I in reverse 1..Count loop
-          Last := Last + 1;
-          Name_Buffer (Last) := Digits_Text (I);
-        end loop;
-      end;
-    begin
-      if Stream /= Null_Address then
-        return Stream;
-      end if;
-      Pointer := C_Getenv (TMP_Name'Address);
-      if Pointer = Null_Address then Pointer := C_Getenv (TEMP_Name'Address); end if;
-      if Pointer = Null_Address then Pointer := C_Getenv (TMPDIR_Name'Address); end if;
-      if Pointer /= Null_Address then
-        Length := Integer (C_Strlen_Raw (Pointer));
-        if Length > 0 and then Length <= 1000 then
-          Scratch := C_Memcpy (Name_Buffer'Address, Pointer, C_Size (Length));
-          Last := Length;
-        end if;
-      end if;
-      if Last = 0 then
-        Name_Buffer (1) := '.';
-        Last := 1;
-      end if;
-      Last := Last + 1;
-      Name_Buffer (Last) := '/';
-      for I in Prefix'Range loop
-        Last := Last + 1;
-        Name_Buffer (Last) := Prefix (I);
-      end loop;
-      Append_Number (C_Getpid);
-      Last := Last + 1;
-      Name_Buffer (Last) := '_';
-      Temporary_Serial := Temporary_Serial + 1;
-      Append_Number (Temporary_Serial);
-      Name_Buffer (Last + 1) := Character'Val (0);
-      Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
-      if Stream /= Null_Address then
-        Ignore := C_Remove (Name_Buffer'Address);
-      end if;
-      return Stream;
-    end;
   procedure Attach (File : in out File_Type; Mode : File_Mode; Name : String; Creating : Boolean) is
     Table_Slot  : Integer;
     Name_Buffer : String (1..1026);
@@ -2896,7 +2747,7 @@ package body Direct_IO is
         File_Control_Blocks (Table_Slot).Name_Length := Name'Length;
         File_Control_Blocks (Table_Slot).Name (1..Name'Length) := Name;
       else
-        File_Control_Blocks (Table_Slot).Stream := Open_Temporary;
+        File_Control_Blocks (Table_Slot).Stream := C_Tmpfile;
         if File_Control_Blocks (Table_Slot).Stream = Null_Address then raise Use_Error; end if;
         File_Control_Blocks (Table_Slot).Name_Length := 0;
       end if;
@@ -3049,18 +2900,19 @@ package body Direct_IO is
       return Count (File_Control_Blocks (Table_Slot).Index) > Element_Count (Table_Slot);
     end;
 end;
+with IO_Exceptions;
 generic
   type Element_Type is private;
 package Sequential_IO is
   type File_Type is limited private;
   type File_Mode is (In_File, Out_File);
-  Status_Error : exception;
-  Mode_Error   : exception;
-  Name_Error   : exception;
-  Use_Error    : exception;
-  Device_Error : exception;
-  End_Error    : exception;
-  Data_Error   : exception;
+  Status_Error : exception renames IO_Exceptions.Status_Error;
+  Mode_Error   : exception renames IO_Exceptions.Mode_Error;
+  Name_Error   : exception renames IO_Exceptions.Name_Error;
+  Use_Error    : exception renames IO_Exceptions.Use_Error;
+  Device_Error : exception renames IO_Exceptions.Device_Error;
+  End_Error    : exception renames IO_Exceptions.End_Error;
+  Data_Error   : exception renames IO_Exceptions.Data_Error;
   procedure Create (File : in out File_Type; Mode : File_Mode := Out_File; Name : String := ""; Form : String := "");
   procedure Open (File : in out File_Type; Mode : File_Mode; Name : String; Form : String := "");
   procedure Close (File : in out File_Type);
@@ -3082,38 +2934,30 @@ end;
 with System;
 package body Sequential_IO is
   type C_Size is range 0 .. 2 ** 63 - 1;
-  type C_Long is range -(2 ** (System.C_Long_Bits - 1)) .. 2 ** (System.C_Long_Bits - 1) - 1;
+  type C_Offset is range -(2 ** 63) .. 2 ** 63 - 1;
   function C_Fopen (Name : System.Address; Mode : System.Address) return System.Address;
-  pragma Import (C, C_Fopen, "fopen");
+  pragma Import (C, C_Fopen, "__ada_fopen");
   function C_Fclose (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fclose, "fclose");
+  pragma Import (C, C_Fclose, "__ada_fclose");
   function C_Fread_Raw (Pointer : System.Address; Size : C_Size; Count : C_Size; Stream : System.Address) return C_Size;
-  pragma Import (C, C_Fread_Raw, "fread");
+  pragma Import (C, C_Fread_Raw, "__ada_fread");
   function C_Fread (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer;
   function C_Fwrite_Raw (Pointer : System.Address; Size : C_Size; Count : C_Size; Stream : System.Address) return C_Size;
-  pragma Import (C, C_Fwrite_Raw, "fwrite");
+  pragma Import (C, C_Fwrite_Raw, "__ada_fwrite");
   function C_Fwrite (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer;
   function C_Remove (Name : System.Address) return Integer;
-  pragma Import (C, C_Remove, "remove");
-  function C_Fseek_Raw (Stream : System.Address; Offset : C_Long; Whence : Integer) return Integer;
-  pragma Import (C, C_Fseek_Raw, "fseek");
+  pragma Import (C, C_Remove, "__ada_remove");
+  function C_Fseek_Raw (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
+  pragma Import (C, C_Fseek_Raw, "__ada_fseek");
   function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer;
   function C_Fflush (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fflush, "fflush");
+  pragma Import (C, C_Fflush, "__ada_fflush");
   function C_Fgetc (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fgetc, "fgetc");
+  pragma Import (C, C_Fgetc, "__ada_fgetc");
   function C_Ungetc (C : Integer; Stream : System.Address) return Integer;
-  pragma Import (C, C_Ungetc, "ungetc");
+  pragma Import (C, C_Ungetc, "__ada_ungetc");
   function C_Tmpfile return System.Address;
-  pragma Import (C, C_Tmpfile, "tmpfile");
-  function C_Getenv (Name : System.Address) return System.Address;
-  pragma Import (C, C_Getenv, "getenv");
-  function C_Getpid return Integer;
-  pragma Import (C, C_Getpid, "getpid");
-  function C_Memcpy (Target : System.Address; Source : System.Address; Length : C_Size) return System.Address;
-  pragma Import (C, C_Memcpy, "memcpy");
-  function C_Strlen_Raw (Buffer : System.Address) return C_Size;
-  pragma Import (C, C_Strlen_Raw, "strlen");
+  pragma Import (C, C_Tmpfile, "__ada_tmpfile");
   Null_Address : constant System.Address := System.Null_Address;
   Seek_Set     : constant Integer        := 0;
   type Control_Block is record
@@ -3124,7 +2968,6 @@ package body Sequential_IO is
       Name        : String (1..1024);
     end record;
   File_Control_Blocks : array (1..99) of Control_Block;
-  Temporary_Serial    : Integer := 0;
   function C_Fread (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer is
   begin
     return Integer (C_Fread_Raw (Pointer, C_Size (Size), C_Size (Count), Stream));
@@ -3137,7 +2980,7 @@ package body Sequential_IO is
 
   function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer is
   begin
-    return C_Fseek_Raw (Stream, C_Long (Offset), Whence);
+    return C_Fseek_Raw (Stream, C_Offset (Offset), Whence);
   end C_Fseek;
 
   function Is_Open_Index (Table_Slot : Integer) return Boolean is
@@ -3158,72 +3001,6 @@ package body Sequential_IO is
         J := J + 1;
       end loop;
       Buffer (J) := Character'Val (0);
-    end;
-  function Open_Temporary return System.Address is
-    Mode_Text   : constant String         := 'w' & '+' & 'b' & 'D' & Character'Val (0);
-    TMP_Name    : constant String         := "TMP" & Character'Val (0);
-    TEMP_Name   : constant String         := "TEMP" & Character'Val (0);
-    TMPDIR_Name : constant String         := "TMPDIR" & Character'Val (0);
-    Prefix      : constant String         := "ta_tmp_";
-    Stream      :          System.Address := C_Tmpfile;
-    Pointer     :          System.Address;
-    Name_Buffer :          String (1..1100);
-    Last        :          Integer        := 0;
-    Length      :          Integer;
-    Ignore      :          Integer;
-    Scratch     :          System.Address;
-    procedure Append_Number (Value : Integer) is
-      Digits_Text :          String (1..12);
-      Remaining   :          Integer       := Value;
-      Count       :          Integer       := 0;
-      begin
-        if Remaining < 0 then Remaining := 0; end if;
-        loop
-          Count := Count + 1;
-          Digits_Text (Count) := Character'Val (Character'Pos ('0') + Remaining mod 10);
-          Remaining := Remaining / 10;
-          exit when Remaining = 0;
-        end loop;
-        for I in reverse 1..Count loop
-          Last := Last + 1;
-          Name_Buffer (Last) := Digits_Text (I);
-        end loop;
-      end;
-    begin
-      if Stream /= Null_Address then
-        return Stream;
-      end if;
-      Pointer := C_Getenv (TMP_Name'Address);
-      if Pointer = Null_Address then Pointer := C_Getenv (TEMP_Name'Address); end if;
-      if Pointer = Null_Address then Pointer := C_Getenv (TMPDIR_Name'Address); end if;
-      if Pointer /= Null_Address then
-        Length := Integer (C_Strlen_Raw (Pointer));
-        if Length > 0 and then Length <= 1000 then
-          Scratch := C_Memcpy (Name_Buffer'Address, Pointer, C_Size (Length));
-          Last := Length;
-        end if;
-      end if;
-      if Last = 0 then
-        Name_Buffer (1) := '.';
-        Last := 1;
-      end if;
-      Last := Last + 1;
-      Name_Buffer (Last) := '/';
-      for I in Prefix'Range loop
-        Last := Last + 1;
-        Name_Buffer (Last) := Prefix (I);
-      end loop;
-      Append_Number (C_Getpid);
-      Last := Last + 1;
-      Name_Buffer (Last) := '_';
-      Temporary_Serial := Temporary_Serial + 1;
-      Append_Number (Temporary_Serial);
-      Name_Buffer (Last + 1) := Character'Val (0);
-      Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
-      if Stream /= Null_Address then
-        Ignore := C_Remove (Name_Buffer'Address);
-      end if;
-      return Stream;
     end;
   procedure Attach (File : in out File_Type; Mode : File_Mode; Name : String; Creating : Boolean) is
     Table_Slot  : Integer;
@@ -3253,7 +3030,7 @@ package body Sequential_IO is
         File_Control_Blocks (Table_Slot).Name_Length := Name'Length;
         File_Control_Blocks (Table_Slot).Name (1..Name'Length) := Name;
       else
-        File_Control_Blocks (Table_Slot).Stream := Open_Temporary;
+        File_Control_Blocks (Table_Slot).Stream := C_Tmpfile;
         if File_Control_Blocks (Table_Slot).Stream = Null_Address then raise Use_Error; end if;
         File_Control_Blocks (Table_Slot).Name_Length := 0;
       end if;
@@ -3515,38 +3292,30 @@ private
 end;
 package body Stream_IO is
   type C_Size is range 0 .. 2 ** 63 - 1;
-  type C_Long is range -(2 ** (System.C_Long_Bits - 1)) .. 2 ** (System.C_Long_Bits - 1) - 1;
+  type C_Offset is range -(2 ** 63) .. 2 ** 63 - 1;
   function C_Fopen (Name : System.Address; Mode : System.Address) return System.Address;
-  pragma Import (C, C_Fopen, "fopen");
+  pragma Import (C, C_Fopen, "__ada_fopen");
   function C_Fclose (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fclose, "fclose");
+  pragma Import (C, C_Fclose, "__ada_fclose");
   function C_Fread_Raw (Pointer : System.Address; Size : C_Size; Count : C_Size; Stream : System.Address) return C_Size;
-  pragma Import (C, C_Fread_Raw, "fread");
+  pragma Import (C, C_Fread_Raw, "__ada_fread");
   function C_Fread (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer;
   function C_Fwrite_Raw (Pointer : System.Address; Size : C_Size; Count : C_Size; Stream : System.Address) return C_Size;
-  pragma Import (C, C_Fwrite_Raw, "fwrite");
+  pragma Import (C, C_Fwrite_Raw, "__ada_fwrite");
   function C_Fwrite (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer;
   function C_Remove (Name : System.Address) return Integer;
-  pragma Import (C, C_Remove, "remove");
-  function C_Fseek_Raw (Stream : System.Address; Offset : C_Long; Whence : Integer) return Integer;
-  pragma Import (C, C_Fseek_Raw, "fseek");
+  pragma Import (C, C_Remove, "__ada_remove");
+  function C_Fseek_Raw (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
+  pragma Import (C, C_Fseek_Raw, "__ada_fseek");
   function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer;
   function C_Fflush (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fflush, "fflush");
+  pragma Import (C, C_Fflush, "__ada_fflush");
   function C_Fgetc (Stream : System.Address) return Integer;
-  pragma Import (C, C_Fgetc, "fgetc");
+  pragma Import (C, C_Fgetc, "__ada_fgetc");
   function C_Ungetc (C : Integer; Stream : System.Address) return Integer;
-  pragma Import (C, C_Ungetc, "ungetc");
+  pragma Import (C, C_Ungetc, "__ada_ungetc");
   function C_Tmpfile return System.Address;
-  pragma Import (C, C_Tmpfile, "tmpfile");
-  function C_Getenv (Name : System.Address) return System.Address;
-  pragma Import (C, C_Getenv, "getenv");
-  function C_Getpid return Integer;
-  pragma Import (C, C_Getpid, "getpid");
-  function C_Memcpy (Target : System.Address; Source : System.Address; Length : C_Size) return System.Address;
-  pragma Import (C, C_Memcpy, "memcpy");
-  function C_Strlen_Raw (Buffer : System.Address) return C_Size;
-  pragma Import (C, C_Strlen_Raw, "strlen");
+  pragma Import (C, C_Tmpfile, "__ada_tmpfile");
   Null_Address : constant System.Address := System.Null_Address;
   Seek_Set     : constant Integer        := 0;
   Seek_End     : constant Integer        := 2;
@@ -3559,7 +3328,6 @@ package body Stream_IO is
       Name        : String (1..1024);
     end record;
   File_Control_Blocks : array (1..99) of Control_Block;
-  Temporary_Serial    : Integer := 0;
   function C_Fread (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer is
   begin
     return Integer (C_Fread_Raw (Pointer, C_Size (Size), C_Size (Count), Stream));
@@ -3572,7 +3340,7 @@ package body Stream_IO is
 
   function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer is
   begin
-    return C_Fseek_Raw (Stream, C_Long (Offset), Whence);
+    return C_Fseek_Raw (Stream, C_Offset (Offset), Whence);
   end C_Fseek;
 
   function Is_Open_Index (Table_Slot : Integer) return Boolean is
@@ -3592,72 +3360,6 @@ package body Stream_IO is
         J := J + 1;
       end loop;
       Buffer (J) := Character'Val (0);
-    end;
-  function Open_Temporary return System.Address is
-    Mode_Text   : constant String         := 'w' & '+' & 'b' & 'D' & Character'Val (0);
-    TMP_Name    : constant String         := "TMP" & Character'Val (0);
-    TEMP_Name   : constant String         := "TEMP" & Character'Val (0);
-    TMPDIR_Name : constant String         := "TMPDIR" & Character'Val (0);
-    Prefix      : constant String         := "ta_tmp_";
-    Stream      :          System.Address := C_Tmpfile;
-    Pointer     :          System.Address;
-    Name_Buffer :          String (1..1100);
-    Last        :          Integer        := 0;
-    Length      :          Integer;
-    Ignore      :          Integer;
-    Scratch     :          System.Address;
-    procedure Append_Number (Value : Integer) is
-      Digits_Text :          String (1..12);
-      Remaining   :          Integer       := Value;
-      Count       :          Integer       := 0;
-      begin
-        if Remaining < 0 then Remaining := 0; end if;
-        loop
-          Count := Count + 1;
-          Digits_Text (Count) := Character'Val (Character'Pos ('0') + Remaining mod 10);
-          Remaining := Remaining / 10;
-          exit when Remaining = 0;
-        end loop;
-        for I in reverse 1..Count loop
-          Last := Last + 1;
-          Name_Buffer (Last) := Digits_Text (I);
-        end loop;
-      end;
-    begin
-      if Stream /= Null_Address then
-        return Stream;
-      end if;
-      Pointer := C_Getenv (TMP_Name'Address);
-      if Pointer = Null_Address then Pointer := C_Getenv (TEMP_Name'Address); end if;
-      if Pointer = Null_Address then Pointer := C_Getenv (TMPDIR_Name'Address); end if;
-      if Pointer /= Null_Address then
-        Length := Integer (C_Strlen_Raw (Pointer));
-        if Length > 0 and then Length <= 1000 then
-          Scratch := C_Memcpy (Name_Buffer'Address, Pointer, C_Size (Length));
-          Last := Length;
-        end if;
-      end if;
-      if Last = 0 then
-        Name_Buffer (1) := '.';
-        Last := 1;
-      end if;
-      Last := Last + 1;
-      Name_Buffer (Last) := '/';
-      for I in Prefix'Range loop
-        Last := Last + 1;
-        Name_Buffer (Last) := Prefix (I);
-      end loop;
-      Append_Number (C_Getpid);
-      Last := Last + 1;
-      Name_Buffer (Last) := '_';
-      Temporary_Serial := Temporary_Serial + 1;
-      Append_Number (Temporary_Serial);
-      Name_Buffer (Last + 1) := Character'Val (0);
-      Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
-      if Stream /= Null_Address then
-        Ignore := C_Remove (Name_Buffer'Address);
-      end if;
-      return Stream;
     end;
   procedure Attach (File : in out File_Type; Mode : File_Mode; Name : String; Creating : Boolean) is
     Table_Slot  : Integer := 0;
@@ -3686,7 +3388,7 @@ package body Stream_IO is
         File_Control_Blocks (Table_Slot).Name_Length := Name'Length;
         File_Control_Blocks (Table_Slot).Name (1..Name'Length) := Name;
       else
-        File_Control_Blocks (Table_Slot).Stream := Open_Temporary;
+        File_Control_Blocks (Table_Slot).Stream := C_Tmpfile;
         if File_Control_Blocks (Table_Slot).Stream = Null_Address then raise Use_Error; end if;
         File_Control_Blocks (Table_Slot).Name_Length := 0;
       end if;
@@ -3808,5 +3510,138 @@ package body Stream_IO is
   procedure Write (File : File_Type; Item : in Stream_Element_Array) is
     begin
       Write (File_Control_Blocks (Require_Open (File)).Channel.all, Item);
+    end;
+end;
+package Stream_Storage is
+  type Storage_Stream_Type is new Root_Stream_Type with null record;
+end;
+package Stream_Storage.Bounded is
+  type Stream_Type (Max_Elements : Stream_Element_Count) is new Storage_Stream_Type with private;
+  procedure Read (Stream : in out Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset);
+  procedure Write (Stream : in out Stream_Type; Item : in Stream_Element_Array);
+  function Element_Count (Stream : Stream_Type) return Stream_Element_Count;
+  procedure Clear (Stream : in out Stream_Type);
+private
+  type Stream_Type (Max_Elements : Stream_Element_Count) is new Storage_Stream_Type with record
+      First    : Stream_Element_Offset := 1;
+      Count    : Stream_Element_Count  := 0;
+      Elements : Stream_Element_Array (1 .. Max_Elements);
+    end record;
+end;
+package body Stream_Storage.Bounded is
+  procedure Read (Stream : in out Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
+    Taken : constant Stream_Element_Count := Stream_Element_Count'Min (Stream.Count, Item'Length);
+    begin
+      Last := Item'First + Taken - 1;
+      Item (Item'First .. Last) := Stream.Elements (Stream.First .. Stream.First + Taken - 1);
+      Stream.Count := Stream.Count - Taken;
+      Stream.First := (if Stream.Count = 0 then 1 else Stream.First + Taken);
+    end;
+  procedure Write (Stream : in out Stream_Type; Item : in Stream_Element_Array) is
+    begin
+      if Item'Length > Stream.Max_Elements - Stream.Count then
+        raise Constraint_Error;
+      end if;
+      if Item'Length > Stream.Max_Elements - Stream.Count - (Stream.First - 1) then
+        Stream.Elements (1 .. Stream.Count) := Stream.Elements (Stream.First .. Stream.First + Stream.Count - 1);
+        Stream.First := 1;
+      end if;
+      Stream.Elements (Stream.First + Stream.Count .. Stream.First + Stream.Count + Item'Length - 1) := Item;
+      Stream.Count := Stream.Count + Item'Length;
+    end;
+  function Element_Count (Stream : Stream_Type) return Stream_Element_Count is
+    begin
+      return Stream.Count;
+    end;
+  procedure Clear (Stream : in out Stream_Type) is
+    begin
+      Stream.First := 1;
+      Stream.Count := 0;
+    end;
+end;
+package Stream_Storage.Unbounded is
+  type Stream_Type is new Storage_Stream_Type with private;
+  procedure Read (Stream : in out Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset);
+  procedure Write (Stream : in out Stream_Type; Item : in Stream_Element_Array);
+  function Element_Count (Stream : Stream_Type) return Stream_Element_Count;
+  procedure Clear (Stream : in out Stream_Type);
+private
+  type Elements_Access is access Stream_Element_Array;
+  type Storage is new Controlled with record
+      Elements : Elements_Access       := null;
+      First    : Stream_Element_Offset := 1;
+      Count    : Stream_Element_Count  := 0;
+    end record;
+  procedure Adjust (Object : in out Storage);
+  procedure Finalize (Object : in out Storage);
+  type Stream_Type is new Storage_Stream_Type with record
+      Held : Storage;
+    end record;
+end;
+with Unchecked_Deallocation;
+package body Stream_Storage.Unbounded is
+  procedure Release is new Unchecked_Deallocation (Stream_Element_Array, Elements_Access);
+  Least_Capacity : constant Stream_Element_Count := 256;
+  procedure Adjust (Object : in out Storage) is
+    Shared : constant Elements_Access := Object.Elements;
+    begin
+      Object.Elements := null;
+      if Object.Count > 0 then
+        Object.Elements := new Stream_Element_Array (1 .. Object.Count);
+        Object.Elements.all := Shared (Object.First .. Object.First + Object.Count - 1);
+      end if;
+      Object.First := 1;
+    end;
+  procedure Finalize (Object : in out Storage) is
+    begin
+      Release (Object.Elements);
+      Object.First := 1;
+      Object.Count := 0;
+    end;
+  procedure Read (Stream : in out Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
+    Held  : Storage renames Stream.Held;
+    Taken : constant Stream_Element_Count := Stream_Element_Count'Min (Held.Count, Item'Length);
+    begin
+      Last := Item'First + Taken - 1;
+      if Taken > 0 then
+        Item (Item'First .. Last) := Held.Elements (Held.First .. Held.First + Taken - 1);
+        Held.Count := Held.Count - Taken;
+        Held.First := (if Held.Count = 0 then 1 else Held.First + Taken);
+      end if;
+    end;
+  procedure Write (Stream : in out Stream_Type; Item : in Stream_Element_Array) is
+    Held   : Storage renames Stream.Held;
+    Needed : constant Stream_Element_Count := Held.Count + Item'Length;
+    begin
+      if Item'Length = 0 then
+        return;
+      end if;
+      if Held.Elements = null or else Needed > Held.Elements'Length then
+        declare
+          Grown : constant Elements_Access :=
+            new Stream_Element_Array (1 .. Stream_Element_Count'Max (Least_Capacity, 2 * Needed));
+        begin
+          if Held.Count > 0 then
+            Grown (1 .. Held.Count) := Held.Elements (Held.First .. Held.First + Held.Count - 1);
+          end if;
+          Release (Held.Elements);
+          Held.Elements := Grown;
+          Held.First    := 1;
+        end;
+      elsif Held.First - 1 + Needed > Held.Elements'Length then
+        Held.Elements (1 .. Held.Count) := Held.Elements (Held.First .. Held.First + Held.Count - 1);
+        Held.First := 1;
+      end if;
+      Held.Elements (Held.First + Held.Count .. Held.First + Needed - 1) := Item;
+      Held.Count := Needed;
+    end;
+  function Element_Count (Stream : Stream_Type) return Stream_Element_Count is
+    begin
+      return Stream.Held.Count;
+    end;
+  procedure Clear (Stream : in out Stream_Type) is
+    begin
+      Stream.Held.First := 1;
+      Stream.Held.Count := 0;
     end;
 end;

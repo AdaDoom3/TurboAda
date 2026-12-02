@@ -420,108 +420,247 @@ package Ada.Characters is
 end;
 package Ada.Characters.Latin_1 is
   pragma Pure;
-  NUL                  : constant Character := Character'Val (0);
-  SOH                  : constant Character := Character'Val (1);
-  STX                  : constant Character := Character'Val (2);
-  ETX                  : constant Character := Character'Val (3);
-  EOT                  : constant Character := Character'Val (4);
-  ENQ                  : constant Character := Character'Val (5);
-  ACK                  : constant Character := Character'Val (6);
-  BEL                  : constant Character := Character'Val (7);
-  BS                   : constant Character := Character'Val (8);
-  HT                   : constant Character := Character'Val (9);
-  LF                   : constant Character := Character'Val (10);
-  VT                   : constant Character := Character'Val (11);
-  FF                   : constant Character := Character'Val (12);
-  CR                   : constant Character := Character'Val (13);
-  SO                   : constant Character := Character'Val (14);
-  SI                   : constant Character := Character'Val (15);
-  DLE                  : constant Character := Character'Val (16);
-  DC1                  : constant Character := Character'Val (17);
-  DC2                  : constant Character := Character'Val (18);
-  DC3                  : constant Character := Character'Val (19);
-  DC4                  : constant Character := Character'Val (20);
-  NAK                  : constant Character := Character'Val (21);
-  SYN                  : constant Character := Character'Val (22);
-  ETB                  : constant Character := Character'Val (23);
-  CAN                  : constant Character := Character'Val (24);
-  EM                   : constant Character := Character'Val (25);
-  SUB                  : constant Character := Character'Val (26);
-  ESC                  : constant Character := Character'Val (27);
-  FS                   : constant Character := Character'Val (28);
-  GS                   : constant Character := Character'Val (29);
-  RS                   : constant Character := Character'Val (30);
-  US                   : constant Character := Character'Val (31);
-  Space                : constant Character := ' ';
-  Exclamation          : constant Character := '!';
-  Quotation            : constant Character := '"';
-  Number_Sign          : constant Character := '#';
-  Dollar_Sign          : constant Character := '$';
-  Percent_Sign         : constant Character := '%';
-  Ampersand            : constant Character := '&';
-  Apostrophe           : constant Character := ''';
-  Left_Parenthesis     : constant Character := '(';
-  Right_Parenthesis    : constant Character := ')';
-  Asterisk             : constant Character := '*';
-  Plus_Sign            : constant Character := '+';
-  Comma                : constant Character := ',';
-  Hyphen               : constant Character := '-';
-  Minus_Sign           : Character renames Hyphen;
-  Full_Stop            : constant Character := '.';
-  Solidus              : constant Character := '/';
-  Colon                : constant Character := ':';
-  Semicolon            : constant Character := ';';
-  Less_Than_Sign       : constant Character := '<';
-  Equals_Sign          : constant Character := '=';
-  Greater_Than_Sign    : constant Character := '>';
-  Question             : constant Character := '?';
-  Commercial_At        : constant Character := '@';
-  Left_Square_Bracket  : constant Character := '[';
-  Reverse_Solidus      : constant Character := '\';
-  Right_Square_Bracket : constant Character := ']';
-  Circumflex           : constant Character := '^';
-  Low_Line             : constant Character := '_';
-  Grave                : constant Character := '`';
-  LC_A                 : constant Character := 'a';
-  LC_B                 : constant Character := 'b';
-  LC_C                 : constant Character := 'c';
-  LC_D                 : constant Character := 'd';
-  LC_E                 : constant Character := 'e';
-  LC_F                 : constant Character := 'f';
-  LC_G                 : constant Character := 'g';
-  LC_H                 : constant Character := 'h';
-  LC_I                 : constant Character := 'i';
-  LC_J                 : constant Character := 'j';
-  LC_K                 : constant Character := 'k';
-  LC_L                 : constant Character := 'l';
-  LC_M                 : constant Character := 'm';
-  LC_N                 : constant Character := 'n';
-  LC_O                 : constant Character := 'o';
-  LC_P                 : constant Character := 'p';
-  LC_Q                 : constant Character := 'q';
-  LC_R                 : constant Character := 'r';
-  LC_S                 : constant Character := 's';
-  LC_T                 : constant Character := 't';
-  LC_U                 : constant Character := 'u';
-  LC_V                 : constant Character := 'v';
-  LC_W                 : constant Character := 'w';
-  LC_X                 : constant Character := 'x';
-  LC_Y                 : constant Character := 'y';
-  LC_Z                 : constant Character := 'z';
-  Left_Curly_Bracket   : constant Character := '{';
-  Vertical_Line        : constant Character := '|';
-  Right_Curly_Bracket  : constant Character := '}';
-  Tilde                : constant Character := '~';
-  DEL                  : constant Character := Character'Val (127);
+  NUL                         : constant Character := Character'Val (0);
+  SOH                         : constant Character := Character'Val (1);
+  STX                         : constant Character := Character'Val (2);
+  ETX                         : constant Character := Character'Val (3);
+  EOT                         : constant Character := Character'Val (4);
+  ENQ                         : constant Character := Character'Val (5);
+  ACK                         : constant Character := Character'Val (6);
+  BEL                         : constant Character := Character'Val (7);
+  BS                          : constant Character := Character'Val (8);
+  HT                          : constant Character := Character'Val (9);
+  LF                          : constant Character := Character'Val (10);
+  VT                          : constant Character := Character'Val (11);
+  FF                          : constant Character := Character'Val (12);
+  CR                          : constant Character := Character'Val (13);
+  SO                          : constant Character := Character'Val (14);
+  SI                          : constant Character := Character'Val (15);
+  DLE                         : constant Character := Character'Val (16);
+  DC1                         : constant Character := Character'Val (17);
+  DC2                         : constant Character := Character'Val (18);
+  DC3                         : constant Character := Character'Val (19);
+  DC4                         : constant Character := Character'Val (20);
+  NAK                         : constant Character := Character'Val (21);
+  SYN                         : constant Character := Character'Val (22);
+  ETB                         : constant Character := Character'Val (23);
+  CAN                         : constant Character := Character'Val (24);
+  EM                          : constant Character := Character'Val (25);
+  SUB                         : constant Character := Character'Val (26);
+  ESC                         : constant Character := Character'Val (27);
+  FS                          : constant Character := Character'Val (28);
+  GS                          : constant Character := Character'Val (29);
+  RS                          : constant Character := Character'Val (30);
+  US                          : constant Character := Character'Val (31);
+  Space                       : constant Character := ' ';
+  Exclamation                 : constant Character := '!';
+  Quotation                   : constant Character := '"';
+  Number_Sign                 : constant Character := '#';
+  Dollar_Sign                 : constant Character := '$';
+  Percent_Sign                : constant Character := '%';
+  Ampersand                   : constant Character := '&';
+  Apostrophe                  : constant Character := ''';
+  Left_Parenthesis            : constant Character := '(';
+  Right_Parenthesis           : constant Character := ')';
+  Asterisk                    : constant Character := '*';
+  Plus_Sign                   : constant Character := '+';
+  Comma                       : constant Character := ',';
+  Hyphen                      : constant Character := '-';
+  Minus_Sign                  : Character renames Hyphen;
+  Full_Stop                   : constant Character := '.';
+  Solidus                     : constant Character := '/';
+  Colon                       : constant Character := ':';
+  Semicolon                   : constant Character := ';';
+  Less_Than_Sign              : constant Character := '<';
+  Equals_Sign                 : constant Character := '=';
+  Greater_Than_Sign           : constant Character := '>';
+  Question                    : constant Character := '?';
+  Commercial_At               : constant Character := '@';
+  Left_Square_Bracket         : constant Character := '[';
+  Reverse_Solidus             : constant Character := '\';
+  Right_Square_Bracket        : constant Character := ']';
+  Circumflex                  : constant Character := '^';
+  Low_Line                    : constant Character := '_';
+  Grave                       : constant Character := '`';
+  LC_A                        : constant Character := 'a';
+  LC_B                        : constant Character := 'b';
+  LC_C                        : constant Character := 'c';
+  LC_D                        : constant Character := 'd';
+  LC_E                        : constant Character := 'e';
+  LC_F                        : constant Character := 'f';
+  LC_G                        : constant Character := 'g';
+  LC_H                        : constant Character := 'h';
+  LC_I                        : constant Character := 'i';
+  LC_J                        : constant Character := 'j';
+  LC_K                        : constant Character := 'k';
+  LC_L                        : constant Character := 'l';
+  LC_M                        : constant Character := 'm';
+  LC_N                        : constant Character := 'n';
+  LC_O                        : constant Character := 'o';
+  LC_P                        : constant Character := 'p';
+  LC_Q                        : constant Character := 'q';
+  LC_R                        : constant Character := 'r';
+  LC_S                        : constant Character := 's';
+  LC_T                        : constant Character := 't';
+  LC_U                        : constant Character := 'u';
+  LC_V                        : constant Character := 'v';
+  LC_W                        : constant Character := 'w';
+  LC_X                        : constant Character := 'x';
+  LC_Y                        : constant Character := 'y';
+  LC_Z                        : constant Character := 'z';
+  Left_Curly_Bracket          : constant Character := '{';
+  Vertical_Line               : constant Character := '|';
+  Right_Curly_Bracket         : constant Character := '}';
+  Tilde                       : constant Character := '~';
+  DEL                         : constant Character := Character'Val (127);
+  Reserved_128                : constant Character := Character'Val (128);
+  Reserved_129                : constant Character := Character'Val (129);
+  BPH                         : constant Character := Character'Val (130);
+  NBH                         : constant Character := Character'Val (131);
+  Reserved_132                : constant Character := Character'Val (132);
+  NEL                         : constant Character := Character'Val (133);
+  SSA                         : constant Character := Character'Val (134);
+  ESA                         : constant Character := Character'Val (135);
+  HTS                         : constant Character := Character'Val (136);
+  HTJ                         : constant Character := Character'Val (137);
+  VTS                         : constant Character := Character'Val (138);
+  PLD                         : constant Character := Character'Val (139);
+  PLU                         : constant Character := Character'Val (140);
+  RI                          : constant Character := Character'Val (141);
+  SS2                         : constant Character := Character'Val (142);
+  SS3                         : constant Character := Character'Val (143);
+  DCS                         : constant Character := Character'Val (144);
+  PU1                         : constant Character := Character'Val (145);
+  PU2                         : constant Character := Character'Val (146);
+  STS                         : constant Character := Character'Val (147);
+  CCH                         : constant Character := Character'Val (148);
+  MW                          : constant Character := Character'Val (149);
+  SPA                         : constant Character := Character'Val (150);
+  EPA                         : constant Character := Character'Val (151);
+  SOS                         : constant Character := Character'Val (152);
+  Reserved_153                : constant Character := Character'Val (153);
+  SCI                         : constant Character := Character'Val (154);
+  CSI                         : constant Character := Character'Val (155);
+  ST                          : constant Character := Character'Val (156);
+  OSC                         : constant Character := Character'Val (157);
+  PM                          : constant Character := Character'Val (158);
+  APC                         : constant Character := Character'Val (159);
+  No_Break_Space              : constant Character := Character'Val (160);
+  NBSP                        : Character renames No_Break_Space;
+  Inverted_Exclamation        : constant Character := Character'Val (161);
+  Cent_Sign                   : constant Character := Character'Val (162);
+  Pound_Sign                  : constant Character := Character'Val (163);
+  Currency_Sign               : constant Character := Character'Val (164);
+  Yen_Sign                    : constant Character := Character'Val (165);
+  Broken_Bar                  : constant Character := Character'Val (166);
+  Section_Sign                : constant Character := Character'Val (167);
+  Diaeresis                   : constant Character := Character'Val (168);
+  Copyright_Sign              : constant Character := Character'Val (169);
+  Feminine_Ordinal_Indicator  : constant Character := Character'Val (170);
+  Left_Angle_Quotation        : constant Character := Character'Val (171);
+  Not_Sign                    : constant Character := Character'Val (172);
+  Soft_Hyphen                 : constant Character := Character'Val (173);
+  Registered_Trade_Mark_Sign  : constant Character := Character'Val (174);
+  Macron                      : constant Character := Character'Val (175);
+  Degree_Sign                 : constant Character := Character'Val (176);
+  Ring_Above                  : Character renames Degree_Sign;
+  Plus_Minus_Sign             : constant Character := Character'Val (177);
+  Superscript_Two             : constant Character := Character'Val (178);
+  Superscript_Three           : constant Character := Character'Val (179);
+  Acute                       : constant Character := Character'Val (180);
+  Micro_Sign                  : constant Character := Character'Val (181);
+  Pilcrow_Sign                : constant Character := Character'Val (182);
+  Paragraph_Sign              : Character renames Pilcrow_Sign;
+  Middle_Dot                  : constant Character := Character'Val (183);
+  Cedilla                     : constant Character := Character'Val (184);
+  Superscript_One             : constant Character := Character'Val (185);
+  Masculine_Ordinal_Indicator : constant Character := Character'Val (186);
+  Right_Angle_Quotation       : constant Character := Character'Val (187);
+  Fraction_One_Quarter        : constant Character := Character'Val (188);
+  Fraction_One_Half           : constant Character := Character'Val (189);
+  Fraction_Three_Quarters     : constant Character := Character'Val (190);
+  Inverted_Question           : constant Character := Character'Val (191);
+  UC_A_Grave                  : constant Character := Character'Val (192);
+  UC_A_Acute                  : constant Character := Character'Val (193);
+  UC_A_Circumflex             : constant Character := Character'Val (194);
+  UC_A_Tilde                  : constant Character := Character'Val (195);
+  UC_A_Diaeresis              : constant Character := Character'Val (196);
+  UC_A_Ring                   : constant Character := Character'Val (197);
+  UC_AE_Diphthong             : constant Character := Character'Val (198);
+  UC_C_Cedilla                : constant Character := Character'Val (199);
+  UC_E_Grave                  : constant Character := Character'Val (200);
+  UC_E_Acute                  : constant Character := Character'Val (201);
+  UC_E_Circumflex             : constant Character := Character'Val (202);
+  UC_E_Diaeresis              : constant Character := Character'Val (203);
+  UC_I_Grave                  : constant Character := Character'Val (204);
+  UC_I_Acute                  : constant Character := Character'Val (205);
+  UC_I_Circumflex             : constant Character := Character'Val (206);
+  UC_I_Diaeresis              : constant Character := Character'Val (207);
+  UC_Icelandic_Eth            : constant Character := Character'Val (208);
+  UC_N_Tilde                  : constant Character := Character'Val (209);
+  UC_O_Grave                  : constant Character := Character'Val (210);
+  UC_O_Acute                  : constant Character := Character'Val (211);
+  UC_O_Circumflex             : constant Character := Character'Val (212);
+  UC_O_Tilde                  : constant Character := Character'Val (213);
+  UC_O_Diaeresis              : constant Character := Character'Val (214);
+  Multiplication_Sign         : constant Character := Character'Val (215);
+  UC_O_Oblique_Stroke         : constant Character := Character'Val (216);
+  UC_U_Grave                  : constant Character := Character'Val (217);
+  UC_U_Acute                  : constant Character := Character'Val (218);
+  UC_U_Circumflex             : constant Character := Character'Val (219);
+  UC_U_Diaeresis              : constant Character := Character'Val (220);
+  UC_Y_Acute                  : constant Character := Character'Val (221);
+  UC_Icelandic_Thorn          : constant Character := Character'Val (222);
+  LC_German_Sharp_S           : constant Character := Character'Val (223);
+  LC_A_Grave                  : constant Character := Character'Val (224);
+  LC_A_Acute                  : constant Character := Character'Val (225);
+  LC_A_Circumflex             : constant Character := Character'Val (226);
+  LC_A_Tilde                  : constant Character := Character'Val (227);
+  LC_A_Diaeresis              : constant Character := Character'Val (228);
+  LC_A_Ring                   : constant Character := Character'Val (229);
+  LC_AE_Diphthong             : constant Character := Character'Val (230);
+  LC_C_Cedilla                : constant Character := Character'Val (231);
+  LC_E_Grave                  : constant Character := Character'Val (232);
+  LC_E_Acute                  : constant Character := Character'Val (233);
+  LC_E_Circumflex             : constant Character := Character'Val (234);
+  LC_E_Diaeresis              : constant Character := Character'Val (235);
+  LC_I_Grave                  : constant Character := Character'Val (236);
+  LC_I_Acute                  : constant Character := Character'Val (237);
+  LC_I_Circumflex             : constant Character := Character'Val (238);
+  LC_I_Diaeresis              : constant Character := Character'Val (239);
+  LC_Icelandic_Eth            : constant Character := Character'Val (240);
+  LC_N_Tilde                  : constant Character := Character'Val (241);
+  LC_O_Grave                  : constant Character := Character'Val (242);
+  LC_O_Acute                  : constant Character := Character'Val (243);
+  LC_O_Circumflex             : constant Character := Character'Val (244);
+  LC_O_Tilde                  : constant Character := Character'Val (245);
+  LC_O_Diaeresis              : constant Character := Character'Val (246);
+  Division_Sign               : constant Character := Character'Val (247);
+  LC_O_Oblique_Stroke         : constant Character := Character'Val (248);
+  LC_U_Grave                  : constant Character := Character'Val (249);
+  LC_U_Acute                  : constant Character := Character'Val (250);
+  LC_U_Circumflex             : constant Character := Character'Val (251);
+  LC_U_Diaeresis              : constant Character := Character'Val (252);
+  LC_Y_Acute                  : constant Character := Character'Val (253);
+  LC_Icelandic_Thorn          : constant Character := Character'Val (254);
+  LC_Y_Diaeresis              : constant Character := Character'Val (255);
 end;
 package Ada.Characters.Handling is
   function Character_Set_Version return String is ("ISO/IEC 646:1991");
-  function Is_Control (Item : Character) return Boolean is (Item < ' ' or else Item = Character'Val (127));
+  function Is_Control (Item : Character) return Boolean is
+    (Item < ' ' or else Item in Character'Val (127) .. Character'Val (159));
   function Is_Graphic (Item : Character) return Boolean is (not Is_Control (Item));
-  function Is_Letter (Item : Character) return Boolean is (Item in 'A' .. 'Z' or else Item in 'a' .. 'z');
-  function Is_Lower (Item : Character) return Boolean is (Item in 'a' .. 'z');
-  function Is_Upper (Item : Character) return Boolean is (Item in 'A' .. 'Z');
-  function Is_Basic (Item : Character) return Boolean is (Is_Letter (Item));
+  function Is_Lower (Item : Character) return Boolean is
+    (Item in 'a' .. 'z' or else Item in Character'Val (223) .. Character'Val (246)
+     or else Item in Character'Val (248) .. Character'Val (255));
+  function Is_Upper (Item : Character) return Boolean is
+    (Item in 'A' .. 'Z' or else Item in Character'Val (192) .. Character'Val (214)
+     or else Item in Character'Val (216) .. Character'Val (222));
+  function Is_Letter (Item : Character) return Boolean is (Is_Lower (Item) or else Is_Upper (Item));
+  function Is_Basic (Item : Character) return Boolean is
+    (Item in 'A' .. 'Z' or else Item in 'a' .. 'z' or else Item = Character'Val (198) or else Item = Character'Val (208)
+     or else Item = Character'Val (222) or else Item = Character'Val (223) or else Item = Character'Val (230)
+     or else Item = Character'Val (240) or else Item = Character'Val (254));
   function Is_Digit (Item : Character) return Boolean is (Item in '0' .. '9');
   function Is_Decimal_Digit (Item : Character) return Boolean renames Is_Digit;
   function Is_Hexadecimal_Digit (Item : Character) return Boolean is
@@ -532,21 +671,30 @@ package Ada.Characters.Handling is
   function Is_Mark (Item : Character) return Boolean is (False);
   function Is_Other_Format (Item : Character) return Boolean is (False);
   function Is_Punctuation_Connector (Item : Character) return Boolean is (Item = '_');
-  function Is_Space (Item : Character) return Boolean is (Item = ' ');
+  function Is_Space (Item : Character) return Boolean is (Item = ' ' or else Item = Character'Val (160));
   function Is_NFKC (Item : Character) return Boolean is (True);
   function To_Lower (Item : Character) return Character is
     (if Is_Upper (Item) then Character'Val (Character'Pos (Item) + 32) else Item);
   function To_Upper (Item : Character) return Character is
-    (if Is_Lower (Item) then Character'Val (Character'Pos (Item) - 32) else Item);
-  function To_Basic (Item : Character) return Character is (Item);
+    (if Is_Lower (Item) and then Item /= Character'Val (223) and then Item /= Character'Val (255)
+     then Character'Val (Character'Pos (Item) - 32) else Item);
+  function To_Basic (Item : Character) return Character is
+    (case Character'Pos (Item) is
+       when 192 .. 197 => 'A', when 199 => 'C', when 200 .. 203 => 'E', when 204 .. 207 => 'I', when 209 => 'N',
+       when 210 .. 214 | 216 => 'O', when 217 .. 220 => 'U', when 221 => 'Y',
+       when 224 .. 229 => 'a', when 231 => 'c', when 232 .. 235 => 'e', when 236 .. 239 => 'i', when 241 => 'n',
+       when 242 .. 246 | 248 => 'o', when 249 .. 252 => 'u', when 253 | 255 => 'y',
+       when others => Item);
   function To_Lower (Item : String) return String is (for I in 1 .. Item'Length => To_Lower (Item (Item'First + I - 1)));
   function To_Upper (Item : String) return String is (for I in 1 .. Item'Length => To_Upper (Item (Item'First + I - 1)));
-  function To_Basic (Item : String) return String is (for I in 1 .. Item'Length => Item (Item'First + I - 1));
+  function To_Basic (Item : String) return String is (for I in 1 .. Item'Length => To_Basic (Item (Item'First + I - 1)));
   subtype ISO_646 is Character range Character'Val (0) .. Character'Val (127);
-  function Is_ISO_646 (Item : Character) return Boolean is (True);
-  function Is_ISO_646 (Item : String) return Boolean is (True);
-  function To_ISO_646 (Item : Character; Substitute : ISO_646 := ' ') return ISO_646 is (Item);
-  function To_ISO_646 (Item : String; Substitute : ISO_646 := ' ') return String is (To_Basic (Item));
+  function Is_ISO_646 (Item : Character) return Boolean is (Item in ISO_646);
+  function Is_ISO_646 (Item : String) return Boolean is (for all C of Item => C in ISO_646);
+  function To_ISO_646 (Item : Character; Substitute : ISO_646 := ' ') return ISO_646 is
+    (if Item in ISO_646 then Item else Substitute);
+  function To_ISO_646 (Item : String; Substitute : ISO_646 := ' ') return String is
+    (for I in 1 .. Item'Length => To_ISO_646 (Item (Item'First + I - 1), Substitute));
 end;
 package Ada.Strings is
   pragma Pure;
@@ -687,23 +835,40 @@ package Ada.Strings.Maps.Constants is
   Basic_Map             : constant Character_Mapping;
 private
   Control_Set           : constant Character_Set :=
-    (Character'Val (0) .. Character'Val (31) | Character'Val (127) => True, others => False);
-  Graphic_Set           : constant Character_Set := (' ' .. '~' => True, others => False);
-  Letter_Set            : constant Character_Set := ('A' .. 'Z' | 'a' .. 'z' => True, others => False);
-  Lower_Set             : constant Character_Set := ('a' .. 'z' => True, others => False);
-  Upper_Set             : constant Character_Set := ('A' .. 'Z' => True, others => False);
-  Basic_Set             : constant Character_Set := Letter_Set;
+    (Character'Val (0) .. Character'Val (31) | Character'Val (127) .. Character'Val (159) => True, others => False);
+  Graphic_Set           : constant Character_Set := (for C in Character => not Control_Set (C));
+  Lower_Set             : constant Character_Set :=
+    ('a' .. 'z' | Character'Val (223) .. Character'Val (246) | Character'Val (248) .. Character'Val (255) => True,
+     others => False);
+  Upper_Set             : constant Character_Set :=
+    ('A' .. 'Z' | Character'Val (192) .. Character'Val (214) | Character'Val (216) .. Character'Val (222) => True,
+     others => False);
+  Letter_Set            : constant Character_Set := (for C in Character => Lower_Set (C) or else Upper_Set (C));
+  Basic_Set             : constant Character_Set :=
+    ('A' .. 'Z' | 'a' .. 'z' | Character'Val (198) | Character'Val (208) | Character'Val (222) | Character'Val (223)
+       | Character'Val (230) | Character'Val (240) | Character'Val (254) => True,
+     others => False);
   Decimal_Digit_Set     : constant Character_Set := ('0' .. '9' => True, others => False);
   Hexadecimal_Digit_Set : constant Character_Set := ('0' .. '9' | 'A' .. 'F' | 'a' .. 'f' => True, others => False);
-  Alphanumeric_Set      : constant Character_Set := ('0' .. '9' | 'A' .. 'Z' | 'a' .. 'z' => True, others => False);
+  Alphanumeric_Set      : constant Character_Set :=
+    (for C in Character => C in '0' .. '9' or else Letter_Set (C));
   Special_Set           : constant Character_Set :=
-    (' ' .. '/' | ':' .. '@' | '[' .. '`' | '{' .. '~' => True, others => False);
-  ISO_646_Set           : constant Character_Set := (others => True);
+    (for C in Character => Graphic_Set (C) and then not Alphanumeric_Set (C));
+  ISO_646_Set           : constant Character_Set := (Character'Val (0) .. Character'Val (127) => True, others => False);
   Lower_Case_Map        : constant Character_Mapping :=
-    (for C in Character => (if C in 'A' .. 'Z' then Character'Val (Character'Pos (C) + 32) else C));
+    (for C in Character => (if Upper_Set (C) then Character'Val (Character'Pos (C) + 32) else C));
   Upper_Case_Map        : constant Character_Mapping :=
-    (for C in Character => (if C in 'a' .. 'z' then Character'Val (Character'Pos (C) - 32) else C));
-  Basic_Map             : constant Character_Mapping := Identity;
+    (for C in Character =>
+       (if Lower_Set (C) and then C /= Character'Val (223) and then C /= Character'Val (255)
+        then Character'Val (Character'Pos (C) - 32) else C));
+  Basic_Map             : constant Character_Mapping :=
+    (for C in Character =>
+       (case Character'Pos (C) is
+          when 192 .. 197 => 'A', when 199 => 'C', when 200 .. 203 => 'E', when 204 .. 207 => 'I', when 209 => 'N',
+          when 210 .. 214 | 216 => 'O', when 217 .. 220 => 'U', when 221 => 'Y',
+          when 224 .. 229 => 'a', when 231 => 'c', when 232 .. 235 => 'e', when 236 .. 239 => 'i', when 241 => 'n',
+          when 242 .. 246 | 248 => 'o', when 249 .. 252 => 'u', when 253 | 255 => 'y',
+          when others => C));
 end;
 with Ada.Strings.Maps;
 package Ada.Strings.Fixed is
@@ -1957,7 +2122,11 @@ package Ada.Containers is
       with Constant_Indexing => Constant_Reference,
            Variable_Indexing => Reference,
            Default_Iterator  => Iterate,
-           Iterator_Element  => Element_Type;
+           Iterator_Element  => Element_Type,
+           Aggregate         => (Empty          => Empty,
+                                 Add_Unnamed    => Append,
+                                 New_Indexed    => New_Vector,
+                                 Assign_Indexed => Replace_Element);
     type Cursor is private;
     Empty_Vector : constant Vector;
     No_Element   : constant Cursor;
@@ -1972,6 +2141,7 @@ package Ada.Containers is
     function Empty (Capacity : Count_Type := 10) return Vector;
     function To_Vector (Length : Count_Type) return Vector;
     function To_Vector (New_Item : Element_Type; Length : Count_Type) return Vector;
+    function New_Vector (First, Last : Index_Type) return Vector;
     function "&" (Left, Right : Vector) return Vector;
     function "&" (Left : Vector; Right : Element_Type) return Vector;
     function "&" (Left : Element_Type; Right : Vector) return Vector;
@@ -2142,7 +2312,8 @@ package Ada.Containers is
       with Constant_Indexing => Constant_Reference,
            Variable_Indexing => Reference,
            Default_Iterator  => Iterate,
-           Iterator_Element  => Element_Type;
+           Iterator_Element  => Element_Type,
+           Aggregate         => (Empty => Empty, Add_Unnamed => Append);
     type Cursor is private;
     Empty_List : constant List;
     No_Element : constant Cursor;
@@ -2344,6 +2515,7 @@ package Ada.Containers is
     function Empty (Capacity : Count_Type := 10) return Vector renames Core.Empty;
     function To_Vector (Length : Count_Type) return Vector renames Core.To_Vector;
     function To_Vector (New_Item : Element_Type; Length : Count_Type) return Vector renames Core.To_Vector;
+    function New_Vector (First, Last : Index_Type) return Vector renames Core.New_Vector;
     function "&" (Left, Right : Vector) return Vector renames Core."&";
     function "&" (Left : Vector; Right : Element_Type) return Vector renames Core."&";
     function "&" (Left : Element_Type; Right : Vector) return Vector renames Core."&";
@@ -2756,7 +2928,8 @@ package Ada.Containers is
         with Constant_Indexing => Constant_Reference,
              Variable_Indexing => Reference,
              Default_Iterator  => Iterate,
-             Iterator_Element  => Element_Type;
+             Iterator_Element  => Element_Type,
+             Aggregate         => (Empty => Empty, Add_Named => Insert);
       type Cursor is private;
       No_Element : constant Cursor;
       function Has_Element (Position : Cursor) return Boolean;
@@ -2864,7 +3037,8 @@ package Ada.Containers is
       type Set (Capacity : Count_Type) is private
         with Constant_Indexing => Constant_Reference,
              Default_Iterator  => Iterate,
-             Iterator_Element  => Element_Type;
+             Iterator_Element  => Element_Type,
+             Aggregate         => (Empty => Empty, Add_Unnamed => Include);
       type Cursor is private;
       No_Element : constant Cursor;
       function Has_Element (Position : Cursor) return Boolean;
@@ -2992,7 +3166,8 @@ package Ada.Containers is
         with Constant_Indexing => Constant_Reference,
              Variable_Indexing => Reference,
              Default_Iterator  => Iterate,
-             Iterator_Element  => Element_Type;
+             Iterator_Element  => Element_Type,
+             Aggregate         => (Empty => Empty, Add_Named => Insert);
       type Cursor is private;
       Empty_Map  : constant Map;
       No_Element : constant Cursor;
@@ -3083,7 +3258,8 @@ package Ada.Containers is
       type Set (Limit : Count_Type) is private
         with Constant_Indexing => Constant_Reference,
              Default_Iterator  => Iterate,
-             Iterator_Element  => Element_Type;
+             Iterator_Element  => Element_Type,
+             Aggregate         => (Empty => Empty, Add_Unnamed => Include);
       type Cursor is private;
       Empty_Set  : constant Set;
       No_Element : constant Cursor;
@@ -3582,6 +3758,7 @@ package Ada.Containers is
     function Empty (Capacity : Count_Type := 10) return Vector renames Core.Empty;
     function To_Vector (Length : Count_Type) return Vector renames Core.To_Vector;
     function To_Vector (New_Item : Element_Type; Length : Count_Type) return Vector renames Core.To_Vector;
+    function New_Vector (First, Last : Index_Type) return Vector renames Core.New_Vector;
     function "&" (Left, Right : Vector) return Vector renames Core."&";
     function "&" (Left : Vector; Right : Element_Type) return Vector renames Core."&";
     function "&" (Left : Element_Type; Right : Vector) return Vector renames Core."&";
@@ -4149,6 +4326,7 @@ package Ada.Containers is
     function Empty (Capacity : Count_Type := 10) return Vector renames Core.Empty;
     function To_Vector (Length : Count_Type) return Vector renames Core.To_Vector;
     function To_Vector (New_Item : Element_Type; Length : Count_Type) return Vector renames Core.To_Vector;
+    function New_Vector (First, Last : Index_Type) return Vector renames Core.New_Vector;
     function "&" (Left, Right : Vector) return Vector renames Core."&";
     function "&" (Left : Vector; Right : Element_Type) return Vector renames Core."&";
     function "&" (Left : Element_Type; Right : Vector) return Vector renames Core."&";
@@ -7570,6 +7748,9 @@ package body Ada.Containers is
       (Raw.To_Vector (Length));
     function To_Vector (New_Item : Element_Type; Length : Count_Type) return Vector is
       (Raw.To_Vector (New_Item, Length));
+    function New_Vector (First, Last : Index_Type) return Vector is
+      (if Last < First then Empty (0)
+       else Raw.To_Vector (Count_Type (Index_Type'Pos (Last) - Index_Type'Pos (First) + 1)));
     function "&" (Left, Right : Vector) return Vector is
       (if Task_Safe then Locked."&" (Left, Right) else Raw."&" (Left, Right));
     function "&" (Left : Vector; Right : Element_Type) return Vector is

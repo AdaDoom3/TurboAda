@@ -1067,6 +1067,81 @@ package body Opus is
 end Opus;
 
 with Interfaces, Interfaces.C, Interfaces.C.Strings, System;
+use Interfaces.C, Interfaces.C.Strings;
+package MP3 is
+  pragma Dynamic_Library ("libmpg123.so.0", "libmpg123.so", "libmpg123-0.dll", "mpg123.dll", "libmpg123.0.dylib", "libmpg123.dylib");
+  subtype mpg123_handle is System.Address;
+  MPG123_DONE          : constant := -12;
+  MPG123_NEW_FORMAT    : constant := -11;
+  MPG123_NEED_MORE     : constant := -10;
+  MPG123_ERR           : constant := -1;
+  MPG123_OK            : constant := 0;
+  MPG123_VERBOSE       : constant := 0;
+  MPG123_FLAGS         : constant := 1;
+  MPG123_ADD_FLAGS     : constant := 2;
+  MPG123_FORCE_RATE    : constant := 3;
+  MPG123_DOWN_SAMPLE   : constant := 4;
+  MPG123_RVA           : constant := 5;
+  MPG123_REMOVE_FLAGS  : constant := 13;
+  MPG123_RESYNC_LIMIT  : constant := 14;
+  MPG123_FEEDPOOL      : constant := 17;
+  MPG123_FEEDBUFFER    : constant := 18;
+  MPG123_FORCE_MONO    : constant := 16#0007#;
+  MPG123_MONO_LEFT     : constant := 16#0001#;
+  MPG123_MONO_RIGHT    : constant := 16#0002#;
+  MPG123_MONO_MIX      : constant := 16#0004#;
+  MPG123_FORCE_STEREO  : constant := 16#0008#;
+  MPG123_QUIET         : constant := 16#0020#;
+  MPG123_GAPLESS       : constant := 16#0040#;
+  MPG123_NO_RESYNC     : constant := 16#0080#;
+  MPG123_SKIP_ID3V2    : constant := 16#0800#;
+  MPG123_AUTO_RESAMPLE : constant := 16#2000#;
+  MPG123_NO_READAHEAD  : constant := 16#10_0000#;
+  MPG123_ENC_8         : constant := 16#000F#;
+  MPG123_ENC_16        : constant := 16#0040#;
+  MPG123_ENC_SIGNED    : constant := 16#0080#;
+  MPG123_ENC_SIGNED_16 : constant := 16#00D0#;
+  MPG123_ENC_ANY       : constant := 16#4AFF#;
+  MPG123_MONO          : constant := 1;
+  MPG123_STEREO        : constant := 2;
+  function mpg123_init return int;
+  pragma Import (C, mpg123_init, "mpg123_init");
+  procedure mpg123_exit;
+  pragma Import (C, mpg123_exit, "mpg123_exit");
+  function mpg123_new (decoder : chars_ptr; error : access int) return mpg123_handle;
+  pragma Import (C, mpg123_new, "mpg123_new");
+  procedure mpg123_delete (mh : mpg123_handle);
+  pragma Import (C, mpg123_delete, "mpg123_delete");
+  function mpg123_param (mh : mpg123_handle; parameter : int; value : long; fvalue : double) return int;
+  pragma Import (C, mpg123_param, "mpg123_param");
+  function mpg123_format_none (mh : mpg123_handle) return int;
+  pragma Import (C, mpg123_format_none, "mpg123_format_none");
+  function mpg123_format (mh : mpg123_handle; rate : long; channels : int; encodings : int) return int;
+  pragma Import (C, mpg123_format, "mpg123_format");
+  function mpg123_open_feed (mh : mpg123_handle) return int;
+  pragma Import (C, mpg123_open_feed, "mpg123_open_feed");
+  function mpg123_feed (mh : mpg123_handle; input : System.Address; size : size_t) return int;
+  pragma Import (C, mpg123_feed, "mpg123_feed");
+  function mpg123_read (mh : mpg123_handle; outmemory : System.Address; outmemsize : size_t; done : access size_t) return int;
+  pragma Import (C, mpg123_read, "mpg123_read");
+  function mpg123_decode (mh         : mpg123_handle;
+                          inmemory   : System.Address;
+                          inmemsize  : size_t;
+                          outmemory  : System.Address;
+                          outmemsize : size_t;
+                          done       : access size_t) return int;
+  pragma Import (C, mpg123_decode, "mpg123_decode");
+  function mpg123_getformat (mh : mpg123_handle; rate : access long; channels : access int; encoding : access int) return int;
+  pragma Import (C, mpg123_getformat, "mpg123_getformat");
+  function mpg123_strerror (mh : mpg123_handle) return chars_ptr;
+  pragma Import (C, mpg123_strerror, "mpg123_strerror");
+  function mpg123_plain_strerror (errcode : int) return chars_ptr;
+  pragma Import (C, mpg123_plain_strerror, "mpg123_plain_strerror");
+  function mpg123_errcode (mh : mpg123_handle) return int;
+  pragma Import (C, mpg123_errcode, "mpg123_errcode");
+end MP3;
+
+with Interfaces, Interfaces.C, Interfaces.C.Strings, System;
 use Interfaces, Interfaces.C, Interfaces.C.Strings;
 package OpenAL is
   pragma Dynamic_Library ("libopenal.so.1", "libopenal.so", "OpenAL32.dll", "soft_oal.dll",
@@ -60591,7 +60666,8 @@ package Sockets is
   function Startup          return Boolean;
   function Set_Non_Blocking (s : SOCKET_T; Enabled : Boolean := True) return Boolean;
   function Set_Option       (s : SOCKET_T; level : int; optname : int; Value : int) return Boolean;
-  function Open_UDP         (Port : in_port_t := 0; Host : in_addr_t := INADDR_ANY) return SOCKET_T;
+  function Open_UDP         (Port : in_port_t := 0; Host : in_addr_t := INADDR_ANY; Exclusive : Boolean := False)
+                             return SOCKET_T;
   function Make_Address     (Host : in_addr_t; Port : in_port_t) return sockaddr_in;
   function Address_Host     (Address : sockaddr_in) return in_addr_t;
   function Address_Port     (Address : sockaddr_in) return in_port_t;
@@ -60601,6 +60677,55 @@ package Sockets is
   function Image            (Address : sockaddr_in) return String;
   function Send_To          (s : SOCKET_T; Data : System.Address; Length : Natural; To : sockaddr_in) return Boolean;
   function Receive_From     (s : SOCKET_T; Data : System.Address; Capacity : Natural; From : out sockaddr_in) return Integer;
+
+  IPPROTO_IPV6 : constant := 41;
+
+  type Array_in6_addr is array (0 .. 15) of Unsigned_8;
+  pragma Convention (C, Array_in6_addr);
+
+  type sockaddr_in6 is record
+      sin6_family   : sa_family_t    := 0;
+      sin6_port     : in_port_t      := 0;
+      sin6_flowinfo : Unsigned_32    := 0;
+      sin6_addr     : Array_in6_addr := (others => 0);
+      sin6_scope_id : Unsigned_32    := 0;
+    end record;
+  pragma Convention (C, sockaddr_in6);
+
+  function AF_INET6    return int;
+  function IPV6_V6ONLY return int;
+
+  function Open_Dual      (Port : in_port_t := 0; Exclusive : Boolean := False)                     return SOCKET_T;
+  function Is_Dual        (s : SOCKET_T)                                                            return Boolean;
+  function Mapped         (Address : sockaddr_in)                                                   return sockaddr_in6;
+  function Unmapped       (Address : sockaddr_in6)                                                  return sockaddr_in;
+  function Is_IPv4        (Address : sockaddr_in6)                                                  return Boolean;
+  function Addressed      (Address : sockaddr_in6)                                                  return Boolean;
+  function Endpoint_Port  (Address : sockaddr_in6)                                                  return in_port_t;
+  function With_Port      (Address : sockaddr_in6; Port : in_port_t)                                return sockaddr_in6;
+  function Same_Endpoint  (Left, Right : sockaddr_in6)                                              return Boolean;
+  function Lookup         (Name : String; Port : in_port_t; Numeric : Boolean := False)             return sockaddr_in6;
+  function Image          (Address : sockaddr_in6)                                                  return String;
+  function Host_Image     (Address : sockaddr_in6)                                                  return String;
+  function Send_To        (s : SOCKET_T; Data : System.Address; Length : Natural; To : sockaddr_in6) return Boolean;
+  function Receive_From   (s : SOCKET_T; Data : System.Address; Capacity : Natural; From : out sockaddr_in6)
+     return Integer;
+  function Local_Toward   (To : sockaddr_in6)                                                       return sockaddr_in6;
+  function Open_Stream    (To : sockaddr_in6)                                                       return SOCKET_T;
+  function Stream_Send    (s : SOCKET_T; Text : String)                                             return Integer;
+  function Stream_Receive (s : SOCKET_T; Data : System.Address; Capacity : Natural)                 return Integer;
+  function Console_Read   (Data : System.Address; Capacity : Natural)                               return Integer;
+
+  type Datagram is new Root_Stream_Type with record
+      Data : Stream_Element_Array (0 .. 1_499) := (others => 0);
+      Last : Stream_Element_Offset            := 0;
+      Next : Stream_Element_Offset            := 0;
+    end record;
+
+  procedure Read         (Stream : in out Datagram; Item : out Stream_Element_Array; Last : out Stream_Element_Offset);
+  procedure Write        (Stream : in out Datagram; Item : Stream_Element_Array);
+  function  Send_To      (s : SOCKET_T; Item : Datagram; To : sockaddr_in6) return Boolean;
+  procedure Receive_From (s : SOCKET_T; Item : in out Datagram; From : out sockaddr_in6);
 
 private
   function Raw_WSAStartup  (wVersionRequested : Integer_64; lpWSAData : System.Address) return Integer_64;
@@ -60631,23 +60756,40 @@ private
   pragma Import (C, Raw_gethostbyname, "gethostbyname");
   function Raw_gnu_get_libc_version return System.Address;
   pragma Import (C, Raw_gnu_get_libc_version, "gnu_get_libc_version");
+  function Raw_connect     (s : Integer_64; name : System.Address; namelen : Integer_64) return Integer_64;
+  pragma Import (C, Raw_connect, "connect");
+  function Raw_send        (s, buf, len, flags : Integer_64) return Integer_64;
+  pragma Import (C, Raw_send, "send");
+  function Raw_recv        (s, buf, len, flags : Integer_64) return Integer_64;
+  pragma Import (C, Raw_recv, "recv");
+  function Raw_getaddrinfo (node : Interfaces.C.Strings.chars_ptr; service : System.Address; hints, res : System.Address)
+     return Integer_64;
+  pragma Import (C, Raw_getaddrinfo, "getaddrinfo");
+  procedure Raw_freeaddrinfo (res : System.Address);
+  pragma Import (C, Raw_freeaddrinfo, "freeaddrinfo");
+  function Raw_poll        (fds : System.Address; nfds, timeout : Integer_64) return Integer_64;
+  pragma Import (C, Raw_poll, "poll");
+  function Raw_read        (fd : Integer_64; buf : System.Address; count : Integer_64) return Integer_64;
+  pragma Import (C, Raw_read, "read");
 end Sockets;
 
 with Unchecked_Conversion;
 package body Sockets is
   type Option_Row is record
       Level, Reuse, Broadcast, Send_Buffer, Receive_Buffer, Dont_Wait, Non_Blocking : int;
+      Inet6, Family6, V6_Only, No_Signal, No_Pipe, Exclusive, Address_At           : int;
     end record;
   Options : constant array (Platform_Kind) of Option_Row :=
-    (Platform_Linux   => (1,        2, 6,      7,        8,        16#40#, 8#4000#),
-     Platform_Apple   => (16#FFFF#, 4, 16#20#, 16#1001#, 16#1002#, 16#80#, 4),
-     Platform_Windows => (16#FFFF#, 4, 16#20#, 16#1001#, 16#1002#, 0,      0));
+    (Platform_Linux   => (1,        2, 6,      7,        8,        16#40#, 8#4000#, 10, 10,        26, 16#4000#, 0,        0,  24),
+     Platform_Apple   => (16#FFFF#, 4, 16#20#, 16#1001#, 16#1002#, 16#80#, 4,       30, 16#1E1C#, 27, 0,        16#1022#, 0,  32),
+     Platform_Windows => (16#FFFF#, 4, 16#20#, 16#1001#, 16#1002#, 0,      0,       23, 23,       27, 0,        0,        -5, 32));
 
   type Array_Waiting_Free is array (1 .. 64) of SOCKET_T;
   Detected     : Platform_Kind      := Platform_Linux;
   Known        : Boolean            := False;
   Started      : Boolean            := False;
   Waiting_Free : Array_Waiting_Free := (others => INVALID_SOCKET);
+  Dual_Sockets : Array_Waiting_Free := (others => INVALID_SOCKET);
   Winsock_Data : aliased WSADATA;
   Last_Status  : int                := 0;
 
@@ -60741,6 +60883,9 @@ package body Sockets is
       for Item of Waiting_Free loop
         if Item = s then Item := INVALID_SOCKET; end if;
       end loop;
+      for Item of Dual_Sockets loop
+        if Item = s then Item := INVALID_SOCKET; end if;
+      end loop;
       return Narrow (if Platform = Platform_Windows then Raw_closesocket (s) else Raw_close (s));
     end;
 
@@ -60787,12 +60932,17 @@ package body Sockets is
   function Address_Host (Address : sockaddr_in) return in_addr_t is (ntohl (Address.sin_addr.s_addr));
   function Address_Port (Address : sockaddr_in) return in_port_t is (ntohs (Address.sin_port));
 
-  function Open_UDP (Port : in_port_t := 0; Host : in_addr_t := INADDR_ANY) return SOCKET_T is
+  function Guard_Of (Exclusive : Boolean) return int is (if Exclusive then Options (Platform).Exclusive else SO_REUSEADDR);
+
+  function Guarded (s : SOCKET_T; Exclusive : Boolean) return Boolean is
+    (Guard_Of (Exclusive) = 0 or else Set_Option (s, SOL_SOCKET, Guard_Of (Exclusive), 1));
+
+  function Narrow_UDP (Port : in_port_t; Host : in_addr_t; Exclusive : Boolean) return SOCKET_T is
     Result : constant SOCKET_T := socket (AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     Where  : aliased constant sockaddr_in := Make_Address (Host, Port);
     begin
       if Result = INVALID_SOCKET then return INVALID_SOCKET; end if;
-      if not Set_Option (Result, SOL_SOCKET, SO_REUSEADDR, 1) or not Set_Non_Blocking (Result)
+      if not Guarded (Result, Exclusive) or not Set_Non_Blocking (Result)
         or bind (Result, Where'Access, sockaddr_in'Size / 8) /= 0
       then
         Last_Status := closesocket (Result);
@@ -60800,6 +60950,10 @@ package body Sockets is
       end if;
       return Result;
     end;
+
+  function Open_UDP (Port : in_port_t := 0; Host : in_addr_t := INADDR_ANY; Exclusive : Boolean := False)
+                     return SOCKET_T is
+    (Narrow_UDP (Port, Host, Exclusive));
 
   function Local_Port (s : SOCKET_T) return in_port_t is
     Where  : aliased sockaddr_in;
@@ -60887,5 +61041,244 @@ package body Sockets is
     begin
       From := Where;
       return Integer (Count);
+    end;
+
+  type Ptr_Address is access all System.Address;
+  type Ptr_int     is access all int;
+  type Ptr_Four    is access all sockaddr_in;
+  type Ptr_Six     is access all sockaddr_in6;
+  type Array_Hints is array (0 .. 11) of int;
+  function To_Address is new Unchecked_Conversion (System.Address, Ptr_Address);
+  function To_int     is new Unchecked_Conversion (System.Address, Ptr_int);
+  function To_Four    is new Unchecked_Conversion (System.Address, Ptr_Four);
+  function To_Six     is new Unchecked_Conversion (System.Address, Ptr_Six);
+  function From_Long  is new Unchecked_Conversion (Integer_64, System.Address);
+
+  function Shifted (Base : System.Address; By : Integer_64) return System.Address is (From_Long (Widen (Base) + By));
+
+  function AF_INET6    return int is (Options (Platform).Inet6);
+  function IPV6_V6ONLY return int is (Options (Platform).V6_Only);
+
+  function Is_Dual (s : SOCKET_T) return Boolean is (s /= INVALID_SOCKET and then (for some Item of Dual_Sockets => Item = s));
+
+  function Open_Dual (Port : in_port_t := 0; Exclusive : Boolean := False) return SOCKET_T is
+    Wide  : constant SOCKET_T              := socket (AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    Where : aliased constant sockaddr_in6 :=
+      (sin6_family => sa_family_t (Options (Platform).Family6), sin6_port => htons (Port), others => <>);
+    begin
+      if Wide /= INVALID_SOCKET
+        and then Set_Option (Wide, IPPROTO_IPV6, IPV6_V6ONLY, 0)
+        and then Guarded (Wide, Exclusive)
+        and then Set_Non_Blocking (Wide)
+        and then Narrow (Raw_bind (Wide, Where'Address, sockaddr_in6'Size / 8)) = 0
+      then
+        for Item of Dual_Sockets loop
+          if Item = INVALID_SOCKET then Item := Wide; return Wide; end if;
+        end loop;
+      end if;
+      if Wide /= INVALID_SOCKET then Last_Status := closesocket (Wide); end if;
+      return Narrow_UDP (Port, INADDR_ANY, Exclusive);
+    end;
+
+  function Mapped (Address : sockaddr_in) return sockaddr_in6 is
+    (declare
+       Host : constant in_addr_t := Address_Host (Address);
+     begin
+       (sin6_family   => sa_family_t (Options (Platform).Family6),
+        sin6_port     => Address.sin_port,
+        sin6_flowinfo => 0,
+        sin6_addr     => (10 | 11 => 255, 12 => Unsigned_8 (Host / 2**24), 13 => Unsigned_8 (Host / 2**16 mod 256),
+                          14 => Unsigned_8 (Host / 2**8 mod 256), 15 => Unsigned_8 (Host mod 256), others => 0),
+        sin6_scope_id => 0));
+
+  function Unmapped (Address : sockaddr_in6) return sockaddr_in is
+    (declare
+       A : Array_in6_addr renames Address.sin6_addr;
+     begin
+       (Make_Address (in_addr_t (A (12)) * 2**24 + in_addr_t (A (13)) * 2**16 + in_addr_t (A (14)) * 2**8 + in_addr_t (A (15)), 0)
+          with delta sin_port => Address.sin6_port));
+
+  function Is_IPv4 (Address : sockaddr_in6) return Boolean is
+    ((for all K in 0 .. 9 => Address.sin6_addr (K) = 0) and Address.sin6_addr (10) = 255 and Address.sin6_addr (11) = 255);
+
+  function Addressed      (Address : sockaddr_in6) return Boolean   is (Address.sin6_family /= 0);
+  function Endpoint_Port (Address : sockaddr_in6) return in_port_t is (ntohs (Address.sin6_port));
+
+  function With_Port (Address : sockaddr_in6; Port : in_port_t) return sockaddr_in6 is
+    ((Address with delta sin6_port => htons (Port)));
+
+  function Same_Endpoint (Left, Right : sockaddr_in6) return Boolean is
+    (Left.sin6_port = Right.sin6_port and Left.sin6_addr = Right.sin6_addr);
+
+  function Picked (Item : System.Address; Six : Boolean) return sockaddr_in6 is
+    (if Item = System.Null_Address then (others => <>)
+     elsif To_int (Shifted (Item, 4)).all = (if Six then AF_INET6 else AF_INET) then
+       (declare
+          Where : constant System.Address := To_Address (Shifted (Item, Integer_64 (Options (Platform).Address_At))).all;
+        begin
+          (if Six then To_Six (Where).all else Mapped (To_Four (Where).all)))
+     else Picked (To_Address (Shifted (Item, 40)).all, Six));
+
+  function Lookup (Name : String; Port : in_port_t; Numeric : Boolean := False) return sockaddr_in6 is
+    Hints  : aliased constant Array_Hints := (0 => Boolean'Pos (Numeric) * 4, 2 => SOCK_DGRAM, others => 0);
+    Result : aliased System.Address       := System.Null_Address;
+    Text   : Interfaces.C.Strings.chars_ptr;
+    Status : Integer_64;
+    begin
+      if Name = "" or not Startup then return (others => <>); end if;
+      Text   := Interfaces.C.Strings.New_String (Name);
+      Status := Raw_getaddrinfo (Text, System.Null_Address, Hints'Address, Result'Address);
+      Interfaces.C.Strings.Free (Text);
+      if Status /= 0 or Result = System.Null_Address then return (others => <>); end if;
+      declare
+        Four  : constant sockaddr_in6 := Picked (Result, False);
+        Found : constant sockaddr_in6 := (if Addressed (Four) then Four else Picked (Result, True));
+      begin
+        Raw_freeaddrinfo (Result);
+        return (if Addressed (Found) then With_Port (Found, Port) else Found);
+      end;
+    exception
+      when Program_Error => return (others => <>);
+    end;
+
+  Hex_Digits : constant String := "0123456789abcdef";
+
+  function Hex (Value : Natural) return String is
+    (if Value < 16 then (1 => Hex_Digits (Value + 1)) else Hex (Value / 16) & Hex (Value mod 16));
+
+  function Group (A : Array_in6_addr; K : Natural) return Natural is (Natural (A (2 * K)) * 256 + Natural (A (2 * K + 1)));
+
+  function Zeros (A : Array_in6_addr; K : Natural) return Natural is
+    (if K > 7 or else Group (A, K) /= 0 then 0 else 1 + Zeros (A, K + 1));
+
+  function Longest (A : Array_in6_addr; K : Natural := 0; Best : Natural := 8) return Natural is
+    (if K > 7 then Best
+     elsif Zeros (A, K) >= 2 and then Zeros (A, K) > Zeros (A, Best) then Longest (A, K + 1, K)
+     else Longest (A, K + 1, Best));
+
+  function Groups (A : Array_in6_addr; From, To : Natural) return String is
+    (if From >= To then ""
+     elsif From + 1 = To then Hex (Group (A, From))
+     else Hex (Group (A, From)) & ':' & Groups (A, From + 1, To));
+
+  function Host_Image (Address : sockaddr_in6) return String is
+    (declare
+       A     : constant Array_in6_addr := Address.sin6_addr;
+       Start : constant Natural        := Longest (A);
+     begin
+       (if Is_IPv4 (Address) then
+          Decimal (in_addr_t (A (12))) & '.' & Decimal (in_addr_t (A (13))) & '.' & Decimal (in_addr_t (A (14))) & '.'
+          & Decimal (in_addr_t (A (15)))
+        elsif Start = 8 then Groups (A, 0, 8)
+        else Groups (A, 0, Start) & "::" & Groups (A, Start + Zeros (A, Start), 8)));
+
+  function Image (Address : sockaddr_in6) return String is
+    (if Is_IPv4 (Address) then Host_Image (Address) & ':' & Decimal (in_addr_t (Endpoint_Port (Address)))
+     else '[' & Host_Image (Address) & "]:" & Decimal (in_addr_t (Endpoint_Port (Address))));
+
+  function Send_To (s : SOCKET_T; Data : System.Address; Length : Natural; To : sockaddr_in6) return Boolean is
+    Where : aliased constant sockaddr_in6 := To;
+    begin
+      return (if Is_Dual (s)
+              then Narrow (Raw_sendto (s, Widen (Data), Integer_64 (Length), Integer_64 (Extra_Flags (s)), Widen (Where'Address),
+                                       sockaddr_in6'Size / 8)) = int (Length)
+              else Is_IPv4 (To) and then Send_To (s, Data, Length, Unmapped (To)));
+    end;
+
+  function Receive_From (s : SOCKET_T; Data : System.Address; Capacity : Natural; From : out sockaddr_in6) return Integer is
+    Wide   : aliased sockaddr_in6;
+    Four   : sockaddr_in;
+    Length : aliased socklen_t := sockaddr_in6'Size / 8;
+    Count  : Integer;
+    begin
+      if Is_Dual (s) then
+        Count := Integer (Narrow (Raw_recvfrom (s, Widen (Data), Integer_64 (Capacity), Integer_64 (Extra_Flags (s)),
+                                                Widen (Wide'Address), Widen (Length'Address))));
+        From  := Wide;
+      else
+        Count := Receive_From (s, Data, Capacity, Four);
+        From  := Mapped (Four);
+      end if;
+      return Count;
+    end;
+
+  function Connected (s : SOCKET_T; To : sockaddr_in6) return Boolean is
+    Four : aliased constant sockaddr_in  := Unmapped (To);
+    Six  : aliased constant sockaddr_in6 := To;
+    begin
+      return Narrow ((if Is_IPv4 (To) then Raw_connect (s, Four'Address, sockaddr_in'Size / 8)
+                      else Raw_connect (s, Six'Address, sockaddr_in6'Size / 8))) = 0;
+    end;
+
+  function Local_Toward (To : sockaddr_in6) return sockaddr_in6 is
+    Probe  : constant SOCKET_T := socket ((if Is_IPv4 (To) then AF_INET else AF_INET6), SOCK_DGRAM, IPPROTO_UDP);
+    Four   : aliased sockaddr_in;
+    Six    : aliased sockaddr_in6;
+    Length : aliased socklen_t := sockaddr_in6'Size / 8;
+    Named  : Boolean           := False;
+    begin
+      if Probe = INVALID_SOCKET then return (others => <>); end if;
+      Named := Connected (Probe, To)
+               and then Narrow (Raw_getsockname (Probe, (if Is_IPv4 (To) then Four'Address else Six'Address), Length'Address)) = 0;
+      Last_Status := closesocket (Probe);
+      return (if not Named then (others => <>) elsif Is_IPv4 (To) then Mapped (Four) else Six);
+    end;
+
+  function Open_Stream (To : sockaddr_in6) return SOCKET_T is
+    Result : constant SOCKET_T := socket ((if Is_IPv4 (To) then AF_INET else AF_INET6), SOCK_STREAM, IPPROTO_TCP);
+    begin
+      if Result = INVALID_SOCKET then return INVALID_SOCKET; end if;
+      if (Options (Platform).No_Pipe /= 0 and then not Set_Option (Result, SOL_SOCKET, Options (Platform).No_Pipe, 1))
+        or not Set_Non_Blocking (Result)
+      then
+        Last_Status := closesocket (Result);
+        return INVALID_SOCKET;
+      end if;
+      Last_Status := Boolean'Pos (Connected (Result, To));
+      return Result;
+    end;
+
+  function Stream_Send (s : SOCKET_T; Text : String) return Integer is
+    (if Text'Length = 0 then 0
+     else Integer (Narrow (Raw_send (s, Widen (Text (Text'First)'Address), Integer_64 (Text'Length),
+                                     Integer_64 (Options (Platform).No_Signal + Extra_Flags (s))))));
+
+  function Stream_Receive (s : SOCKET_T; Data : System.Address; Capacity : Natural) return Integer is
+    (Integer (Narrow (Raw_recv (s, Widen (Data), Integer_64 (Capacity), Integer_64 (Extra_Flags (s))))));
+
+  procedure Read (Stream : in out Datagram; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
+    Count : constant Stream_Element_Offset := Stream_Element_Offset'Min (Item'Length, Stream.Last - Stream.Next);
+    begin
+      Item (Item'First .. Item'First + Count - 1) := Stream.Data (Stream.Next .. Stream.Next + Count - 1);
+      Stream.Next := Stream.Next + Count;
+      Last        := Item'First + Count - 1;
+    end;
+
+  procedure Write (Stream : in out Datagram; Item : Stream_Element_Array) is
+    Count : constant Stream_Element_Offset := Stream_Element_Offset'Min (Item'Length, Stream.Data'Last + 1 - Stream.Last);
+    begin
+      Stream.Data (Stream.Last .. Stream.Last + Count - 1) := Item (Item'First .. Item'First + Count - 1);
+      Stream.Last                                         := Stream.Last + Count;
+    end;
+
+  function Send_To (s : SOCKET_T; Item : Datagram; To : sockaddr_in6) return Boolean is
+    (Item.Last > 0 and then Send_To (s, Item.Data (0)'Address, Natural (Item.Last), To));
+
+  procedure Receive_From (s : SOCKET_T; Item : in out Datagram; From : out sockaddr_in6) is
+    Count : constant Integer := Receive_From (s, Item.Data (0)'Address, Item.Data'Length, From);
+    begin
+      Item.Last := Stream_Element_Offset (Integer'Max (0, Count));
+      Item.Next := 0;
+    end;
+
+  function Console_Read (Data : System.Address; Capacity : Natural) return Integer is
+    Watch : aliased Unsigned_64 := 2**32;
+    begin
+      if Platform = Platform_Windows or else Raw_poll (Watch'Address, 1, 0) <= 0 or else Watch / 2**48 = 0 then
+        return -1;
+      end if;
+      return Integer (Narrow (Raw_read (0, Data, Integer_64 (Capacity))));
+    exception
+      when Program_Error => return -1;
     end;
 end Sockets;

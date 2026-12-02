@@ -8,10 +8,12 @@
 
 ## News
 
-### Turbo Ada v1.6
+### Turbo Ada v1.6-1.7
 
 *Notable Changes since last version:*
 
+- Ownership of anonymous access allocations: move, copy, borrow semantics
+- Generalized case statements and expressions (AI22-0153-1)
 - Optimized runtime
 - Task safe containers
 - C ABI compatibility
@@ -43,8 +45,8 @@ An example FPS game engine in also included in this release - contributions welc
 
 | | |
 |---|---|
-| Compiler | `turboada.c`, 113k lines, no generated code, no third-party source |
-| Runtime | `turboada-runtime.ada`, 3k lines of Ada; `turboada-runtime-legacy.ada`, 14k lines of strings, containers and `Interfaces.C`; `turboada-runtime-apis.ada`, bindings to SDL 3, OpenAL, Vulkan, OpenGL, DirectX, zlib, Opus, Metal and BSD sockets |
+| Compiler | `turboada.c`, 143k lines, no generated code, no third-party source |
+| Runtime | `turboada-runtime.ada`, 3k lines of Ada; `turboada-runtime-legacy.ada`, containers and `Interfaces.C`; `turboada-runtime-apis.ada`, bindings to SDL 3, OpenAL, Vulkan, OpenGL, DirectX, zlib, Opus, Metal, BSD sockets and libmpg123 |
 | Language | all of MIL-STD-1815A: tasking, generics, fixed point, representation clauses |
 | Additional features | protected types, controlled types, child units, general and anonymous access, contracts and more; `-ada83` turns them off |
 | Conformance | 3561 / 3561, ACATS 1.11; 234 / 234 of the post-83 tests |
@@ -57,7 +59,7 @@ unpack the archive for your platform: `bin-linux.zip`, `bin-macos.zip` or
 `bin-windows.zip`
 
 ```ada
-with Text_IO; use Text_IO;
+use Text_IO;
 procedure Hello is
   begin
     Put_Line ("Hello, Ada world!");
@@ -147,7 +149,7 @@ tests for each feature, cut down to Ada 83 plus the feature under test.
 | Generics | defaults for generic formals |
 | Input-output | streams: `'Read`, `'Write`, `Stream_Size`, user streams, `Stream_IO` |
 | Systems | `Volatile` and `Atomic` (RM C.6) |
-| Interfacing | `Interfaces`, `Interfaces.C` and `Interfaces.C.Strings`; `pragma Dynamic_Library` and `pragma Dynamic_Library_Resolver`, which bind a package's imported subprograms and objects at their first use from the shared libraries it names, raising `Program_Error` for a symbol none provides; the units `SDL`, `OpenAL`, `Vulkan`, `OpenGL`, `DirectX`, `Zlib`, `Opus`, `Metal` and `Sockets`, written that way, so `with SDL;` works on any platform |
+| Interfacing | `Interfaces`, `Interfaces.C` and `Interfaces.C.Strings`; `pragma Dynamic_Library` and `pragma Dynamic_Library_Resolver`, which bind a package's imported subprograms and objects at their first use from the shared libraries it names, raising `Program_Error` for a symbol none provides; the units `SDL`, `OpenAL`, `Vulkan`, `OpenGL`, `DirectX`, `Zlib`, `Opus`, `Metal`, `Sockets` and `MP3`, written that way, so `with SDL;` works on any platform |
 
 Note: Tagged types and dispatching are *deliberately* excluded from the subset.
 

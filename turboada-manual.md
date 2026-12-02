@@ -995,14 +995,15 @@ declarations with several identifiers follow from the equivalence stated above.
 
 **Example:**
 
+The multiple object declaration
+
 ```ada
---  The multiple object declaration
-
 John, Paul : Person_Name := new Person (Sex => M); -- See 3.8.1
+```
 
---  Is  equivalent  to  the two single object declarations in the order
-    given
+is equivalent to the two single object declarations, in the order given:
 
+```ada
 John : Person_Name := new Person (Sex => M);
 Paul : Person_Name := new Person (Sex => M);
 ```
@@ -1138,7 +1139,7 @@ the static expression.
 ```ada
 Pi : constant := 3.14159_26536; -- A real number
 Two_Pi : constant := 2.0*Pi; -- A real number
-Max : constant := 5 -- An integer number
+Max : constant := 5; -- An integer number
 Power_16 : constant := 2**16; -- The integer 65_536
 One, Un, Eins : constant := 1; -- Three different names for 1
 ```
@@ -1450,11 +1451,8 @@ follows:
   of an object having the derived type.
 
 - If the parent type is an access type, then the parent and the derived
-
-```ada
-type share the same collection; there is a null access value for the
-derived type and it is the default initial value of that type.
-```
+  type share the same collection; there is a null access value for the
+  derived type and it is the default initial value of that type.
 
 - If an explicit representation clause exists for the parent type and if this
   clause appears before the derived type definition, then there is a
@@ -1859,8 +1857,7 @@ type Mixed is ('A', 'B', '*', B, None, '?', '%');
 
 subtype Weekday is Day range Mon..Fri;
 subtype Major is Suit range Hearts..Spades;
-subtype Rainbow is Color range Red..Blue; -- The color Red, not the
-                                                 light
+subtype Rainbow is Color range Red..Blue; -- The color Red, not the light
 ```
 
 > [!NOTE]
@@ -1890,6 +1887,19 @@ type Roman_Digit is ('I', 'V', 'X', 'L', 'C', 'D', 'M');
 > A conventional character set such as EBCDIC can be declared as a character type;
 > the internal codes of the characters can be specified by an enumeration
 > representation clause as explained in section [13.3](#133-enumeration-representation-clauses).
+
+> [!IMPORTANT]
+> **Extension — the 256 characters of Latin-1 (128 under `-ada83`).**
+>
+> Outside `-ada83` the values of Character are the 256 characters of
+> ISO 8859-1 (Latin-1): positions 0 to 127 are those of ASCII, and
+> `Character'Val (128)` to `Character'Val (255)`, `Character'Last`, are
+> the upper half, ordered above them and held, read and written as the
+> unsigned byte of their position. The upper half has no character
+> literals; it is named by `'Val` or by the constants of
+> `Ada.Characters.Latin_1`. `'Image` of any character is the character
+> between two apostrophes. Under `-ada83` Character has the 128 values
+> above and `Character'Val (128)` raises Constraint_Error.
 
 #### 3.5.3 Boolean Types
 
@@ -2172,6 +2182,27 @@ group yield a characteristic of the subtype).
 --  Color'Pos (Blue)  = Rainbow'Pos (Blue)  = 4
 --  Color'Val (0)     = Rainbow'Val (0)     = White
 ```
+
+> [!IMPORTANT]
+> **Extension — the 'Range_Length attribute (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> For a prefix `T` that denotes a discrete type or subtype, the attribute
+> `T'RANGE_LENGTH` yields the number of values in the range of `T`: zero
+> for a null range, and `T'POS (T'LAST) - T'POS (T'FIRST) + 1` otherwise.
+> The value is of the type *universal_integer*, so it combines with an
+> operand of any integer type. It is static when `T` is a static subtype;
+> for a subtype with dynamic bounds it is computed from those bounds when
+> the attribute is evaluated.
+>
+> ```ada
+> --  Color'Range_Length   = 7,   Rainbow'Range_Length = 4
+> --  Figure mod Color'Range_Length   is legal for any integer Figure
+> ```
 
 #### 3.5.6 Real Types
 
@@ -2871,8 +2902,7 @@ Filter : Bit_Vector (0..31);
 **Example of array declaration with a constrained array subtype:**
 
 ```ada
-My_Schedule : Schedule; -- All arrays of type Schedule have the same
-                             bounds
+My_Schedule : Schedule; -- All arrays of type Schedule have the same bounds
 ```
 
 **Example of record type with a component that is an array:**
@@ -3186,7 +3216,8 @@ The elaboration of a discriminant part has no other effect.
 **Examples:**
 
 ```ada
-type Buffer (Size : Buffer_Size := 100) is -- See 3.5.4 record
+type Buffer (Size : Buffer_Size := 100) is -- See 3.5.4
+  record
     Pos : Buffer_Size := 0;
     Value : String (1..Size);
   end record;
@@ -3267,7 +3298,13 @@ type Item (Number : Positive) is record
 > the master holding the object is left, so an object that changes its
 > discriminant many times occupies what its current value needs and no
 > more. A stream transfers the value, not the pointer, as the extension on
-> streams at the head of chapter 14 describes.
+> streams at the head of chapter 14 describes. An allocator for a
+> stand-alone object or a component of an anonymous access type makes an
+> object that belongs to an owner instead: it lives as long as that
+> owner, and copying the access value makes a borrow, not a second
+> owner, so two holders share one object where two records holding a
+> value discriminant each hold a value of their own. The extension on
+> ownership in [4.8](#48-allocators) describes it.
 
 #### 3.7.2 Discriminant Constraints
 
@@ -3355,8 +3392,7 @@ discriminant.
 **Examples** (using types declared in the previous section):
 
 ```ada
-Large : Buffer (200); -- Constrained, always 200 characters (explicit
-                            discriminant value)
+Large : Buffer (200); -- Constrained, always 200 characters (explicit discriminant value)
 Message : Buffer; -- Unconstrained, initially 100 characters
 ```
 
@@ -3528,7 +3564,7 @@ satisfies the constraint.
 ```ada
 type Frame is access Matrix; -- See 3.6
 
-type Buffer_Name is access Buffer -- See 3.7.1
+type Buffer_Name is access Buffer; -- See 3.7.1
 ```
 
 > [!NOTE]
@@ -3833,7 +3869,7 @@ type Cell is record
     Pred : Link;
   end record;
 
-Head : Link := new Cell' (O, null, null);
+Head : Link := new Cell'(0, null, null);
 Next : Link := Head.Succ;
 ```
 
@@ -3848,7 +3884,7 @@ type Car_Name is access Car;
 
 type Car is record
     Number : Integer;
-    Owner :Person_Name;
+    Owner : Person_Name;
   end record;
 
 type Person (Sex : Gender) is record
@@ -3863,8 +3899,7 @@ type Person (Sex : Gender) is record
     end case;
   end record;
 
-My_Car, Your_Car, Next_Car : Car_Name; -- Implicitly initialized with
-null value
+My_Car, Your_Car, Next_Car : Car_Name; -- Implicitly initialized with null value
 ```
 
 #### 3.8.2 Operations of Access Types
@@ -4230,10 +4265,8 @@ Next_Car.all -- The object designated by
 **Examples of expanded names:**
 
 ```ada
-Table_Manager.Insert -- A procedure of the visible part of a package
-                         (see 7.5)
-Key_Manager."<" -- An operator of the visible part of a package
-                         (see 7.4.2)
+Table_Manager.Insert -- A procedure of the visible part of a package (see 7.5)
+Key_Manager."<" -- An operator of the visible part of a package (see 7.4.2)
 Dot_Product.Sum -- A variable declared in a procedure body (see 6.5)
 Buffer.Pool -- A variable declared in a task unit (see 9.12)
 Buffer.Read -- An entry of a task unit (see 9.12)
@@ -4601,8 +4634,7 @@ The exception Constraint_Error is raised if this check fails.
 ```ada
 (Value => 0, Succ|Pred => new Cell' (0, null, null)) -- See 3.8.1
 
---  The allocator is evaluated twice:  Succ and Pred designate
-    different cells
+--  The allocator is evaluated twice: Succ and Pred designate different cells
 ```
 
 > [!NOTE]
@@ -4720,7 +4752,7 @@ Schedule' (Wed | Sun => False, others => True)
 **Examples of aggregates as initial values:**
 
 ```ada
-A : Table := (7, 9, 5, 1, 3, 2, 4, 8, 6, 0); -- A (1)=7, A (10)= 8
+A : Table := (7, 9, 5, 1, 3, 2, 4, 8, 6, 0); -- A (1)=7, A (10)=0
 B : Table := Table' (2 | 4 | 10 => 1, others => 0); -- B (1)=0, B (10)=1
 C : constant Matrix := (1..5 => (1..8 => 0.0)); -- C'First (1)=1, C'Last (2)=8
 
@@ -4852,6 +4884,71 @@ F : String (1..1) := (1 => 'F'); -- A one component aggregate: same as "F"
 > Under `-ada83` a delta aggregate is refused: "a delta aggregate is not
 > allowed in strict mode".
 
+> **Extension — container aggregates (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A type that is not an array type may specify the `Aggregate` aspect,
+> naming the subprograms that build a value of the type one element at a
+> time. An aggregate in square brackets whose expected type has that aspect
+> is a container aggregate, built by those subprograms:
+>
+> ```ada
+> type Bag is record ... end record
+>   with Aggregate => (Empty          => Empty_Bag,
+>                      Add_Unnamed    => Put);
+> type Table is private
+>   with Aggregate => (Empty          => Empty_Table,
+>                      Add_Named      => Set,
+>                      New_Indexed    => New_Table,
+>                      Assign_Indexed => Set_At);
+> ```
+>
+> `Empty` is a function returning the type, with no parameter or one or
+> two discrete parameters; `Add_Unnamed` is a procedure taking the
+> container and an element; `Add_Named` a procedure taking the container, a
+> key and an element; `New_Indexed` a function taking two indices of one
+> discrete type and returning the type; `Assign_Indexed` a procedure taking
+> the container, an index and an element. Every name must denote one such
+> subprogram declared with the type. `Empty` is required, `Add_Unnamed` and
+> `Add_Named` exclude each other, and `New_Indexed` comes with
+> `Assign_Indexed` or not at all.
+>
+> A positional aggregate `[A, B]` is built by `Empty`, given the number of
+> elements when it takes a parameter, then one `Add_Unnamed` call per
+> element, in order; `[]` is `Empty` alone. An iterated association
+> `for X in R => F (X)` or `for X of C => F (X)` adds one element per
+> iteration. A named aggregate `[K => V, L | M => W]` calls `Add_Named`
+> once per key, and an iterated association with a `use` part,
+> `for X in R use G (X) => F (X)`, gives each element its key. For a type
+> whose aspect gives `New_Indexed` and `Assign_Indexed` but no `Add_Named`,
+> a named aggregate is built by `New_Indexed` over the span of its keys, which
+> must be static, then one `Assign_Indexed` call per key; a range of keys
+> `1 .. 3 => 0` assigns each key in the range. An aggregate is positional or
+> named, not both.
+>
+> The library's containers specify the aspect: a vector takes
+> `[1, 2, 3]` and `[1 => 10, 2 => 20]`, a list `[1, 2]`, a map
+> `[Key => Value, ...]` and a set `[1, 2, 3]`:
+>
+> ```ada
+> package Int_Vectors is new Ada.Containers.Vectors (Positive, Integer);
+> package Int_Maps    is new Ada.Containers.Ordered_Maps (Integer, Integer);
+> V : Int_Vectors.Vector := [1, 2, 3];
+> W : Int_Vectors.Vector := [for I in 1 .. 4 => I * I];
+> M : Int_Maps.Map       := [1 => 10, 2 | 3 => 20];
+> N : Int_Maps.Map       := [for K in 1 .. 3 use K * 10 => K];
+> ```
+>
+> The elements of an aggregate are evaluated and added in the order
+> written, so a later element of a map may replace an earlier one with the
+> same key as `Insert` would. Under `-ada83` the aspect is refused ("the
+> Aggregate aspect is not allowed in strict mode") and so is the aggregate
+> itself ("an aggregate in square brackets is not allowed in strict mode").
+
 ### 4.4 Expressions
 
 An expression is a formula that defines the computation of a value.
@@ -4974,10 +5071,12 @@ A**(B**C) -- Expression (parentheses are required)
 > boolean type: when no condition is True the value is then True. The
 > selecting expression of a case expression obeys the rules of the case
 > statement's expression — it must be of a discrete type and must be
-> resolvable without using the choices — and the alternatives obey the choice
-> rules of [5.4](#54-case-statements): the choices must be static, must not
-> overlap, must lie within the values the selecting expression can take, must
-> cover every one of them, and an `others` choice, if given, must be the only
+> resolvable without using the choices, unless it takes the generalized form
+> of [5.4](#54-case-statements), whose choices a case expression takes as
+> well — and the alternatives obey the choice rules of
+> [5.4](#54-case-statements): the choices must be static, must not overlap,
+> must lie within the values the selecting expression can take, must cover
+> every one of them, and an `others` choice, if given, must be the only
 > choice of the last alternative. Constraint_Error is raised if no alternative
 > covers the value of the selecting expression, which a program can only
 > reach through an object holding a value outside its subtype.
@@ -5128,7 +5227,10 @@ A**(B**C) -- Expression (parentheses are required)
 > ```ada
 > Sorted  : constant Boolean := (for all I in A'First .. A'Last - 1 => A (I) <= A (I + 1));
 > Has_Gap : constant Boolean := (for some E of Buffer => E = Space);
-> if (for all Row of Matrix => (for some X of Row => X = 0)) then ...
+>
+> if (for all Row of Matrix => (for some X of Row => X = 0)) then
+>   ...
+> end if;
 > ```
 >
 > Under `-ada83` a quantified expression is refused: "a quantified
@@ -5331,18 +5433,17 @@ in.
 ```ada
 X /= Y
 
-  "" < "A" and "A" < "AA" -- True
-    "AA" < "B" and "A" < "A " -- True
+"" < "A" and "A" < "AA" -- True
+"AA" < "B" and "A" < "A " -- True
 
-      My_Car = null -- True if My_Car has been set to null
-        (see 3.8.1)
-          My_Car = Your_Car -- True if we both share the same car
-            My_Car.all = Your_Car.all -- True if the two cars are identical
+My_Car = null -- True if My_Car has been set to null (see 3.8.1)
+My_Car = Your_Car -- True if we both share the same car
+My_Car.all = Your_Car.all -- True if the two cars are identical
 
-              N not in 1..10 -- Range membership test
-                Today in Mon..Fri -- Range membership test
-                  Today in Weekday -- Subtype membership test (see 3.5.1)
-                    Archive in Disk_Unit -- Subtype membership test (see 3.7.3)
+N not in 1..10 -- Range membership test
+Today in Mon..Fri -- Range membership test
+Today in Weekday -- Subtype membership test (see 3.5.1)
+Archive in Disk_Unit -- Subtype membership test (see 3.7.3)
 ```
 
 > [!NOTE]
@@ -5789,12 +5890,9 @@ X + 1 + 2 -- Implicit conversion of each integer literal
 1 + 2 + X -- Implicit conversion of each integer literal
 X + (1 + 2) -- Implicit conversion of each integer literal
 
-2 = (1 + 1) -- No implicit conversion: the type is uni-
-                          versal_integer
-A'Length = B'Length -- No implicit conversion: the type is uni-
-                          versal_integer
-C : constant := 3 + 2; -- No implicit conversion: the type is uni-
-                          versal_integer
+2 = (1 + 1) -- No implicit conversion: the type is universal_integer
+A'Length = B'Length -- No implicit conversion: the type is universal_integer
+C : constant := 3 + 2; -- No implicit conversion: the type is universal_integer
 
 X = 3 and 1 = 2 -- Implicit conversion of 3, but not of 1 and 2
 ```
@@ -5826,11 +5924,9 @@ type Code is (Fix, Cla, Dec, Tnz, Sub);
 Print (Mask' (Dec)); -- Dec is of type Mask
 Print (Code' (Dec)); -- Dec is of type Code
 
-for J in Code' (Fix)..Code' (Dec) loop ... -- Qualification needed for
-                                              either Fix or Dec
+for J in Code' (Fix)..Code' (Dec) loop ... -- Qualification needed for either Fix or Dec
 for J in Code range Fix..Dec loop ... -- Qualification unnecessary
-for J in Code' (Fix)..Dec loop ... -- Qualification unnecessary
-                                              for Dec
+for J in Code' (Fix)..Dec loop ... -- Qualification unnecessary for Dec
 
 Dozen' (1 | 3 | 5 | 7 => 2, others => 0) -- See 4.6
 ```
@@ -5979,6 +6075,241 @@ new Buffer' (Size => 80, Pos => 0, Value => (1..80 => 'A'))
 > Show (new Cell' (0, null, null));  -- the cell is reclaimed once Show returns
 > ```
 
+> **Extension — ownership of the objects allocated for anonymous access objects and components (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A stand-alone object may be declared, and a record or array component
+> may be declared, with an anonymous access type: `X : access Cell`. The
+> objects that allocators of such a type create are governed by one rule:
+> *an allocation lives as long as its owner; every other holder of its
+> access value is a borrow, which the accessibility rules keep inside the
+> owner's lifetime; and ownership changes hands only by a move the
+> compiler can prove — a return, a last use, or a limited container.*
+>
+> **Owners.** Every stand-alone object of an anonymous access type is the
+> owner of a collection that holds what the allocators of its type
+> create — the allocator that is its initial value and every allocator
+> later assigned to it. The anonymous type is declared by the object, so
+> the master of the collection is the master of the object's declaration:
+> the subprogram body, block or task body that declares it (a block inside
+> an accept statement included), and for an object declared in a library
+> package, the program. When
+> that master is left — normally, by a return, an exit or a goto, or by
+> an exception — the collection is reclaimed, whatever has happened to
+> the object's value meanwhile.
+>
+> ```ada
+> procedure Smooth (Passes : Positive) is
+>    Grid : access Matrix := new Matrix' (1..64 => (1..64 => 0.0));
+> begin
+>    for Pass in 1 .. Passes loop
+>       Grid := new Matrix' (1..64 => (1..64 => Real (Pass)));
+>       Relax (Grid);       -- a borrow for the call; see reassignment below
+>    end loop;
+> end Smooth;               -- leaving Smooth reclaims what is left
+> ```
+>
+> **Borrows.** Copying the value into another object, passing it as an
+> actual parameter, naming the owner from a nested body, renaming it or
+> what it designates, iterating over what it designates with `of`, or
+> taking `'ACCESS` of what it designates makes a borrow; the owner keeps
+> owning, and a borrow never frees anything. Every way a borrow could
+> outlive the owner is refused where it is written when the levels are
+> known there, and raises Program_Error where it happens otherwise:
+> converting the value to a named access type declared outside the
+> owner's master; assigning it to an anonymous access object declared
+> outside that master; storing it in a component of a record or array
+> type declared outside it, by assignment, aggregate or allocator;
+> keeping an access parameter that received it; returning a borrow from
+> the function that owns the original (only the owner's own allocation
+> moves, below); naming it from a task or from a subprogram whose
+> `'ACCESS` is taken for an access-to-subprogram type declared outside
+> the master. A borrow is therefore never left designating storage that
+> has been reclaimed.
+>
+> ```ada
+> procedure Keep (C : access Cell) is
+> begin
+>    Kept := Cell_Ref (C);  -- Program_Error if C borrows from a deeper owner
+> end Keep;
+> ```
+>
+> **Reassignment.** An assignment that gives an owner another value —
+> another allocator, another object's value, or `null` — frees the object
+> it held at once when the compiler can prove that no borrow of that
+> object can still be live; otherwise the object stays in the owner's
+> collection until its master is left. The proof holds for an owner that
+> is not aliased, declared in a subprogram or task body (not in a
+> package, a declare expression or an accept statement), whose value is
+> used only by dereferencing it (`X.all`, `X.Value`, `X (I)`,
+> `X (1 .. 3)`, `X'LENGTH`), comparing it with `=` or `/=`, assigning to
+> it, moving it (below), iterating over it with `of` in a loop that
+> neither assigns to it nor takes an `'ACCESS`, and passing it, or what
+> it designates, to a procedure or to a function with a scalar result
+> declared outside the owner's declarative region and having no aliased
+> formal — a call that cannot keep the value past its return. Any other
+> call that mentions the owner, a call through an access-to-subprogram
+> value among them, is a borrow the proof does not see past. `X := null` under the proof is a
+> checked release: the object is gone, with no instance of
+> Unchecked_Deallocation. An object whose designated type has tasks is
+> never freed early; it waits for the master, where its tasks are
+> awaited.
+>
+> ```ada
+> Grid := new Matrix' (others => (others => 0.0));
+> Relax (Grid);
+> Grid := null;             -- the matrix is reclaimed here
+> ```
+>
+> **Moves.** A function whose result is of an anonymous access type hands
+> the caller the allocation it returns when the expression of a simple
+> return statement is an allocator of the result type, or names an owner
+> declared in the function whose value is still its own allocation; an
+> allocator of an object with tasks is not handed over. The function's
+> own master does not free it, and the value takes the level of the
+> call, as an anonymous access result does. The caller's owner takes it
+> into its collection when the call is the initial value of the owner or
+> is assigned to it, or is given to a component of an anonymous access
+> type by an assignment or in a record aggregate; when the result is only
+> read in its statement — a
+> component of what it designates, an element, a slice, an attribute of
+> it — it is reclaimed when the statement ends. A result returned
+> through another function's return statement is handed on. A handed-over
+> result that none of these receives, such as one converted to a named
+> access type, is not reclaimed.
+>
+> ```ada
+> function Leaf (V : Integer) return access Node is
+> begin
+>    return new Node' (Value => V, others => <>);
+> end Leaf;
+>
+> Root : access Node := Leaf (1);   -- Root now owns the node
+> Total := Total + Leaf (2).Value;  -- reclaimed at the end of the statement
+> ```
+>
+> `Holder := Fresh;`, or the declaration `Holder : access T := Fresh;`,
+> moves ownership from the owner `Fresh` to `Holder`'s collection (a
+> stand-alone owner's, or a component type's) when it is `Fresh`'s last
+> use on every path: no later mention of `Fresh` in its body, the
+> statement in no loop that does not also enclose `Fresh`'s declaration,
+> no goto in the body, and no borrow of `Fresh` anywhere. When the
+> compiler cannot prove that, the copy is a borrow and nothing moves; it
+> is never an error. A move is made only toward a holder the value may
+> reach under the accessibility rules, so it never lengthens a value's
+> life past what a borrow could have.
+>
+> ```ada
+> declare
+>    Fresh : access Matrix := new Matrix' (others => (others => 1.0));
+> begin
+>    Fill (Fresh);
+>    Last := Fresh;         -- the last use: Last owns the matrix now
+> end;
+> ```
+>
+> **Limited containers.** A component of an anonymous access type in a
+> limited record type — with or without discriminants, and also in each
+> element of a constrained array of such records — is owned by the record
+> object that contains it. What an allocator gives the component — in
+> the record's aggregate or its default expression, or by an assignment
+> whose target name calls no function — and what the component receives
+> from a move or a handed-over result, is freed when the containing
+> object is
+> finalized: when the master of a declared object is left, or when an
+> object made by an allocator is freed or its collection is reclaimed.
+> Freeing a node frees in turn what its own components own, so a tree or
+> list of a limited record type goes with its root. Limitedness is the
+> proof that no copy of the container exists; to keep every borrow of the
+> component inside the container's lifetime, the component read as a
+> value has the level of the containing object, not of its type, so
+> `Kept := Root.Next;` with `Kept` outliving the container is refused or
+> raises Program_Error. Assigning to the component keeps the type's
+> level. A component's previous value, when the component is given
+> another, is reclaimed with the component type's collection (below).
+> The record must have a size known at compile time; a component that
+> designates another limited record type with owned components of its
+> own is reclaimed with its type's collection rather than with its
+> container.
+>
+> ```ada
+> type Node is limited record
+>    Value       : Integer;
+>    Left, Right : access Node;
+> end record;
+>
+> function Build (Depth : Natural) return access Node is
+>    Root : access Node := new Node' (Depth, null, null);
+> begin
+>    if Depth > 0 then
+>       Root.Left  := Build (Depth - 1);
+>       Root.Right := Build (Depth - 1);
+>    end if;
+>    return Root;           -- the whole tree moves to the caller
+> end Build;
+> ```
+>
+> **Other components.** A component of an anonymous access type in a
+> record or array type that is not limited has the level of that type, so
+> the objects its allocators create belong to a collection of the type,
+> reclaimed when the master of the type's declaration is left. A copy of
+> the record is a borrow of each such component, and may outlive the
+> original as long as it does not outlive the type. A stand-alone record
+> object of such a type that the program never copies, passes, renames or
+> names from a nested body owns its components the way an owner does:
+> their objects are freed when the components are given other values, and
+> when the master of the record object is left.
+>
+> ```ada
+> procedure Round is
+>    type Pair is record
+>       Left, Right : access Block;
+>    end record;
+>    P : Pair := (new Block, new Block);
+> begin
+>    null;
+> end Round;                -- Pair's collection goes with Round
+> ```
+>
+> **Storage.** The collection of a component of a type that is not
+> limited keeps its objects without a header when the designated type
+> needs no finalization, contains no tasks, allocates no coextensions,
+> and has a size known at compile time: each object takes a block of its
+> size class, a block freed early returns to its class for the next
+> allocator, and the blocks go back together when the master of the
+> type's declaration is left. A list of two-word cells costs sixteen
+> bytes a cell, as it does for a named access type. Every other
+> collection — an owner's, a limited container's component, one whose
+> designated type needs finalization or holds tasks — puts two words in
+> front of each object, and a third naming the component that owns it, so
+> that the object can be finalized, unlinked or freed alone. An object a
+> function hands over, or an owner moves, into a headerless collection
+> keeps its own header and joins that collection; the record object that
+> owns the component frees it early all the same.
+>
+> **Order of reclamation.** Whatever reclaims an object — the master of
+> its owner, an early free, a move followed by the new owner's
+> reclamation, the end of a statement, or its container — the tasks it
+> contains are awaited, then it is finalized, once, and then its storage
+> is freed. An exception leaving the master reclaims exactly what normal
+> completion would.
+>
+> **What remains the program's responsibility.** `'UNCHECKED_ACCESS` and
+> Unchecked_Conversion can create a holder the accessibility rules do not
+> see; using it after the owner's master has been left is erroneous, as
+> it is for any object. Freeing an owned object through an instance of
+> Unchecked_Deallocation for a named access type is erroneous: the object
+> belongs to its owner's collection, not to that type's. An assignment of
+> an access value never copies what it designates, because the point of
+> an access value is to share one object among its holders; a program
+> that wants each holder to have a value of its own declares the
+> component as a discriminant of an unconstrained type, which holds a
+> value, not an owner ([3.7.1](#371-discriminants)).
+
 ### 4.9 Static Expressions and Static Subtypes
 
 Certain expressions of a scalar type are said to be static. Similarly, certain
@@ -6080,8 +6411,7 @@ Long : constant := Float'Digits*2;
 
 Half_Pi : constant := Pi/2; -- See 3.2.2
 Deg_To_Rad : constant := Half_Pi/90;
-Rad_To_Deg : constant := 1.0/Deg_To_Rad; -- Equivalent to
-                                            1.0/((3.14159_26536/2)/90)
+Rad_To_Deg : constant := 1.0/Deg_To_Rad; -- Equivalent to 1.0/((3.14159_26536/2)/90)
 ```
 
 ---
@@ -6416,6 +6746,174 @@ end case;
 > literal), since this is the only way to cover all values of the type
 > universal_integer.
 
+> **Extension — the generalized case statement (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> The expression of a case statement, and of a case expression, may be of
+> any type, and may be a parenthesized list of expressions. The choices then
+> describe the value by its parts, in the notation of an aggregate, and an
+> alternative may name the parts it matched.
+>
+> ```ebnf
+> case_statement_alternative ::=
+>    when case_choice_list => sequence_of_statements
+>
+> case_choice_list ::= [identifier :] case_choice {| case_choice}
+>
+> case_choice ::= choice_aggregate | simple_choice | not null | others
+>
+> choice_aggregate ::=
+>      ( property_choice {, property_choice} )
+>    | [ container_choice {, container_choice} ]
+>
+> property_choice  ::= [identifier {| identifier} =>] choice_element_list
+> container_choice ::= [discrete_choice {| discrete_choice} =>] choice_element_list
+>
+> choice_element_list ::=
+>      [identifier :] choice_element {| choice_element}
+>    | [identifier :] <>
+>    | < identifier >
+>
+> choice_element ::= choice_aggregate | simple_choice | range | not null
+> ```
+>
+> The *associated subtype* of a choice is the subtype of the part it matches:
+> the whole expression for a `case_choice`, a component, an array position or
+> a property for a `choice_element`. What a choice may be depends on it:
+>
+> - For a scalar part, a choice is a static value, a static range or a static
+>   subtype, exactly as the choices of a discrete case statement are.
+> - For a record part, a choice is a parenthesized aggregate of choices, one
+>   per component, positional or named by the component's name, with
+>   `others => choice` for the components not named. A component of a
+>   variant may be named only when the same aggregate gives the discriminant
+>   a static value, or static values, that select that variant; the compiler
+>   refuses a choice that names a component of another variant, which is the
+>   check an aggregate makes.
+> - For a private type, the aggregate may name the discriminants and the
+>   *properties* of the type: a property is a function of one argument of the
+>   type, declared where the case statement can see it, and the choice given
+>   for it matches the function's result.
+> - For an array part, a choice is a static value such as a string literal,
+>   a subtype, or an aggregate in square brackets, one element per position,
+>   positional or by index with `others` for the rest. When the array has no
+>   static bounds the positions count from `'First`, and only `<>` may stand
+>   for the positions beyond those named.
+> - For an access part, a choice is `null`, `not null`, an access subtype, or
+>   a choice of the designated type, which matches only a value that is not
+>   null and then the object it designates.
+> - `<>` stands for every value of a part, and `others` for every value of the
+>   expression; a subtype mark covers the values of the subtype.
+>
+> `Id : choices` names the matched part `Id` within the alternative, and
+> `<Id>` is short for `Id : <>`; `Id :` before the whole choice list names the
+> whole value. Each such name is a constant view of the part, with the part's
+> own subtype, and an alternative may introduce one name once.
+>
+> ```ada
+> type Expr_Node (Kind : Expr_Kind) is record
+>   case Kind is
+>     when Leaf   => Val : Integer;
+>     when Unary  => Unop : Character; Operand : Expr;
+>     when Binary => Binop : Character; Left, Right : Expr;
+>   end case;
+> end record;
+>
+> case E.all is
+>   when (Leaf, <V>) =>
+>     Put (Integer'Image (V));
+>   when (Unary, Unop => <Op>, Operand => <Opnd>) =>
+>     Put (Op); Print_Expr (Opnd);
+>   when (Binary, <Op>, <L>, <R>) =>
+>     Print_Expr (L); Put (Op); Print_Expr (R);
+> end case;
+>
+> case (X >= 0, Y >= 0) is
+>   when (True, True)   => Quadrant := 1;
+>   when (False, True)  => Quadrant := 2;
+>   when (False, False) => Quadrant := 3;
+>   when (True, False)  => Quadrant := 4;
+> end case;
+>
+> case Obj is
+>   when (1, not null) => Use (Obj.Data.all);
+>   when (<>, N : not null) => Use (N.all);
+>   when (<>, null) => null;
+> end case;
+> ```
+>
+> The three rules of the discrete case statement carry over. Every value of
+> the expression must be covered: the compiler decides this from the static
+> subtypes of the parts the choices name, and requires an `others` choice
+> when the choices leave a value uncovered or when the question cannot be
+> decided, as it is for a universal expression or a part whose values are not
+> enumerable. Two choices may cover a common value only when the later one
+> covers every value of the earlier one and widens it with a `<>`, a `not null`
+> or a subtype where the earlier one was more specific; a choice that covers
+> part of an earlier choice, or lies within it without widening anything, is
+> refused, and so is a pair of overlapping choices in one alternative. A choice
+> that covers only values earlier choices already cover is refused unless it
+> is `others`.
+>
+> The expressions of a list are each evaluated once, in order, and so is a
+> single expression; the alternatives are then tried in order and the first
+> whose choices cover the value is taken. If none does, which only an invalid
+> value can bring about, Constraint_Error is raised. The same holds of a case
+> expression, whose choices may take every form above.
+>
+> A choice aggregate reaches into a variant part nested within another
+> variant when it gives every enclosing discriminant a static value
+> selecting the enclosing variants; the positional parts follow the
+> selected variants at every level, and coverage counts the inner
+> variants:
+>
+> ```ada
+> type Shape (Kind : Shape_Kind; Fill : Fill_Kind) is record
+>   case Kind is
+>     when Circle  => Radius : Integer;
+>     when Polygon =>
+>       Sides : Natural;
+>       case Fill is
+>         when Solid   => Colour  : Integer;
+>         when Hatched => Spacing : Integer;
+>       end case;
+>   end case;
+> end record;
+>
+> case S is
+>   when (Circle, <>, Radius => <R>)                    => ...
+>   when (Polygon, Solid, Sides => <N>, Colour => <C>)  => ...
+>   when (Polygon, Hatched, <N>, <Sp>)                  => ...
+> end case;
+> ```
+>
+> A choice that names `Spacing` without giving `Fill` a static value
+> selecting `Hatched` is refused, naming the discriminant that is missing.
+>
+> A choice in square brackets also matches a value of a type with the
+> `Constant_Indexing` and `Aggregate` aspects (see 4.3.2) by its elements.
+> A named key `[3 => <V>]` looks the element up through the container's
+> indexing, and `others => <>` leaves the other keys open; when the keys are
+> discrete with a static first value, positions name the keys from the
+> first, `[1, 2]` matches a container of exactly those two elements and
+> `[1, 2, <>]` one of at least two; a map whose keys may be absent is first
+> asked whether it holds the key when it declares `Contains`. A container
+> choice never covers every value, so an `others` choice is required:
+>
+> ```ada
+> function Describe (V : Int_Vectors.Vector) return String is
+>   (case V is
+>      when []                     => "empty",
+>      when [1, 2, <>]             => "starts one two",
+>      when [<X>, 7]               => "pair ending seven after" & X'Image,
+>      when [1 => 9, others => <>] => "nine first",
+>      when others                 => "other");
+> ```
+
 ### 5.5 Loop Statements
 
 A loop statement includes a sequence of statements that is to be executed
@@ -6507,7 +7005,7 @@ Summation:
 while Next /= Head loop -- See 3.8
   Sum := Sum + Next.Value;
   Next := Next.Succ;
-end loop;
+end loop Summation;
 ```
 
 > [!NOTE]
@@ -6689,11 +7187,11 @@ statements (see [11.2](#112-exception-handlers)).
 
 ```ada
 Swap:
-declare
-  Temp : Integer;
+  declare
+    Temp : Integer;
   begin
     Temp := V; V := U; U := Temp;
-  end;
+  end Swap;
 ```
 
 > [!NOTE]
@@ -6743,7 +7241,7 @@ loop
   --  Initial statements
   exit Main_Cycle when Found;
   --  Final statements
-end loop;
+end loop Main_Cycle;
 ```
 
 > [!NOTE]
@@ -6848,6 +7346,7 @@ check fails.
 
 ```ada
 return; -- In a procedure
+
 return Key_Value (Last_Index); -- In a function
 ```
 
@@ -6982,7 +7481,6 @@ function "*"(Left, Right : Matrix) return Matrix; -- See 3.6
 
 ```ada
 procedure Print_Header (Pages : in Natural;
-
                         Header : in Line := (1..Line'Last => ' '); -- See 3.6
                         Center : in Boolean := True);
 ```
@@ -7345,7 +7843,7 @@ Table_Manager.Insert (E); -- See 7.5
 Print_Header (128, Title, True); -- See 6.1
 
 Switch (From => X, To => Next); -- See 6.1
-Print_Header (128, Header => Title, Center => True -- See 6.1
+Print_Header (128, Header => Title, Center => True); -- See 6.1
 Print_Header (Header => Title, Center => True, Pages => 128); -- See 6.1
 ```
 
@@ -7881,9 +8379,8 @@ package Rational_Numbers is
 
   function Equal (X, Y : Rational) return Boolean;
 
-  function "/" (X, Y : Integer) return Rational; -- To construct a
-  rational number
-    function "+" (X, Y : Rational) return Rational;
+  function "/" (X, Y : Integer) return Rational; -- To construct a rational number
+  function "+" (X, Y : Rational) return Rational;
   function "-" (X, Y : Rational) return Rational;
   function "*" (X, Y : Rational) return Rational;
   function "/" (X, Y : Rational) return Rational;
@@ -8742,6 +9239,24 @@ instantiation that declares a subprogram, and within an entry declaration or the
 formal part of an accept statement; where hidden in this manner, a declaration
 is visible neither by selection nor directly.
 
+> [!IMPORTANT]
+> **Extension — the generic name of a subprogram instantiation (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> The generic unit named in a subprogram instantiation may be named by
+> selection although its selector is the designator of the instance: the
+> selected name denotes the generic unit, another entity. The instance
+> itself is still hidden until the end of its declaration, so a name that
+> would denote it is refused.
+>
+> ```ada
+> procedure Add is new P.Add (Row);   -- P.Add is P's generic procedure
+> ```
+
 Two declarations that occur immediately within the same declarative region must
 not be homographs, unless either or both of the following requirements are met:
 (a) exactly one of them is the implicit declaration of a predefined operation;
@@ -8812,10 +9327,8 @@ reason, all but the last of the following declarations are illegal:
 K : Integer := K * K; -- Illegal
 T : T; -- Illegal
 procedure P (X : P); -- Illegal
-procedure Q (X : Real := Q); -- Illegal, even if there is a
-function named Q
-  procedure R (R : Real); -- An inner declaration is legal (although
-confusing)
+procedure Q (X : Real := Q); -- Illegal, even if there is a function named Q
+procedure R (R : Real); -- An inner declaration is legal (although confusing)
 ```
 
 ### 8.4 Use Clauses
@@ -9095,7 +9608,7 @@ function Minimum (L : Link := Head) return Cell renames Min_Cell; -- See 6.1
 > actual parameter part is such a call here, as it is in an expression.
 >
 > ```ada
->     Line : String renames Text_IO.Get_Line;
+>     Column : Text_IO.Count renames Text_IO.Col;
 > ```
 >
 > The call is evaluated once, when the renaming declaration is elaborated,
@@ -11133,11 +11646,9 @@ packages may be used by other main programs.
 with Text_IO, Real_Operations; use Real_Operations;
 procedure Quadratic_Equation is
   A, B, C, D : Real;
-  use Real_IO, -- Achieves direct visibility of Get and Put
-  for Real
-    Text_IO, -- Achieves direct visibility of Put for strings
-      and of New_Line
-        Real_Functions; -- Achieves direct visibility of Sqrt
+  use Real_IO, -- Achieves direct visibility of Get and Put for Real
+      Text_IO, -- Achieves direct visibility of Put for strings and of New_Line
+      Real_Functions; -- Achieves direct visibility of Sqrt
     begin
       Get (A); Get (B); Get (C);
       D := B**2 - 4.0*A*C;
@@ -11264,7 +11775,10 @@ called within its body.
 > end Ring.Probe;
 >
 > with Ring.Probe;                           -- names Ring as well
-> procedure Main is ...
+> procedure Main is
+> begin
+>   ...
+> end Main;
 > ```
 
 #### 10.1.2 Examples of Compilation Units
@@ -11279,8 +11793,8 @@ procedure Processor is
   Total : Integer := 0;
 
   package Stock is
-    Limit : constant := 1
-      Table : array (1..Limit) of Integer;
+    Limit : constant := 100;
+    Table : array (1..Limit) of Integer;
     procedure Restart;
   end;
 
@@ -11318,8 +11832,8 @@ the reader that these units need not be contiguous texts).
 
 ```ada
 package Stock is
-  Limit : constant := 1
-    Table : array (1..Limit) of Integer;
+  Limit : constant := 100;
+  Table : array (1..Limit) of Integer;
   procedure Restart;
 end;
 
@@ -11796,6 +12310,16 @@ the situations described are detected.
   error situation arises; see also section
   [11.6](#116-exceptions-and-optimization).
 
+> **In Turbo-Ada, these situations raise Constraint_Error.** Following the
+> Ada Rapporteur Group's ruling AI-00387, which Ada 95 later made part of the
+> language, every check that this manual says raises Numeric_Error raises
+> Constraint_Error instead: integer overflow, division by zero, and the rest.
+> Numeric_Error is still declared, and is still a distinct exception, so it
+> is raised only by a raise statement that names it. A handler for both is
+> written `when Numeric_Error | Constraint_Error =>`. Floating point
+> overflow raises nothing at all: `Float'Machine_Overflows` is False, so the
+> result is an infinity (see [13.7.3](#1373-representation-attributes-of-real-types)).
+
 - **`Program_Error`** — This exception is raised upon an attempt to call a
   subprogram, to activate a task, or to elaborate a generic instantiation, if
   the body of the corresponding unit has not yet been elaborated. This exception
@@ -11907,6 +12431,7 @@ handler.
 
 ```ada
 raise Singular;
+
 raise Numeric_Error; -- Explicitly raising a predefined exception
 
 raise; -- Only within an exception handler
@@ -12142,21 +12667,23 @@ Example of an exception in the declarative part of a block statement (case (b)):
 
 ```ada
 procedure P is
-...
+  ...
   begin
     declare
       N : Integer := F; -- The function F may raise Error
       begin
-      ...
+        ...
       exception
         when Error => -- Handler E1
+          ...
       end;
+    ...
+  exception
+    when Error => -- Handler E2
       ...
-    exception
-      when Error => -- Handler E2
-    end;
+  end;
 
-    --  If the exception Error is raised in the declaration of N, it is handled by E2
+--  If the exception Error is raised in the declaration of N, it is handled by E2
 ```
 
 ### 11.5 Exceptions Raised During Task Communication
@@ -12452,20 +12979,18 @@ The elaboration of a generic declaration has no other effect.
 ```ada
 generic -- Parameterless
 
-  generic
-    Size : Natural; -- Formal object
+generic
+  Size : Natural; -- Formal object
 
-    generic
-      Length : Integer := 200; -- Formal object with a default
-      expression
-        Area : Integer := Length*Length; -- Formal object with a default
-      expression
+generic
+  Length : Integer := 200; -- Formal object with a default expression
+  Area : Integer := Length*Length; -- Formal object with a default expression
 
-      generic
-        type Item is private; -- Formal type
-        type Index is (<>); -- Formal type
-        type Row is array (Index range <>) of Item; -- Formal type
-        with function "<"(X, Y : Item) return Boolean; -- Formal subprogram
+generic
+  type Item is private; -- Formal type
+  type Index is (<>); -- Formal type
+  type Row is array (Index range <>) of Item; -- Formal type
+  with function "<"(X, Y : Item) return Boolean; -- Formal subprogram
 ```
 
 **Examples of generic declarations declaring generic subprograms:**
@@ -12489,11 +13014,11 @@ generic
   type Vector is array (Positive range <>) of Item;
   with function Sum (X, Y : Item) return Item;
 
-  package On_Vectors is
-    function Sum (A, B : Vector) return Vector;
-    function Sigma (A : Vector) return Item;
-    Length_Error : exception;
-  end;
+package On_Vectors is
+  function Sum (A, B : Vector) return Vector;
+  function Sigma (A : Vector) return Item;
+  Length_Error : exception;
+end;
 ```
 
 > [!NOTE]
@@ -12656,7 +13181,6 @@ type Table is array (Enum) of Item;
 generic
   type Rank is range <>;
   First : Rank := Rank'First;
-
   Second : Rank := First + 1; -- The operator "+" of the type Rank
 ```
 
@@ -12972,6 +13496,7 @@ procedure Swap is new Exchange (Character); -- Swap is overloaded
 
 function Square is new Squaring (Integer); -- "*" of Integer used by default
 function Square is new Squaring (Item => Matrix, "*" => Matrix_Product);
+
 function Square is new Squaring (Matrix, Matrix_Product); -- Same as previous
 
 package Int_Vectors is new On_Vectors (Integer, Table, "+");
@@ -12984,11 +13509,9 @@ Swap (A, B);
 A := Square (A);
 
 T : Table (1..5) := (10, 20, 30, 40, 50);
+N : Integer := Int_Vectors.Sigma (T); -- 150 (see 12.2 for the body of Sigma)
 
-N : Integer := Int_Vectors.Sigma (T); -- 150 (see 12.2 for the body of
-Sigma)
-  use Int_Vectors;
-
+use Int_Vectors;
 M : Integer := Sigma (T); -- 150
 ```
 
@@ -13127,16 +13650,16 @@ generic
   type Index is (<>);
   type Vector is array (Index range <>) of Item;
   type Table is array (Index) of Item;
-  package P is
+package P is
   ...
-  end;
+end;
 
-  --  And the types
+--  And the types
 
-  type Mix is array (Color range <>) of Boolean;
-  type Option is array (Color) of Boolean;
+type Mix is array (Color range <>) of Boolean;
+type Option is array (Color) of Boolean;
 
-  --  Then Mix can match Vector and Option can match Table
+--  Then Mix can match Vector and Option can match Table
 
 package R is new P (Item => Boolean, Index => Color,
                     Vector => Mix, Table => Option);
@@ -13169,22 +13692,22 @@ Constraint_Error is raised if this check fails.
 generic
   type Node is private;
   type Link is access Node;
-  package P is
+package P is
   ...
-  end;
+end;
 
-  --  Can be matched by the actual types
+--  Can be matched by the actual types
 
-  type Car;
-  type Car_Name is access Car;
+type Car;
+type Car_Name is access Car;
 
-  type Car is record
-      Pred, Succ : Car_Name;
-      Number : License_Number;
-      Owner : Person;
-    end record;
+type Car is record
+    Pred, Succ : Car_Name;
+    Number : License_Number;
+    Owner : Person;
+  end record;
 
-  --  In the following generic instantiation
+--  In the following generic instantiation
 
 package R is new P (Node => Car, Link => Car_Name);
 ```
@@ -13237,6 +13760,7 @@ function Square is new Squaring (Matrix, Matrix_Product);
 function Square is new Squaring (Item => Integer, "*" => "*");
 
 function Square is new Squaring (Integer, "*");
+
 function Square is new Squaring (Integer);
 ```
 
@@ -13261,37 +13785,37 @@ provided as generic parameters.
 generic
   Size : Positive;
   type Item is private;
-  package Stack is
-    procedure Push (E : in Item);
-    procedure Pop (E : out Item);
-    Overflow, Underflow : exception;
-  end;
+package Stack is
+  procedure Push (E : in Item);
+  procedure Pop (E : out Item);
+  Overflow, Underflow : exception;
+end;
 
-  package body Stack is
+package body Stack is
 
-    type Table is array (Positive range <>) of Item;
-    Space : Table (1..Size);
-    Index : Natural := 0;
+  type Table is array (Positive range <>) of Item;
+  Space : Table (1..Size);
+  Index : Natural := 0;
 
-    procedure Push (E : in Item) is
-      begin
-        if Index >= Size then
-          raise Overflow;
-        end if;
-        Index := Index + 1;
-        Space (Index) := E;
-      end;
+  procedure Push (E : in Item) is
+    begin
+      if Index >= Size then
+        raise Overflow;
+      end if;
+      Index := Index + 1;
+      Space (Index) := E;
+    end;
 
-    procedure Pop (E : out Item) is
-      begin
-        if Index = 0 then
-          raise Underflow;
-        end if;
-        E := Space (Index);
-        Index := Index - 1;
-      end;
+  procedure Pop (E : out Item) is
+    begin
+      if Index = 0 then
+        raise Underflow;
+      end if;
+      E := Space (Index);
+      Index := Index - 1;
+    end;
 
-  end;
+end;
 ```
 
 Instances of this generic package can be obtained as follows:
@@ -13315,18 +13839,18 @@ Alternatively, a generic formulation of the type Stack can be given as follows
 ```ada
 generic
   type Item is private;
-  package On_Stacks is
-    type Stack (Size : Positive) is limited private;
-    procedure Push (S : in out Stack; E : in Item);
-    procedure Pop (S : in out Stack; E : out Item);
-    Overflow, Underflow : exception;
-  private
-    type Table is array (Positive range <>) of Item;
-    type Stack (Size : Positive) is record
-        Space : Table (1..Size);
-        Index : Natural := 0;
-      end record;
-  end;
+package On_Stacks is
+  type Stack (Size : Positive) is limited private;
+  procedure Push (S : in out Stack; E : in Item);
+  procedure Pop (S : in out Stack; E : out Item);
+  Overflow, Underflow : exception;
+private
+  type Table is array (Positive range <>) of Item;
+  type Stack (Size : Positive) is record
+      Space : Table (1..Size);
+      Index : Natural := 0;
+    end record;
+end;
 ```
 
 In order to use such a package, an instantiation must be created and thereafter
@@ -13803,7 +14327,7 @@ predefined ordering relation of the type.
 type Mix_Code is (Add, Sub, Mul, Lda, Sta, Stz);
 
 for Mix_Code use
-  (Add => 1, Sub =.2, Mul => 3, Lda => 8, Sta => 24, Stz =>33);
+  (Add => 1, Sub => 2, Mul => 3, Lda => 8, Sta => 24, Stz => 33);
 ```
 
 > [!NOTE]
@@ -13852,12 +14376,22 @@ A component clause specifies the storage place of a component, relative to the
 start of the record. The integer defined by the static expression of a component
 clause is a relative address expressed in storage units. The range defines the
 bit positions of the storage place, relative to the storage unit. The first
-storage unit of a record is numbered zero.The first bit of a storage unit is
+storage unit of a record is numbered zero. The first bit of a storage unit is
 numbered zero. The ordering of bits in a storage unit is machine_dependent and
 may extend to adjacent storage units (For a specific machine, the size in bits
 of a storage unit is given by the configuration-dependent named number
 System.Storage_Unit.) Whether a component is allowed to overlap a storage
 boundary, and if so, how, is implementation-defined.
+
+> **In Turbo-Ada,** a component of a discrete or fixed point type may be
+> placed at any bits, across storage unit boundaries if need be. A component
+> of an array or record type must begin on a storage unit and occupy whole
+> storage units, and a floating point or access component keeps its natural
+> size. The example below, written for a machine with 24-bit addresses, is
+> therefore not legal Turbo-Ada as it stands: Machine_State and Program_Mask
+> are four-bit arrays, and System.Address takes 64 bits. Declared as
+> `mod 2**4` and `mod 2**24` types instead, all three fit where the example
+> places them.
 
 At most one component clause is allowed for each component of the record type,
 including for each discriminant (component clauses may be given for some, all,
@@ -13961,8 +14495,7 @@ Any program using address clauses to achieve such effects is erroneous.
 **Example:**
 
 ```ada
-for Control use at 16#0020#; -- Assuming that System.Address is an integer
-type
+for Control use at 16#0020#; -- Assuming that System.Address is an integer type
 ```
 
 > [!NOTE]
@@ -13998,9 +14531,8 @@ given in section [9.4](#94-task-dependence---termination-of-tasks).
 ```ada
 task Interrupt_Handler is
   entry Done;
-  for Done use at 16#40#; assuming that System.Address is an integer
-    type
-  end;
+  for Done use at 16#40#; -- Assuming that System.Address is an integer type
+end;
 ```
 
 > [!NOTE]
@@ -14038,7 +14570,7 @@ type Descriptor is record
 type Packed_Descriptor is new Descriptor;
 
 for Packed_Descriptor use
-record
+  record
     -- Component clauses for some or for all components
   end record;
 ```
@@ -14308,15 +14840,14 @@ F.
 **Example:**
 
 ```ada
-M : Mask
-  procedure Set_Mask; pragma Inline (Set_Mask);
+M : Mask;
+procedure Set_Mask; pragma Inline (Set_Mask);
 
 procedure Set_Mask is
   use Machine_Code;
   begin
-    Si_Format' (Code => Ssm, B => M'Base_Reg, D => M'Disp);
-    --  M'Base_Reg and M'Disp are implementation-specific predefined
-    attributes
+    Si_Format'(Code => Ssm, B => M'Base_Reg, D => M'Disp);
+    --  M'Base_Reg and M'Disp are implementation-specific predefined attributes
   end;
 ```
 
@@ -14364,6 +14895,20 @@ end;
 > other language processors.
 >
 > The pragma Interface is not defined for generic subprograms.
+
+> **In Turbo-Ada,** pragma Interface is not provided, and the conventions
+> are those of [pragma IMPORT](#pragma-import): C, Stdcall, Intrinsic and
+> Assembler, but not Fortran. The C library's Sqrt and Exp are imported so:
+>
+> ```ada
+> package C_Lib is
+>   function Sqrt (X : Long_Float) return Long_Float;
+>   function Exp (X : Long_Float) return Long_Float;
+> private
+>   pragma Import (C, Sqrt, "sqrt");
+>   pragma Import (C, Exp, "exp");
+> end;
+> ```
 
 > [!IMPORTANT]
 > **Extension — libraries bound at run time (off under `-ada83`).**
@@ -14549,8 +15094,9 @@ devices.
 > ```
 >
 > There is no tag: each stream object carries links to the `Read` and
-> `Write` of its own type, set when the object is created, and a transfer
-> through an access value calls them. The two procedures may not be
+> `Write` of its own type, set when the object is created or an aggregate
+> of the type is evaluated, so a copy keeps them, and a transfer through
+> an access value calls them. The two procedures may not be
 > declared inside a subprogram, and a stream type that lacks one is
 > refused when an object of it is created. A `Read` that delivers fewer
 > elements than asked for raises End_Error. The library package
@@ -14593,11 +15139,28 @@ devices.
 > object, and its components are read. A value read for a discriminant of
 > an unconstrained type is made the same way, for the bounds or the
 > discriminants read, before its elements or components are read into
-> it. The default is unavailable — the attribute is refused — when a
-> component or element type, or the type of a value that travels, has a
-> specified operation of the same direction, or is a task, a protected
-> object or a bit-packed array. Neither `'Input` and `'Output` nor
-> class-wide forms exist.
+> it. A component, element, discriminant or bound whose type has a
+> specified operation of the direction (below) is transferred by that
+> operation, at any depth, one call for the whole of it — an array
+> component whose bounds depend on a discriminant included, passed with
+> those bounds. The default is unavailable — the attribute is
+> refused — when the type a value that travels designates has a
+> specified operation of the same direction, or when a component or
+> element type is a task, a protected object or a bit-packed array.
+>
+> **`'Output` and `'Input`.** `T'Output (A, X)` is a procedure call that
+> writes what `T'Input` needs to make the value again and then calls
+> `T'Write (A, X)`, specified or not: the bounds of an array, low then
+> high for each dimension, each by the `'Write` of its index subtype, or
+> the discriminants of a record whose discriminants have no defaults.
+> `T'Input (A)` is a function call of type `T` that reads them back,
+> makes an object with those bounds or discriminants, initialized as an
+> allocator initializes one, and fills it with `T'Read`; for an
+> elementary type it is `T'Read` of a fresh object. Constraint_Error is
+> raised when a bound or discriminant read is outside its subtype, or
+> when `T` is a constrained array subtype whose bounds are not the ones
+> read. No attribute definition clause names `'Input` or `'Output`, and
+> no class-wide forms exist.
 >
 > **Specified operations.** An attribute definition clause
 >
@@ -15686,10 +16249,8 @@ procedure Get_Line (File : in File_Type;
 procedure Get_Line (Item : out String; Last : out Natural);
 ```
 
-```ada
-Replaces successive characters of the specified string by
-successive characters read from the specified input file.
-```
+Replaces successive characters of the specified string by successive
+characters read from the specified input file.
 
 Reading stops if the end of the line is met, in which case the procedure
 Skip_Line is then called (in effect) with a spacing of one; reading also stops
@@ -15818,6 +16379,11 @@ Put (126);                            -- "b126"
 Put (-126, 7);                        -- "bbb-126"
 Put (126, Width => 13, Base => 2);    -- "bbb2#1111110#"
 ```
+
+Here Small_Int must be a type that includes 126 and whose 'Width is 4, such as
+`type Small_Int is range -999..999;`. The subtype Small_Int of
+[3.5.4](#354-integer-types), whose range is -10..10, would make each Put raise
+Constraint_Error, and its Default_Width would be 3.
 
 > **Extension — Modular_IO (off under `-ada83`).**
 >
@@ -16073,10 +16639,11 @@ language.
 > values. Thus
 >
 > ```ada
->     Text_IO.Put ('A'); -- outputs the character A
+> Text_IO.Put ('A'); -- outputs the character A
 >
->     package Char_IO is new Text_IO.Enumeration_IO (Character);
->     Char_IO.Put ('A'); -- outputs the character 'A', between single quotes
+> package Char_IO is new Text_IO.Enumeration_IO (Character);
+>
+> Char_IO.Put ('A'); -- outputs the character 'A', between single quotes
 > ```
 >
 > The type Boolean is an enumeration type, hence Enumeration_IO can be
@@ -16473,8 +17040,8 @@ procedure Dialogue is
           return;
         exception
           when Data_Error =>
-            Put ("Invalid color, try again. "); -- User has typed
-            New_Line (2); -- New line
+            Put ("Invalid color, try again. "); -- User has typed new line
+            New_Line (2);
             --  Completes execution of the block statement
         end;
       end loop; -- Repeats the block statement until color accepted
@@ -16495,18 +17062,24 @@ procedure Dialogue is
   end;
 ```
 
-**Example of an interaction** (characters typed by the user are shown in
-italics):
+**Example of an interaction** (the user types Black, Blue and Yellow, each
+followed by a new line):
 
 ```text
 Color selected: Black
 Invalid color, try again.
 
 Color selected: Blue
-Blue items available:     173
+
+    BLUE items available:                173
 Color selected: Yellow
-Yellow items available:    10
+
+    YELLOW items available:               10
 ```
+
+The blank line before each answer is Set_Col's doing: the new line the user
+types is not output, so Text_IO still counts the column as 17, and Set_Col (5)
+must start a new line to reach column 5.
 
 ---
 
@@ -17283,20 +17856,16 @@ control forms cannot be expressed in the language.
 > [!NOTE]
 > The language definition predefines the following library units:
 >
-> ```ada
->     -  The package Calendar (see [9.6](#96-delay-statements-duration-and-time))
->
->     -  The package System (see [13.7](#137-the-package-system))
->     -  The package Machine_Code (if provided)       (see [13.8](#138-machine-code-insertions))
->     -  The generic procedure Unchecked_Deallocation (see [13.10.1](#13101-unchecked-storage-deallocation))
->     -  The generic function Unchecked_Conversion (see [13.10.2](#13102-unchecked-type-conversions))
->
->     -  The generic package Sequential_IO (see [14.2.3](#1423-specification-of-the-package-sequential_io))
->     -  The generic package Direct_IO (see [14.2.5](#1425-specification-of-the-package-direct_io))
->     -  The package Text_IO (see [14.3.10](#14310-specification-of-the-package-text_io))
->     -  The package IO_Exceptions (see [14.5](#145-specification-of-the-package-io_exceptions))
->     -  The package Low_Level_IO (see [14.6](#146-low-level-input-output))
-> ```
+> - The package Calendar (see [9.6](#96-delay-statements-duration-and-time))
+> - The package System (see [13.7](#137-the-package-system))
+> - The package Machine_Code (if provided) (see [13.8](#138-machine-code-insertions))
+> - The generic procedure Unchecked_Deallocation (see [13.10.1](#13101-unchecked-storage-deallocation))
+> - The generic function Unchecked_Conversion (see [13.10.2](#13102-unchecked-type-conversions))
+> - The generic package Sequential_IO (see [14.2.3](#1423-specification-of-the-package-sequential_io))
+> - The generic package Direct_IO (see [14.2.5](#1425-specification-of-the-package-direct_io))
+> - The package Text_IO (see [14.3.10](#14310-specification-of-the-package-text_io))
+> - The package IO_Exceptions (see [14.5](#145-specification-of-the-package-io_exceptions))
+> - The package Low_Level_IO (see [14.6](#146-low-level-input-output))
 
 ---
 
@@ -18690,7 +19259,7 @@ The following restrictions are checked at the construct:
 | `NO_ENUMERATION_MAPS` | `'IMAGE`, `'VALUE` and `'WIDTH` of enumeration types |
 | `NO_IMPLICIT_HEAP_ALLOCATIONS` | the constructs for which this compiler allocates heap storage of its own accord: objects too large for the stack, library-level objects whose size is not static, and task objects (their control blocks) |
 | `NO_NESTED_FINALIZATION` | objects with controlled parts, and access types designating a type with controlled parts, within a subprogram, entry or task body |
-| `NO_STREAMS` | the stream attributes `'READ` and `'WRITE`, and objects and allocators of a stream type |
+| `NO_STREAMS` | the stream attributes `'READ`, `'WRITE`, `'INPUT` and `'OUTPUT`, and objects and allocators of a stream type |
 | `NO_STANDARD_STORAGE_POOLS` | allocators: this implementation has no user-defined storage pools, so every allocator draws on the standard one |
 
 The following take a value and are checked against it:
@@ -18904,19 +19473,30 @@ provides, overrides or avoids, exactly as `os.ada` does with its `.set`
 alias table. Which of them the module references follows from what the
 program uses, and the unreferenced ones are pruned from the output:
 
-- `printf` and `exit` — the unhandled-exception report and program exit;
-  every main program references both.
+- `exit` and `fflush` — program exit, which first sends what the
+  standard streams hold; every main program references both.
 - `_Unwind_ForcedUnwind`, `_Unwind_GetIP`, `_Unwind_GetIPInfo`,
   `_Unwind_SetGR`, `_Unwind_SetIP`, `_Unwind_Find_FDE` and
   `__gcc_personality_v0` — exception propagation follows the Itanium
   unwinder ABI; any program with a handler or a raise references them,
   and a freestanding image links its own unwinder or libgcc's.
-- `malloc`, `calloc`, `realloc`, `free`, `aligned_alloc` — allocators,
-  tasking control blocks, and the file machinery of TEXT_IO.
-- `memcmp`, `strncasecmp` — composite equality and case-blind comparison.
-- The `f`-family of stdio (`fopen`, `fputc`, `fgetc`, `fwrite`, `fseek`,
-  `ftell`, `fflush`, ...) — only where TEXT_IO or the file forms of
-  input-output are used.
+- `malloc`, `calloc`, `free`, `aligned_alloc` — allocators, tasking
+  control blocks, and the secondary stack.
+- `memcmp`, `memcpy`, `memmove`, `memset`, `memchr`, `strlen` — composite
+  equality, copies the code generator turns into calls, and the C
+  strings of exception messages.
+- The `f`-family of stdio (`fopen`, `fclose`, `fputc`, `fgetc`, `ungetc`,
+  `fwrite`, `fread`, `fseek`, `ftell`, `fgets`, `tmpfile`, `remove`) and
+  the three standard streams — the unhandled-exception report writes to
+  standard output, and TEXT_IO and the file forms of input-output use the
+  rest.
+
+Reals are read and written without the C library: `'VALUE` and `'IMAGE`
+of a real type carry their own exact decimal conversion, so no `strtod`
+or `snprintf` is referenced and their results do not depend on a locale.
+On x86-64 `**` on a real type computes its power in extended precision
+itself (except with a compiler built by Microsoft's C compiler); elsewhere
+it calls `pow`.
 
 Two properties of the output do not change under the option. The target
 triple and data layout stamped at the head of the module are still the
@@ -19554,8 +20134,8 @@ The units it provides, and what each leaves out:
 | Unit | Provides | Leaves out |
 |---|---|---|
 | `Ada.Characters` | the parent of the two below | — |
-| `Ada.Characters.Latin_1` | the named constants for positions 0 to 127 | the names of positions 128 to 255 (`NBSP` to `LC_Y_Diaeresis`), since CHARACTER has 128 values |
-| `Ada.Characters.Handling` | every classification and conversion function of A.3.2 and the subtype `ISO_646`, over the 128 characters; `Character_Set_Version` returns `"ISO/IEC 646:1991"` | the wide conversions, which belong to `Ada.Characters.Conversions` |
+| `Ada.Characters.Latin_1` | the named constants for positions 0 to 255, with the renamings `NBSP`, `Ring_Above` and `Paragraph_Sign` | — |
+| `Ada.Characters.Handling` | every classification and conversion function of A.3.2 and the subtype `ISO_646`, over the 256 characters of Latin-1; `Character_Set_Version` returns `"ISO/IEC 646:1991"` | the wide conversions, which belong to `Ada.Characters.Conversions` |
 | `Ada.Strings` | `Space`, the four exceptions, `Alignment`, `Truncation`, `Membership`, `Direction`, `Trim_End` | `Wide_Space`, `Wide_Wide_Space` |
 | `Ada.Strings.Maps`, `Ada.Strings.Maps.Constants` | character sets and mappings, and every constant of A.4.6 | — |
 | `Ada.Strings.Fixed` | every operation of A.4.3 | — |
@@ -19594,10 +20174,12 @@ as the standard does, `with Ada.Containers.Vectors;`, and is a with clause
 naming the parent; `package Integer_Vectors is new
 Ada.Containers.Vectors (Positive, Integer);` instantiates the generic
 declared there. A with clause naming any one of them therefore makes all
-of them visible by selection. The instance of a generic function needs a
-name of its own — `function Hash is new Ada.Strings.Bounded.Hash (B);` is
-refused, since within the instantiation of a subprogram every declaration
-with the same designator is hidden ([8.3](#83-visibility)).
+of them visible by selection. `function Hash is new
+Ada.Strings.Bounded.Hash (B);` is accepted: the instance hides only itself
+until the end of its declaration, so the selected name `Ada.Strings.Bounded.Hash`
+still denotes the generic. Under `-ada83` it is refused, since there, within
+the instantiation of a subprogram, every declaration with the same designator
+is hidden ([8.3](#83-visibility)).
 
 **How the containers differ from the standard.** This implementation has
 no tagged types, so each container is a controlled private type with no
@@ -19802,13 +20384,14 @@ instantiations that name only `Element_Type`.
 
 ### F.8 The API library
 
-`turboada-runtime-apis.ada` holds bindings to the C interfaces of eight
+`turboada-runtime-apis.ada` holds bindings to the C interfaces of ten
 libraries: `SDL` (SDL 3), `OpenAL`, `Vulkan`, `OpenGL`, `DirectX` with its
 children `DirectX.DXGI`, `DirectX.D3D12`, `DirectX.D3D11` and
-`DirectX.D3DCompiler`, `Zlib`, `Opus`, `Metal` and `Sockets`. It is the third library
+`DirectX.D3DCompiler`, `Zlib`, `Opus`, `Metal`, `Sockets` and `MP3`
+(libmpg123's decoder). It is the third library
 file of this implementation, found beside the compiler's executable as
 `turboada-runtime.ada` is, read only when a with clause names a unit whose
-first name is one of these eight, and served one unit at a time as the
+first name is one of these ten, and served one unit at a time as the
 legacy library's are ([F.7](#f7-the-legacy-library)). A with clause naming
 such a unit while the file is missing, or a unit the file does not hold, is
 an error with a note saying where the unit is looked for. A program that
@@ -19816,7 +20399,7 @@ declares a library unit of the same name in its own sources keeps its own.
 
 The bindings keep the C names: `SDL_Init`, `SDL_WINDOW_VULKAN`,
 `VkInstanceCreateInfo`, `vkCreateInstance`, `alGenSources`, `glDrawArrays`,
-`deflateInit2_`, `opus_encode`. An opaque handle or `void *` is
+`deflateInit2_`, `opus_encode`, `mpg123_read`. An opaque handle or `void *` is
 `System.Address`; a C integer, floating or character type is the type of
 `Interfaces` or `Interfaces.C` of the same width; `const char *` is
 `Interfaces.C.Strings.chars_ptr`; a struct is a record of convention C; an
@@ -19867,6 +20450,127 @@ own.
 | Windows | `SDL3.dll` and `soft_oal.dll`, the projects' own release builds; `zlib1.dll` and `opus.dll`, built from their releases |
 | Linux | `libSDL3.so.0`, `libopenal.so.1`, `libz.so.1` and `libopus.so.0`, built from their releases |
 | macOS | `libSDL3.0.dylib`, from the SDL release; `libopus.0.dylib`, built from its release; zlib and OpenAL are the system's |
+
+### F.9 How a program is linked
+
+On Linux for x86-64 a program is linked, wherever it can be, without the C
+library: the executable is static, asks for no program interpreter, and
+imports no symbol. The compiler supplies the few things a C library would
+otherwise have supplied — the process entry point, thread-local storage,
+tasks as threads it creates itself, the heap, `exit`, the memory leaves the
+code generator calls (`memcpy`, `memmove`, `memset`, `memcmp`), and the
+unwinder that propagates exceptions — as one module it links into the
+program, and reaches the operating system through its system calls alone.
+TEXT_IO, the file forms of input-output, CALENDAR and the tasking runtime
+call the kernel directly in every program on Linux, so their behaviour does
+not depend on how the program is linked: output is buffered and flushed as
+the C library would buffer and flush it, line by line on a terminal and in
+blocks of the file's preferred size otherwise, so standard output and
+standard error interleave as they do under the C library.
+
+A function imported from C under the name of a C mathematics function is
+the compiler's own, on every system, when its parameters and result have
+the width the C function takes (`float` for the names ending in `f`,
+`double` for the others), so a program that imports one needs no C
+library for it. `sqrt`, `fabs`, `copysign`, `floor`, `ceil`, `trunc`,
+`round`, `rint`, `nearbyint`, `fmin` and `fmax`, in both widths, are the
+processor's instructions for them (on an x86-64 processor without SSE4.1,
+which has no rounding instruction, `floor` and its kin come from the C
+library or, in a program linked without it, from the compiler's module).
+`sinf`, `cosf`, `tanf`, `asinf`,
+`acosf`, `atanf`, `atan2f`, `expf`, `exp2f`, `sinhf`, `coshf`, `tanhf`,
+`logf`, `log2f`, `log10f`, `powf`, `cbrtf`, `hypotf`, `fmodf` and `fmod`
+are routines the compiler writes into the program: they compute in double
+precision and round once, so each gives the C library's double-precision
+result rounded to `float` (`powf` may differ in the last place where the
+exact power lies midway between two floats; `fmodf` and `fmod` are exact),
+and they keep the results the C standard prescribes for signed zeros,
+infinities and NaNs. The double-precision transcendental functions (`sin`,
+`exp`, `log`, `pow` and the rest) are still imported from the C library.
+These names are reserved to the C library, so an import of one of them is
+the compiler's routine even where the program exports a function of that
+name itself.
+
+A program is linked against the C library instead (hosted) when it names
+something only the C library or another library can provide: a unit with
+pragma DYNAMIC_LIBRARY ([F.1](#f1-implementation-dependent-pragmas)), a
+subprogram imported from C that the compiler does not itself define, an
+object or archive given on the command line or by a project, or a link
+switch (on Windows, the objects, libraries and resources below are the
+exception). The choice is made at link time from what the linked program still
+needs, so the same compiled units link either way. The environment
+variable `TURBOADA_LINK` overrides it: `hosted` always links against the
+C library, and `pure` makes a program that cannot be linked without it an
+error naming the first symbol it needs.
+
+In a hosted program TEXT_IO still buffers its own output, apart from the
+C library's: text a C function writes through `printf` or `puts` and text
+TEXT_IO writes to the same standard output reach it in the order each
+buffer is flushed, not in the order they were written. TEXT_IO's buffers
+are flushed when the program ends, under a C main as under an Ada one.
+
+The static link is done by `ld.lld`, or `ld`, or the C driver told to
+supply nothing of its own, whichever is found first.
+
+On Windows for x86-64 the same choice is made the same way, and a program
+linked without the C library imports from `kernel32.dll` alone. The
+compiler's module supplies the entry point, which reads the command line
+as UTF-8 and splits it into arguments as the C runtime does (blanks part
+arguments outside double quotes; 2n backslashes before a quote are n
+backslashes and the quote opens or closes; 2n+1 are n and a literal quote;
+two quotes inside quotes are one), the initializers and terminators the
+program lists, the thread-local storage directory, the heap over
+`VirtualAlloc`, the stack probe for frames larger than a page, and `exit`;
+exceptions propagate through the system's own structured exception
+handling as in every Windows program. The object is written for the MSVC
+target: what more than one unit may define is in COMDAT sections, and the
+initializers and terminators lie between markers the compiler's module
+puts in `.CRT$XCA` and `.CRT$XCZ`, `.CRT$XTA` and `.CRT$XTZ`, which every
+linker orders by the text after the `$`; so Visual Studio's `link` links
+the program as lld does, with no C runtime. The constructors and
+destructors an object compiled by GCC or Clang for MinGW lists in
+`.ctors` and `.dtors` are run as well when a MinGW-mode linker (any of
+the lld ones) writes their lists; `link` cannot, so it is not used for a
+link given such an object. The link is done with an import library for
+`kernel32.dll` that the compiler writes beside the object, by the first
+of these that is found and links: `lld-link`, `ld.lld` in its MinGW mode,
+`zig lld-link`, Visual Studio's `link`, and `clang` driving lld. GCC is
+not among them: a MinGW GCC built with its own default linker ignores
+`-fuse-ld=lld` and links with GNU ld, which cannot resolve the program's
+thread-local storage. Each is looked for on `PATH`, beside the compiler,
+in the usual LLVM, MSYS2, MinGW and Chocolatey folders, and in the newest
+Visual Studio and Windows SDK installation; once an lld-based one has run
+and failed, the others are not tried, and when none links the error lists
+what was tried. The environment variable `TURBOADA_LINKER` names the one
+linker to use instead, by its path; its file name (`lld-link`, `ld.lld`,
+`zig`, `link`, `clang`, or any of these after a target prefix such as
+`x86_64-w64-mingw32-`) says how it is driven. The link is reproducible:
+the same inputs give the same executable.
+
+The words after `-largs` that name a compiled resource (`.res`), an
+object (`.o`, `.obj`), a library (`.lib`, `.a`), or the subsystem
+(`-mconsole`, the default, or `-mwindows` for a program with no console)
+keep the link without the C library; any other link switch makes it
+hosted. A resource script (`.rc`) is first compiled by the first of
+`windres`, `llvm-rc`, `rc` and `zig rc` that compiles it, or by the one
+the environment variable `TURBOADA_RC` names, and the result is linked
+in, hosted or not. An object or library given counts as providing the
+symbols its symbol table defines, so a program that imports a function
+an object or an import library defines is still linked without the C
+library; an object that needs a symbol nothing else defines, such as one
+from the C library, makes the link hosted. A resource or object that is
+not there is an error before anything is linked, and if the link without
+the C library fails while an object or library was given, the program is
+linked again against the C library, with a warning. A hosted program is
+linked by the C driver, as on Linux. TEXT_IO, the file forms of input-output,
+CALENDAR and the tasking runtime call `kernel32` directly in every program
+on Windows. Files are read and written byte for byte; the standard streams
+keep the console's text convention, so a line written to standard output
+or standard error ends in CR LF and a CR before an LF read from standard
+input is dropped.
+
+On macOS, and on Linux and Windows for other processors, every program is
+linked against the C library.
 
 ---
 
