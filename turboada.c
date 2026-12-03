@@ -22758,6 +22758,7 @@ void Json_Encode_Utf8 (Text_Buffer *out, u32 code_point);
 void Send_Message (const Text_Buffer *body);
 bool Receive_Message (Text_Buffer *body);
 bool More_Input_Waiting (void);
+bool Input_Arrives_Within (u32 milliseconds);
 int Analysis_Session_End (Text_Buffer *out);
 void Append_Range (Text_Buffer *out, u32 line, u32 from,
                    u32 line2, u32 to);
@@ -22801,8 +22802,9 @@ void Respond (const Json *id, const char *result);
 void Respond_Buffer (const Json *id, Text_Buffer *answer,
                      const char *fallback);
 void Respond_Error (const Json *id, int code, const char *message);
-enum { LSP_QUEUE_LIMIT = 64 };
+enum { LSP_QUEUE_LIMIT = 64, LSP_QUIET_MILLISECONDS = 40 };
 bool Later_Change_Of (Json *const *later, u32 count, const char *uri);
+bool Queue_Holds_A_Document_Change (Json *const *queue, u32 count);
 bool Cancelled_Later (Json *const *later, u32 count, const Json *id);
 const Json *Document_Uri_Of (const Json *parameters);
 u32 Json_Number_Of (const Json *object, const char *key);
@@ -131404,6 +131406,29 @@ bool More_Input_Waiting (void) {
 #endif
 }
 
+bool Input_Arrives_Within (u32 milliseconds) {
+#ifdef _WIN32
+  for (u32 waited = 0; waited < milliseconds; waited++) {
+    if (More_Input_Waiting ()) return true;
+    Sleep (1);
+  }
+  return More_Input_Waiting ();
+#else
+  struct pollfd waited = { .fd = 0, .events = POLLIN };
+  return poll (&waited, 1, (int) milliseconds) > 0 and
+         (waited.revents & POLLIN);
+#endif
+}
+
+bool Queue_Holds_A_Document_Change (Json *const *queue, u32 count) {
+  for (u32 i = 0; i < count; i++) {
+    const char *method = Json_Text (Json_Member (queue[i], "method"));
+    if (method and strncmp (method, "textDocument/did", 16) == 0)
+      return true;
+  }
+  return false;
+}
+
 void Analysis_Session_Begin (const char *path, const char *directory) {
   Add_Analysis_Include_Paths (directory);
 
@@ -133552,7 +133577,10 @@ int Run_Language_Server (int argc, char *argv[]) {
         const char *cursor  = body.Data;
         Json       *request = Json_Parse_Value (&cursor);
         if (request) queue[queued++] = request;
-        if (not More_Input_Waiting ()) break;
+        if (More_Input_Waiting ()) continue;
+        if (not (Queue_Holds_A_Document_Change (queue, queued) and
+                 Input_Arrives_Within (LSP_QUIET_MILLISECONDS)))
+          break;
       }
       if (queued == 0) break;
     }

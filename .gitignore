@@ -47,6 +47,7 @@
 /acats-bonus/
 /debug/
 /repro/
+/testing/
 /fuzz/
 /gameplay/
 /.tests-unpack.*/

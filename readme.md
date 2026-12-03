@@ -12,7 +12,7 @@
 
 *Notable Changes since last version:*
 
-- Ownership of anonymous access allocations: move, copy, borrow semantics
+- Ownership model for access types similar to Rust: move, copy, borrow semantics *(see manual for details)*
 - Generalized case statements and expressions (AI22-0153-1)
 - Optimized runtime
 - Task safe containers
