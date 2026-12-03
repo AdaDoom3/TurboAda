@@ -91,7 +91,7 @@ unpacked it.
 | macOS    | `make.applescript` | Apple Clang; libLLVM via Homebrew |
 | Windows  | `make.bat` | GCC or Clang; offers to fetch Zig if neither is installed |
 
-Every script writes into `bin-<target>/` - `bin-linux/ta`,
+Every build script writes into `bin-<target>/` - `bin-linux/ta`,
 `bin-macos/ta`, `bin-windows\ta.exe` alongside `LLVM-C.dll`. 
 
 `turboada-runtime.ada` holds the standard library,
