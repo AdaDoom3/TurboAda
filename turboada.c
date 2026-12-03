@@ -14826,6 +14826,8 @@ u32 Emit_Runtime_Disc_Component_Count (Type *comp,
                                            Rep szt);
 u32 Emit_Static_Gap_Added (u32 offset, Type *rec, u32 component,
                            bool *static_so_far, Rep szt);
+u32 Emit_Component_Alignment_Added (u32 offset, Type *rec, u32 component,
+                                    Rep szt);
 u32 Emit_Runtime_Disc_Component_Size (Type *comp,
                                            Discriminant_Registers instance,
                                            Rep szt);
@@ -53566,8 +53568,7 @@ Type *Resolve_In_Context (Node *n, Type *ctx) {
     bool has_literal = false, foreign_component = false, has_aggregate = false;
     if (Catenation_Of_Components_Without_A_Type (n, &has_literal,
                                                  &foreign_component,
-                                                 &has_aggregate) and
-        has_literal) {
+                                                 &has_aggregate)) {
       Forget_Concatenation_Reading (n);
       return Resolve_Context_Catenation (n, ctx);
     }
@@ -56976,7 +56977,10 @@ bool Catenation_Of_Components_Without_A_Type (Node *n, bool *has_literal,
                                                  foreign_component,
                                                  has_aggregate))
       continue;
-    if (operand->kind != NK_IDENTIFIER and operand->kind != NK_SELECTED)
+    if (operand->kind == NK_CHARACTER) continue;
+    if (operand->kind != NK_IDENTIFIER and operand->kind != NK_SELECTED and
+        operand->kind != NK_ATTRIBUTE  and operand->kind != NK_QUALIFIED and
+        operand->kind != NK_APPLY)
       return false;
     Type *type = operand->type ? operand->type : Resolve_Expression (operand);
     if (not type or not Is_Character_Type (type)) return false;
@@ -66110,8 +66114,22 @@ bool Convention_Admits_Entity (Node *conv_node, Symbol *sym,
 
 void Apply_Pragma_Convention (Symbol *sym, Node *conv_node) {
   Convention_Kind convention;
-  if (not Convention_Named_By (conv_node, &convention) or
-      not Convention_Admits_Entity (conv_node, sym, convention))
+  if (not Convention_Named_By (conv_node, &convention)) {
+    if (conv_node and conv_node->kind == NK_IDENTIFIER)
+      Note_Pending_Warning (WARNING_PRAGMA_IGNORED, conv_node->location,
+        "'%.*s' is not a convention this implementation recognizes, so it "
+        "has no effect and '%.*s' keeps its convention",
+        (int) conv_node->string_val.text.length,
+        conv_node->string_val.text.data,
+        (int) sym->name.length, sym->name.data);
+    else if (conv_node)
+      Note_Pending_Warning (WARNING_PRAGMA_IGNORED, conv_node->location,
+        "a convention is named by an identifier, so this argument has no "
+        "effect and '%.*s' keeps its convention",
+        (int) sym->name.length, sym->name.data);
+    return;
+  }
+  if (not Convention_Admits_Entity (conv_node, sym, convention))
     return;
   sym->convention = convention;
 
@@ -110920,6 +110938,17 @@ u32 Emit_Static_Gap_Added (u32 offset, Type *rec, u32 component,
                       Spell_Rep (szt), REG (offset), (unsigned long long) gap);
 }
 
+u32 Emit_Component_Alignment_Added (u32 offset, Type *rec, u32 component,
+                                    Rep szt) {
+  u64 alignment = Component_Alignment (&rec->record.components[component]);
+  if (alignment <= 1) return offset;
+  u32 bumped = Emit_Result ("add %s %s, %llu\n",  Spell_Rep (szt),  REG (offset),
+                            (unsigned long long) (alignment - 1));
+  return Emit_Result ("and %s %s, %lld  ; aligned for the component\n",
+                      Spell_Rep (szt),  REG (bumped),
+                      (long long) -(i64) alignment);
+}
+
 u32 Emit_Record_Offset_Upto (Discriminant_Registers instance, u32 upto,
                              Rep szt) {
   Type *rec   = instance.record;
@@ -110933,13 +110962,18 @@ u32 Emit_Record_Offset_Upto (Discriminant_Registers instance, u32 upto,
   for (u32 ci = 0; ci < upto; ci++) {
     i32 within = rec ? rec->record.components[ci].variant_index : -1;
     if (within >= 0 and within != arm) continue;
-    if (rec) off = Emit_Static_Gap_Added (off, rec, ci, &static_so_far, szt);
+    if (rec) {
+      off = Emit_Static_Gap_Added (off, rec, ci, &static_so_far, szt);
+      off = Emit_Component_Alignment_Added (off, rec, ci, szt);
+    }
     u32 fp = Emit_Component_Footprint (instance, ci, szt);
     u32 no = Emit_Result ("add %s %s, %s\n",  Spell_Rep (szt),  REG (off),  REG (fp));
     off = no;
   }
   if (rec and upto < count and arm < 0)
     off = Emit_Static_Gap_Added (off, rec, upto, &static_so_far, szt);
+  if (rec and upto < count)
+    off = Emit_Component_Alignment_Added (off, rec, upto, szt);
   if (rec and rec->record.variant_count > 0 and upto >= count) {
     u32 widest = Emit_Widest_Variant_Extent (instance, szt);
     off = Emit_Result ("add %s %s, %s\n",  Spell_Rep (szt),  REG (off),  REG (widest));
@@ -111044,6 +111078,7 @@ void Emit_Constrained_Disc_Record_Layout_Stores (Type *rec) {
   for (u32 ci = 0; ci < n; ci++) {
     if (rec->record.components[ci].variant_index >= 0) continue;
     offset = Emit_Static_Gap_Added (offset, rec, ci, &static_so_far, szt);
+    offset = Emit_Component_Alignment_Added (offset, rec, ci, szt);
     Emit_Type_State_Store (Pick_Descriptor_Rep (), offset, "__rt_rec_%u_off%u",  rid,  ci);
     u32 fp = Emit_Component_Footprint (instance, ci, szt);
     u32 no = Emit_Result ("add i64 %s, %s\n",  REG (offset),  REG (fp));
@@ -111055,6 +111090,7 @@ void Emit_Constrained_Disc_Record_Layout_Stores (Type *rec) {
     u32           end     = offset;
     for (u32 k = 0; k < variant->component_count; k++) {
       u32 ci = variant->first_component + k;
+      end = Emit_Component_Alignment_Added (end, rec, ci, szt);
       Emit_Type_State_Store (Pick_Descriptor_Rep (), end, "__rt_rec_%u_off%u",  rid,  ci);
       u32 fp = Emit_Component_Footprint (instance, ci, szt);
       end = Emit_Result ("add i64 %s, %s\n",  REG (end),  REG (fp));
@@ -123923,7 +123959,8 @@ bool ALI_Take_Cache_Line (void *context, char *line, char *scratch,
     }
     if (strcmp (ver, ALI_VERSION) != 0) {
       snprintf (ALI_Rejected_Version_Text,
-                sizeof (ALI_Rejected_Version_Text), "%s", ver);
+                sizeof (ALI_Rejected_Version_Text), "%.*s",
+                (int) sizeof (ALI_Rejected_Version_Text) - 1, ver);
       reading->rejected = true;
       return false;
     }
