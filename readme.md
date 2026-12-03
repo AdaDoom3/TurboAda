@@ -12,8 +12,8 @@
 
 *Notable Changes since last version:*
 
-- Ownership model for access types similar to Rust: move, copy, borrow semantics *(see manual for details)*
-- Generalized case statements and expressions (AI22-0153-1)
+- Ownership model for access types similar to Rust: move, copy, borrow semantics ([see manual for details](https://github.com/AdaDoom3/TurboAda/blob/main/turboada-manual.md#48-allocators))
+- Generalized case statements and expressions ([AI22-0153-1](https://docs.google.com/document/d/1BcrkFXejfc8JS6CtWgwS81XQ5rsCRmNEtuEJ4aT5KKc/edit?tab=t.0#heading=h.jkzlqjr4ytjw))
 - Optimized runtime
 - Task safe containers
 - C ABI compatibility
