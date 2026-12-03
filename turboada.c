@@ -1,4 +1,7 @@
 #ifdef _WIN32
+  #ifndef ALL_PROCESSOR_GROUPS
+    #define ALL_PROCESSOR_GROUPS ((WORD) 0xffff)
+  #endif
   #ifndef _WIN32_WINNT
     #define _WIN32_WINNT 0x0A00
   #endif
@@ -6,10 +9,19 @@
     #define WINVER 0x0A00
   #endif
   #ifdef _MSC_VER
+    typedef intptr_t ssize_t;
+    #define R_OK          4
+    #define popen         _popen
+    #define pclose        _pclose
+    #define S_ISREG(mode) (((mode) & _S_IFMT) == _S_IFREG)
     #define _CRT_SECURE_NO_WARNINGS
     #define _CRT_NONSTDC_NO_DEPRECATE
     #define _CRT_DECLARE_NONSTDC_NAMES
   #endif
+  #define WIN32_LEAN_AND_MEAN
+  #define NOMINMAX
+  #define NOGDI
+  #define NOUSER
 #endif
 
 #include <iso646.h>
@@ -32,24 +44,6 @@
 #include <sys/stat.h>
 
 #ifdef _WIN32
-  #define WIN32_LEAN_AND_MEAN
-  #define NOMINMAX
-  #define NOGDI
-  #define NOUSER
-
-  #ifndef ALL_PROCESSOR_GROUPS
-    #define ALL_PROCESSOR_GROUPS ((WORD) 0xffff)
-  #endif
-
-  #ifdef _MSC_VER
-    typedef intptr_t ssize_t;
-
-    #define R_OK          4
-    #define popen         _popen
-    #define pclose        _pclose
-    #define S_ISREG(mode) (((mode) & _S_IFMT) == _S_IFREG)
-  #endif
-
   #include <windows.h>
   #include <fcntl.h>
   #include <io.h>
@@ -563,6 +557,13 @@ void            Host_Directory_Close        (Host_Directory *directory);
 #define POINTER_ALLOC_SIZE 8
 #define VIEW_CELL_ALLOC_SIZE 16
 #define VIEW_CELL_TYPE       "{ptr, i64}"
+#define COLLECTION_HEAD_CELL_BYTES 24
+#define COLLECTION_HEAD_CELL_TYPE  "{ptr, i64, ptr}"
+#define COLLECTION_HEAD_REGION_OFFSET 16
+#define COLLECTION_HEAD_SHARED_OFFSET 12
+#define INLINE_REGION_SLOTS        8
+#define INLINE_REGION_FULL_MASK    255
+#define INLINE_REGION_HEADER_BYTES 16
 
 #define SECONDARY_STACK_ALIGN_BYTES       8
 #define SECONDARY_STACK_ALIGN_SLACK       7
@@ -4369,9 +4370,6 @@ void     Parser_Reject            (Parser *p, const char *message);
 void     Reject_Expecting         (Parser *p, const char *expected);
 void     Parser_Synchronize       (Parser *p);
 void     Parser_Recover_In_Parens (Parser *p);
-void     Resolve_Operand          (Node *o, Type *opnd_typ);
-Type    *Reread_Under_Context     (Node *o, Type *ctx);
-void     Reread_Conditional_Under_Context (Node *conditional, Type *ctx);
 bool     Parser_Check_Progress    (Parser *p, Parser_Progress_Mark *mark);
 
 #define Parse_Until(p, stop)                                               \
@@ -5028,6 +5026,14 @@ struct Type {
       bool       is_access_discriminant;
       bool       is_deallocated;
       bool       is_value_discriminant;
+      bool       unique_owner;
+      bool       owner_word_candidate;
+      bool       owner_word_needed;
+      bool       owner_word_dropped;
+      bool       owner_chain_needed;
+      bool       compact_owner;
+      bool       stack_owner;
+      bool       inline_region;
       Node      *designated_mark;
       bool       excludes_null;
       Region     region;
@@ -5942,6 +5948,9 @@ struct Symbol {
   bool    is_current_instance;
   Symbol *current_instance;
   bool    is_collection_head;
+  u8      collection_sync;
+  bool    collection_born_shared;
+  u8      task_reach;
   Symbol *protected_owner;
   u32     protected_entry_count;
   bool    named_only_by_its_own_activation;
@@ -6346,16 +6355,11 @@ void                    Interp_Add_Ways       (Interp_List *readings, Type *resu
                                                u32 ways);
 bool                    Meaning_Is_Selectable_Here (const Symbol *sym,
                                                     const Symbol *region);
-void                    Collect_Name_Meanings (Node *name,
+void                    Collect_Name_Meanings (Scope *from, Node *name,
                                                Interp_List *meanings);
-Interp_List             Interpret_Name        (Node *expression);
+void                    Add_Reading           (Interp_List *readings, Symbol *nam,
+                                               Type *typ, u32 ways);
 Walk_Verdict            Local_Name_Visit      (Node *node, void *context);
-Interp_List             Interpret_Conditional (Node *expression);
-Interp_List             Interpret_Apply       (Node *expression);
-Interp_List             Interpret_Indexing    (Node *expression);
-Interp_List             Interpret_Operator    (Node *expression);
-
-Interp_List             Interpret_Expression (Node *expression);
 u32                     Count_Covered_Ways   (const Interp_List *readings,
                                               Type *context_type);
 u32                     Count_Argument_Ways                  (Node *actual, Type *expected_type);
@@ -6369,7 +6373,6 @@ bool Meaning_Is_A_Hidden_Derived_Literal (Symbol *candidate,
                                           u32 count);
 u32                     Declaration_Position_Hash   (const Symbol *sym);
 Distinct_Meaning_Slot  *Distinct_Meaning_Slots_For  (u32 count);
-void                    Collect_Distinct_Meanings   (Slice name, Interp_List *meanings);
 void                    Keep_Distinct_Meanings      (Interp_List *meanings);
 void                    Reject_Ambiguous_Expression (Node *expression);
 void                    Require_One_Interpretation  (Node *expression,
@@ -6402,6 +6405,8 @@ bool    Interp_Overloadable             (const Interpretation *in);
 Type   *Get_Formal_Type                 (const Interpretation *in, u32 i);
 u32     Get_Arity                       (const Interpretation *in);
 void    Collect_Interpretations         (Slice name, Interp_List *list);
+void    Collect_Interpretations_From    (Scope *from, Slice name,
+                                         Interp_List *list);
 Symbol *Find_Selection_Only             (Slice name);
 enum { EXPORT_NAME_INDEX_MINIMUM = 16 };
 Export_Name_Index *Export_Names_Of    (Symbol *package);
@@ -6439,20 +6444,12 @@ void Reject_Ambiguous_Name (Location construct, Symbol *first,
 i32     Score_Interpretation      (Interpretation *interp,
                                    Type      *context_type,
                                    Argument_Info  *args);
-Symbol *Disambiguate              (Interp_List    *interps,
-                                   Type      *context_type,
-                                   Argument_Info  *args,
-                                   Location construct);
 bool    First_Same_Result_Pair    (Type **results, u32 count, u32 *first,
                                    u32 *second);
 Symbol *Resolve_Overloaded_Call   (Slice    name,
                                    Argument_Info  *args,
                                    Type      *context_type,
                                    Location construct);
-Symbol *Choose_Interpretation_Of_Call (Interp_List *interps,
-                                       Argument_Info *args,
-                                       Type *context_type,
-                                       Location construct);
 u32     Hash_Table_Capacity_For (u32 count);
 u32     Declaration_Site_Bucket (const Symbol *nam, u32 capacity);
 u32     Distinct_Declarations (Interp_List *interps,
@@ -6512,8 +6509,6 @@ bool    Collect_Actual_Readings                (Node *actual,
                                                 Interp_List *readings);
 void Retype_Predefined_Operator_Readings (Interp_List *readings, Type *left,
                                           Type *right);
-bool    Collect_Actual_Readings_Afresh         (Node *actual,
-                                                Interp_List *readings);
 
 typedef struct {
   Node        *actual;
@@ -6635,6 +6630,43 @@ void Check_Operator_Declaration (const Symbol *subprogram,
                                  Operator_Declaration_Form form);
 void Check_Controlled_Operation_Profile (Symbol *sym, Node *node);
 
+typedef struct {
+  Type          *expected;
+  Name_Use       use;
+  Scope         *scope;
+  bool           converted;
+  bool           counting;
+  Argument_Info *arguments;
+  Location       at;
+} Resolution_Context;
+
+Resolution_Context Expecting                       (Type *expected);
+Resolution_Context Calling                         (Argument_Info *arguments,
+                                                    Type *expected,
+                                                    Location at);
+Interpretation *Choose                             (Interp_List *readings,
+                                                    Resolution_Context context);
+Interpretation *Choose_Call_Reading                (Interp_List *interps,
+                                                    Resolution_Context context);
+Resolution_Context Operand_Of                      (Type *expected);
+Resolution_Context Context_Free                    (void);
+Resolution_Context Counting_Ways                   (void);
+Type       *Resolve                                (Node *node,
+                                                    Resolution_Context context);
+Interp_List Discover                               (Node *expression,
+                                                    Resolution_Context context);
+Interp_List Discover_Name                          (Node *expression,
+                                                    Resolution_Context context);
+Interp_List Discover_Apply                         (Node *expression,
+                                                    Resolution_Context context);
+Interp_List Discover_Operator                      (Node *expression,
+                                                    Resolution_Context context);
+Interp_List Discover_Conditional                   (Node *expression,
+                                                    Resolution_Context context);
+void        Seed_Context                           (Node *expression,
+                                                    Type *context);
+void        Commit                                 (Node *node,
+                                                    const Interpretation *meaning);
 Type       *Resolve_Expression                     (Node *node);
 Type       *Resolve_Expression_By_Kind             (Node *node);
 void        Check_Numeric_Literal_View             (Node *literal,
@@ -6690,7 +6722,6 @@ Type       *Exclude_Null_From                      (Node *indication,
                                                     Type *subtype);
 Type       *Resolve_Type_Definition                (Node *node);
 void        Seed_Prefix_By_Its_Selector            (Node *node);
-void        Seed_Expected_Type                     (Node *expr, Type *expected);
 void        Resolve_Operand_Against_Type_Mark      (Node *expr,
                                                     Type   *mark);
 bool        Operand_Type_Is                        (Type *mark, Type *operand);
@@ -7273,6 +7304,8 @@ bool Subtypes_Conform (Type *given, Type *wanted);
 #define PROFILE_MISMATCH_LIST(_)                                              \
   _ (PROFILE_MATCHES,                NULL)                                    \
   _ (PROFILE_TYPES_DIFFER,           NULL)                                    \
+  _ (PROFILE_KINDS_DIFFER,           NULL)                                    \
+  _ (PROFILE_COUNTS_DIFFER,          NULL)                                    \
   _ (PROFILE_MODES_DIFFER,                                                    \
      "the mode of parameter '%.*s' differs")                                  \
   _ (PROFILE_NULL_EXCLUSIONS_DIFFER,                                          \
@@ -7306,6 +7339,75 @@ typedef struct {
 
 Profile_Mismatch Classify_Profile_Mismatch  (Symbol *subprogram,
                                              Symbol *profile);
+
+typedef struct {
+  bool            is_function;
+  u32             count;
+  Parameter_Info *parameters;
+  Type           *result;
+} Profile_Shape;
+
+typedef bool Profile_Types_Agree (Symbol *instance_sym, Type *wanted,
+                                  Type *given);
+
+bool Base_Types_Agree        (Symbol *instance_sym, Type *wanted, Type *given);
+bool Result_Base_Types_Agree (Symbol *instance_sym, Type *wanted, Type *given);
+bool Subtypes_Agree          (Symbol *instance_sym, Type *wanted, Type *given);
+bool Formal_Types_Agree      (Symbol *instance_sym, Type *wanted, Type *given);
+
+typedef enum {
+  PROFILE_RULES_TYPE,
+  PROFILE_RULES_SUBTYPE,
+  PROFILE_RULES_FORMAL_TYPES,
+  PROFILE_RULES_FORMAL,
+  PROFILE_RULES_COUNT
+} Profile_Rules_Kind;
+
+typedef struct {
+  bool                  compares_modes;
+  bool                  compares_null_exclusions;
+  Profile_Types_Agree  *Parameters_Agree;
+  Profile_Types_Agree  *Results_Agree;
+  Profile_Mismatch_Kind on_parameter_types;
+  Profile_Mismatch_Kind on_result_types;
+} Profile_Rules;
+
+const Profile_Rules Profile_Rules_Table[PROFILE_RULES_COUNT] = {
+  [PROFILE_RULES_TYPE]         = { false, false, Base_Types_Agree,
+                                   Result_Base_Types_Agree,
+                                   PROFILE_TYPES_DIFFER, PROFILE_TYPES_DIFFER },
+  [PROFILE_RULES_SUBTYPE]      = { true,  true,  Subtypes_Agree, Subtypes_Agree,
+                                   PROFILE_SUBTYPES_DIFFER,
+                                   PROFILE_RESULTS_DIFFER },
+  [PROFILE_RULES_FORMAL_TYPES] = { false, false, Formal_Types_Agree,
+                                   Formal_Types_Agree,
+                                   PROFILE_TYPES_DIFFER, PROFILE_RESULTS_DIFFER },
+  [PROFILE_RULES_FORMAL]       = { true,  false, Formal_Types_Agree,
+                                   Formal_Types_Agree,
+                                   PROFILE_TYPES_DIFFER, PROFILE_RESULTS_DIFFER },
+};
+
+typedef void Nonconformity_Reporter (Symbol *actual, Node *specification,
+                                     const char *noun,
+                                     Profile_Mismatch_Kind what,
+                                     u32 parameter, Location location);
+
+typedef struct {
+  Symbol                 *actual;
+  Node                   *specification;
+  const char             *noun;
+  Nonconformity_Reporter *Report;
+  Location                location;
+} Reported_Nonconformity;
+
+Profile_Shape    Shape_Of_Profile        (Symbol *subprogram);
+Profile_Shape    Shape_Of_Specification  (Node *specification,
+                                          Symbol *instance_sym);
+Profile_Mismatch Walk_Profile_Mismatches (Profile_Shape wanted,
+                                          Profile_Shape given,
+                                          Symbol *instance_sym,
+                                          Profile_Rules_Kind rules,
+                                          const Reported_Nonconformity *report);
 bool    Profile_Conforms_To_Designated      (Symbol *subprogram, Symbol *profile);
 Symbol *Enclosing_Generic_Unit              (Symbol *sym);
 const Type *Access_To_Subprogram_Ancestor (const Type *access_type);
@@ -7884,7 +7986,14 @@ bool       Readings_Are_Complete     (Node *expression);
 void       Reject_Undefined_Operator (Node *n);
 Token_Kind Operator_Of               (const Node *n);
 
-Interpretation *Select_Interp              (Interp_List *l, Type *ctx);
+u32             Admissible_Readings        (Interp_List *l, Type *ctx,
+                                            Interpretation **c);
+u32             Drop_Hidden_Readings       (Interpretation **c, u32 nc,
+                                            Interpretation **user_hit);
+Interpretation *Preferred_Reading          (Interpretation **c, u32 nc,
+                                            Type *ctx,
+                                            Interpretation *user_hit);
+Interpretation *Choose_Operator_Reading    (Interp_List *l, Type *ctx);
 Type           *Derive_Catenation_Target   (Node *o, Type *arr,
                                             Type *elem);
 Type           *Resolve_Context_Catenation (Node *n, Type *ctx);
@@ -8179,9 +8288,6 @@ void Append_Symbol_Grown        (Symbol ***items, u32 *count,
 u64  Open_Export_Pass (Symbol *pkg_sym);
 void Export_Symbol    (Symbol *pkg_sym, u32 *capacity, u64 pass, Symbol *s);
 
-void    Seed_Context_Type                 (Node *expression, Type *context);
-void    Resolve_Expression_In_Context     (Node *expression,
-                                           Type *context);
 void    Resolve_Condition                 (Node *condition);
 void    Resolve_Boolean_Expression        (Node *condition,
                                            bool of_any_boolean_type);
@@ -9051,37 +9157,69 @@ const Occurrence_Position Occurrence_Position_Start = {
   (CONSTITUENT_INDEX_TYPES | CONSTITUENT_ELEMENT | CONSTITUENT_COMPONENTS)
 
 typedef enum {
-  ASSOCIATIONS_OF_DISCRIMINANT_CONSTRAINT,
-  ASSOCIATIONS_OF_RECORD_AGGREGATE,
-  ASSOCIATIONS_OF_ACTUAL_PARAMETER_PART,
+  NAME_BINDS_FIRST_FORMAL,
+  NAME_BINDS_EVERY_FORMAL,
+  NAME_BINDS_ONE_FORMAL
+} Named_Formal_Binding;
+
+#define ASSOCIATION_CONSTRUCT_LIST(_)                                                   \
+  _ (ASSOCIATIONS_OF_DISCRIMINANT_CONSTRAINT,                                           \
+     .formal_noun = "discriminant",    .construct_noun = "discriminant constraint",    \
+     .allows_several_names = true,  .allows_others = false,                           \
+     .allows_a_box = true,          .requires_every_formal = true,                    \
+     .naming = NAME_BINDS_FIRST_FORMAL)                                               \
+  _ (ASSOCIATIONS_OF_RECORD_AGGREGATE,                                                  \
+     .formal_noun = "component",       .construct_noun = "record aggregate",           \
+     .allows_several_names = true,  .allows_others = true,                            \
+     .allows_a_box = true,          .requires_every_formal = true,                    \
+     .naming = NAME_BINDS_EVERY_FORMAL)                                               \
+  _ (ASSOCIATIONS_OF_ACTUAL_PARAMETER_PART,                                             \
+     .formal_noun = "formal parameter", .construct_noun = "call",                      \
+     .allows_several_names = false, .allows_others = false,                           \
+     .allows_a_box = true,          .requires_every_formal = true,                    \
+     .naming = NAME_BINDS_FIRST_FORMAL)                                               \
+  _ (ASSOCIATIONS_OF_GENERIC_ACTUAL_PART,                                               \
+     .formal_noun = "generic formal",  .construct_noun = "instantiation",              \
+     .allows_several_names = false, .allows_others = false,                           \
+     .allows_a_box = false,         .requires_every_formal = false,                   \
+     .names_operators = true,       .naming = NAME_BINDS_ONE_FORMAL)                  \
+  _ (ASSOCIATIONS_OF_FORMAL_PACKAGE_ACTUAL_PART,                                        \
+     .formal_noun = "generic formal",  .construct_noun = "formal package actual part", \
+     .allows_several_names = false, .allows_others = true,                            \
+     .others_is_a_box_last = true,  .allows_a_box = true,                             \
+     .requires_every_formal = false, .names_operators = true,                         \
+     .naming = NAME_BINDS_ONE_FORMAL)
+
+#define ASSOCIATION_CONSTRUCT_ENUMERATOR(kind, ...) kind,
+typedef enum {
+  ASSOCIATION_CONSTRUCT_LIST (ASSOCIATION_CONSTRUCT_ENUMERATOR)
   ASSOCIATIONS_CONSTRUCT_KIND_COUNT
 } Association_Construct_Kind;
+#undef ASSOCIATION_CONSTRUCT_ENUMERATOR
 
 typedef struct {
-  const char *formal_noun;
-  const char *construct_noun;
-  bool        allows_several_names;
-  bool        allows_others;
+  const char           *formal_noun;
+  const char           *construct_noun;
+  bool                  allows_several_names;
+  bool                  allows_others;
+  bool                  others_is_a_box_last;
+  bool                  allows_a_box;
+  bool                  names_operators;
+  bool                  requires_every_formal;
+  Named_Formal_Binding  naming;
 } Association_Construct_Rules;
 
+#define ASSOCIATION_CONSTRUCT_ROW(kind, ...) [kind] = { __VA_ARGS__ },
 const Association_Construct_Rules
 Association_Construct_Table[ASSOCIATIONS_CONSTRUCT_KIND_COUNT] = {
-  [ASSOCIATIONS_OF_DISCRIMINANT_CONSTRAINT] = {
-    .formal_noun          = "discriminant",
-    .construct_noun       = "discriminant constraint",
-    .allows_several_names = true,
-    .allows_others        = false },
-  [ASSOCIATIONS_OF_RECORD_AGGREGATE] = {
-    .formal_noun          = "component",
-    .construct_noun       = "record aggregate",
-    .allows_several_names = true,
-    .allows_others        = true },
-  [ASSOCIATIONS_OF_ACTUAL_PARAMETER_PART] = {
-    .formal_noun          = "formal parameter",
-    .construct_noun       = "call",
-    .allows_several_names = false,
-    .allows_others        = false },
+  ASSOCIATION_CONSTRUCT_LIST (ASSOCIATION_CONSTRUCT_ROW)
 };
+#undef ASSOCIATION_CONSTRUCT_ROW
+#define ASSOCIATION_CONSTRUCT_ONE(...) + 1
+_Static_assert (0 ASSOCIATION_CONSTRUCT_LIST (ASSOCIATION_CONSTRUCT_ONE)
+                  == ASSOCIATIONS_CONSTRUCT_KIND_COUNT,
+                "ASSOCIATION_CONSTRUCT_LIST must name every construct once");
+#undef ASSOCIATION_CONSTRUCT_ONE
 
 typedef struct {
   Slice  name;
@@ -9089,16 +9227,32 @@ typedef struct {
   bool   is_present;
   bool   has_default;
 } Association_Formal;
-i32 Find_Formal_Slot (const Association_Formal *formals,
-                      u32 formal_count,
-                      Slice name);
 
-void Check_Associations                             (Node_List *associations,
-                                                     u32   first,
-                                                     const Association_Formal *formals,
-                                                     u32   formal_count,
-                                                     Association_Construct_Kind construct,
-                                                     Location location);
+typedef struct {
+  Node      *written;
+  Node      *value;
+  Node_List *choices;
+  Slice      name;
+} Association_View;
+
+typedef struct {
+  i32   *formal_of;
+  bool  *covered;
+  Node **value_of;
+  bool   legal;
+} Association_Map;
+
+Association_View   *Associations_Of           (Node_List *list, u32 first,
+                                               u32 *count);
+Association_View   *Associations_Of_Arguments (const Argument_Info *args);
+Association_Formal *Formals_Of_Profile        (const Symbol *view);
+Association_Formal *Formals_Of_Discriminants  (const Type *record);
+Association_Map     Map_Associations          (const Association_Formal *formals,
+                                               u32 formal_count,
+                                               const Association_View *items,
+                                               u32 count,
+                                               Association_Construct_Kind construct,
+                                               const Location *report);
 Symbol *Overload_Callable_With_No_Actuals (Symbol *sym);
 void Check_Call_Actual_Parameter_Part               (Symbol *callee,
                                                      Node_List *arguments,
@@ -11777,6 +11931,15 @@ static const Temporary_Limits Temporary_Limit_Table[] = {
 _Static_assert (sizeof Temporary_Limit_Table / sizeof Temporary_Limit_Table[0]
                 == TEMPORARY_ROLE_COUNT, "one row per temporary role");
 
+typedef enum { OWNER_UNIQUE, OWNER_REGION, OWNER_CHAIN }          Owner_Shape;
+typedef enum { SYNC_NONE, SYNC_TASKS, SYNC_COLLECTION, SYNC_GLOBAL } Sync_Kind;
+typedef struct {
+  Owner_Shape shape;
+  Sync_Kind   sync;
+  u8          header;
+  const char *reason;
+} Allocation_Plan;
+
 Temporary_Home Place_Temporary (i128 bytes, Temporary_Role role);
 
 _Static_assert (STACK_PROBE_THRESHOLD_BYTES < STACK_RESERVE_BYTES,
@@ -12850,7 +13013,40 @@ Value Emit_Convert_Ext (u32 src_reg, Rep src_rep, Rep dst_rep,
                              bool     is_unsigned);
 
 Value Lower_Expression        (Node *node);
-Value Lower_Expression_Body   (Node *node);
+#define EXPRESSION_LOWERING_LIST(_)                      \
+  _ (NK_INTEGER,         Lower_Integer_Literal)          \
+  _ (NK_REAL,            Lower_Real_Literal)             \
+  _ (NK_STRING,          Lower_String_Literal)           \
+  _ (NK_CHARACTER,       Lower_Character_Literal)        \
+  _ (NK_NULL,            Lower_Null_Literal)             \
+  _ (NK_IF_EXPR,         Lower_If_Expression)            \
+  _ (NK_CASE_EXPR,       Lower_Case_Expression)          \
+  _ (NK_QUANTIFIED,      Lower_Quantified_Expression)    \
+  _ (NK_REDUCTION,       Lower_Reduction_Expression)     \
+  _ (NK_DECLARE_EXPR,    Lower_Declare_Expression)       \
+  _ (NK_RAISE_EXPR,      Lower_Raise_Expression)         \
+  _ (NK_DELTA_AGGREGATE, Lower_Delta_Aggregate)          \
+  _ (NK_IDENTIFIER,      Lower_Identifier)               \
+  _ (NK_SELECTED,        Lower_Selected_Component)       \
+  _ (NK_ATTRIBUTE,       Lower_Attribute)                \
+  _ (NK_BINARY_OP,       Lower_Binary_Operation)         \
+  _ (NK_UNARY_OP,        Lower_Unary_Operation)          \
+  _ (NK_APPLY,           Lower_Apply)                    \
+  _ (NK_AGGREGATE,       Lower_Aggregate)                \
+  _ (NK_QUALIFIED,       Lower_Qualified_Expression)     \
+  _ (NK_ALLOCATOR,       Lower_Allocator)
+Value Lower_Integer_Literal       (Node *node);
+Value Lower_Real_Literal          (Node *node);
+Value Lower_String_Literal        (Node *node);
+Value Lower_Character_Literal     (Node *node);
+Value Lower_Null_Literal          (Node *node);
+Value Lower_Selected_Component    (Node *node);
+Value Lower_Binary_Operation      (Node *node);
+Value Lower_Unary_Operation       (Node *node);
+Value Lower_Aggregate             (Node *node);
+Value Lower_Qualified_Expression  (Node *node);
+Value Lower_Allocator             (Node *node);
+Value Lower_Expression_Body       (Node *node);
 bool         Node_Builds_Into_Its_Target (const Node *node);
 Build_Target Claim_Build_Target          (void);
 Shared_Access_Kind Build_Target_Shared_Access (const Build_Target *target);
@@ -12864,8 +13060,6 @@ Value        Lower_Expression_Toward     (Node *expression, Build_Target target,
                                           bool *in_place);
 Value        Lower_Expression_Into       (Node *expression, Build_Target target,
                                           bool *in_place);
-void         Emit_Value_Into_Storage     (const Build_Target *target,
-                                          Value value, Node *source);
 u32   Lower_Lvalue            (Node *node);
 Value Lower_Dereference       (Node *node);
 Value Lower_Identifier        (Node *node);
@@ -13203,6 +13397,95 @@ typedef struct {
 
 Indirect_Callee Lower_Indirect_Callee (Node *call);
 Value Lower_Attribute         (Node *node);
+typedef struct {
+  Node           *node;
+  Node           *prefix;
+  Slice           name;
+  Attribute_Kind  kind;
+  Type           *prefix_type;
+  Symbol         *prefix_symbol;
+  u32             t;
+  Rep             arith;
+  Node           *first_argument;
+  u32             dimension;
+  bool            prefix_was_evaluated;
+  bool            needs_runtime_bounds;
+  Value           accessed;
+} Attribute_Context;
+
+#define ATTRIBUTE_LOWERING_LIST(_)                                       \
+  _ (ATTRIBUTE_ASM_INPUT,          Lower_Asm_Operand_Attribute)          \
+  _ (ATTRIBUTE_ASM_OUTPUT,         Lower_Asm_Operand_Attribute)          \
+  _ (ATTRIBUTE_IDENTITY,           Lower_Identity_Attribute)             \
+  _ (ATTRIBUTE_FIRST,              Lower_Bound_Attribute)                \
+  _ (ATTRIBUTE_LAST,               Lower_Bound_Attribute)                \
+  _ (ATTRIBUTE_RANGE,              Lower_Bound_Attribute)                \
+  _ (ATTRIBUTE_FIRST_VALID,        Lower_Valid_Bound_Attribute)          \
+  _ (ATTRIBUTE_LAST_VALID,         Lower_Valid_Bound_Attribute)          \
+  _ (ATTRIBUTE_LENGTH,             Lower_Length_Attribute)               \
+  _ (ATTRIBUTE_SIZE,               Lower_Size_Attribute)                 \
+  _ (ATTRIBUTE_ADDRESS,            Lower_Address_Attribute)              \
+  _ (ATTRIBUTE_POS,                Lower_Pos_Attribute)                  \
+  _ (ATTRIBUTE_VAL,                Lower_Val_Attribute)                  \
+  _ (ATTRIBUTE_SUCC,               Lower_Step_Attribute)                 \
+  _ (ATTRIBUTE_PRED,               Lower_Step_Attribute)                 \
+  _ (ATTRIBUTE_MIN,                Lower_Extremum_Attribute)             \
+  _ (ATTRIBUTE_MAX,                Lower_Extremum_Attribute)             \
+  _ (ATTRIBUTE_FLOOR,              Lower_Rounding_Attribute)             \
+  _ (ATTRIBUTE_CEILING,            Lower_Rounding_Attribute)             \
+  _ (ATTRIBUTE_ROUNDING,           Lower_Rounding_Attribute)             \
+  _ (ATTRIBUTE_UNBIASED_ROUNDING,  Lower_Rounding_Attribute)             \
+  _ (ATTRIBUTE_MACHINE_ROUNDING,   Lower_Rounding_Attribute)             \
+  _ (ATTRIBUTE_TRUNCATION,         Lower_Rounding_Attribute)             \
+  _ (ATTRIBUTE_MOD,                Lower_Mod_Attribute)                  \
+  _ (ATTRIBUTE_RANGE_LENGTH,       Lower_Range_Length_Attribute)         \
+  _ (ATTRIBUTE_MODULUS,            Lower_Modulus_Attribute)              \
+  _ (ATTRIBUTE_IMAGE,              Lower_Image_Attribute)                \
+  _ (ATTRIBUTE_VALUE,              Lower_Value_Attribute)                \
+  _ (ATTRIBUTE_WIDTH,              Lower_Width_Attribute)                \
+  _ (ATTRIBUTE_ACCESS,             Lower_Access_Attribute)               \
+  _ (ATTRIBUTE_UNCHECKED_ACCESS,   Lower_Access_Attribute)               \
+  _ (ATTRIBUTE_CONSTRAINED,        Lower_Constrained_Attribute)          \
+  _ (ATTRIBUTE_VALID,              Lower_Valid_Attribute)                \
+  _ (ATTRIBUTE_CALLABLE,           Lower_Callable_Attribute)             \
+  _ (ATTRIBUTE_TERMINATED,         Lower_Terminated_Attribute)           \
+  _ (ATTRIBUTE_COUNT,              Lower_Count_Attribute)                \
+  _ (ATTRIBUTE_STORAGE_SIZE,       Lower_Storage_Size_Attribute)
+
+Attribute_Context Attribute_Context_Of (Node *node);
+Value Lower_Unhandled_Attribute    (const Attribute_Context *a);
+Value Lower_Asm_Operand_Attribute  (const Attribute_Context *a);
+Value Lower_Identity_Attribute     (const Attribute_Context *a);
+Value Lower_Bound_Attribute        (const Attribute_Context *a);
+Value Lower_Valid_Bound_Attribute  (const Attribute_Context *a);
+Value Lower_Length_Attribute       (const Attribute_Context *a);
+Value Emit_Constrained_Length      (const Attribute_Context *a, Rep length_rep);
+Value Lower_Size_Attribute         (const Attribute_Context *a);
+Value Emit_Sized_Subtype_Bits      (const Attribute_Context *a, Type *sized_type,
+                                    bool prefix_denotes_type);
+Value Emit_Run_Time_Element_Bits   (Node *prefix, Type *sized_type, Rep arith);
+Value Lower_Address_Attribute      (const Attribute_Context *a);
+Value Lower_Pos_Attribute          (const Attribute_Context *a);
+Value Lower_Val_Attribute          (const Attribute_Context *a);
+Value Lower_Step_Attribute         (const Attribute_Context *a);
+Value Emit_Modular_Step            (const Attribute_Context *a, Value argument,
+                                    bool is_successor);
+Value Lower_Extremum_Attribute     (const Attribute_Context *a);
+Value Lower_Rounding_Attribute     (const Attribute_Context *a);
+Value Lower_Mod_Attribute          (const Attribute_Context *a);
+Value Lower_Range_Length_Attribute (const Attribute_Context *a);
+Value Lower_Modulus_Attribute      (const Attribute_Context *a);
+Value Lower_Image_Attribute        (const Attribute_Context *a);
+Value Lower_Value_Attribute        (const Attribute_Context *a);
+Value Lower_Width_Attribute        (const Attribute_Context *a);
+Value Lower_Access_Attribute       (const Attribute_Context *a);
+Value Lower_Constrained_Attribute  (const Attribute_Context *a);
+Value Lower_Valid_Attribute        (const Attribute_Context *a);
+Value Lower_Callable_Attribute     (const Attribute_Context *a);
+Value Lower_Terminated_Attribute   (const Attribute_Context *a);
+Value Lower_Count_Attribute        (const Attribute_Context *a);
+Value Lower_Storage_Size_Attribute (const Attribute_Context *a);
+Value Lower_Static_Attribute       (const Attribute_Context *a);
 Value Lower_Real_Image        (Value argument, Type *real_type);
 
 #define CHARACTER_IMAGE_WIDTH 3
@@ -13367,10 +13650,24 @@ void               Emit_Finalization_Cursor_At (Finalization_List *list,
 void Emit_Controlled_Object_Op (Symbol *sym, Type *t,
                          Controlled_Operation_Kind op);
 Symbol *Collection_Head_Of (Type *access_type);
+static const char *const Sync_Kind_Names[] = {
+  [SYNC_NONE]       = "none",
+  [SYNC_TASKS]      = "tasks",
+  [SYNC_COLLECTION] = "collection",
+  [SYNC_GLOBAL]     = "global",
+};
+_Static_assert (sizeof Sync_Kind_Names / sizeof Sync_Kind_Names[0]
+                == SYNC_GLOBAL + 1, "one name per synchronisation kind");
+Sync_Kind       Collection_Sync_Of (Symbol *head);
+void            Emit_Open_Collection_Head (Symbol *head);
+const char     *Chain_Operation    (Symbol *head, const char *name);
+const char     *Pool_Operation     (Symbol *head, const char *name);
 u32 Collection_Header_Bytes (Type *access_type);
 bool Collection_Node_Has_An_Owner_Word (Type *access_type);
 bool Collection_Shape_Is_Compact (Type *access_type);
+bool Collection_Shape_Fits_A_Region (Type *root, Type *held);
 bool Collection_Is_Compact (Type *access_type);
+u64  Inline_Region_Cell_Bytes (Type *root);
 const char *Compact_Pool_Of (Symbol *head);
 bool Emit_Compact_Pool_Name (Type *access_type, const char **name);
 void Emit_Pool_Event (const char *pool, bool entered);
@@ -13420,7 +13717,8 @@ typedef struct {
   u32 node;
   u32 payload;
 } Chain_Drain;
-Chain_Drain Open_Chain_Drain  (u32 chain, u32 header_bytes);
+Chain_Drain Open_Chain_Drain  (u32 chain, u32 header_bytes,
+                               const char *detach);
 void        Close_Chain_Drain (const Chain_Drain *drain);
 void Emit_Collection_Sweep (Symbol *head);
 u32  Emit_Live_Entry_Address (const Finalizable_Entry *entry, u32 dead);
@@ -13667,23 +13965,9 @@ Type *Constrain_First_Index (Type *base,
                                                Type_Bound low, Type_Bound high);
 bool Aggregate_Counts_Its_Items     (const Node *node);
 bool Aggregate_Takes_The_Slice      (const Node *node);
-void Lower_Slice_Assignment (Node *node, Node *target,
-                                       Prefix_View prefix,
-                                       Node *slice_range,
-                                       Node *dropped_prefix);
 bool Source_Has_Others_Aggregate (Node *source);
-void Lower_Array_Element_Assignment (Node *node,
-                                               Node *target,
-                                               Prefix_View prefix);
-void Lower_Constrained_Array_Assignment (Node *node,
-                                                   Symbol *target_symbol,
-                                                   Type *array_type);
 void Emit_Static_Bounds_Length_Check (Type *array_type, u32 source_fat,
                                       Rep bound_rep);
-void Emit_Fat_Array_Assignment (Node *target, Node *source, Type *array_type,
-                                u32 target_fat, Value value);
-void Emit_Object_Assignment (Node *node, Node *target, Type *type,
-                             u32 destination, Value value);
 Node *Peel_Qualifications (Node *expression);
 Symbol *Root_Declared_Object (Node *name);
 bool Same_Whole_Object        (Node *target, Node *source);
@@ -13691,9 +13975,6 @@ bool Assignment_May_Overlap   (Node *target, Node *source);
 bool Assignment_Is_Controlled (Type *t);
 void Bind_Index_Bound_Discriminants (Type *component_type, Type *record_type,
                                      u32 record_base, Disc_Bindings *held);
-void Lower_Dynamic_Array_Component_Assignment (Node *target, Node *source,
-                                               Type *record_type, i32 slot,
-                                               Type *component_type);
 void Lower_Assignment_Body  (Node *node, Node *target);
 
 #define JAM_LANES            4
@@ -14149,7 +14430,39 @@ void Emit_Selective_Wait_Family_Indices (Node_List *alternatives,
                                          u32 *guard_slots);
 void Emit_Selective_Wait_Expiry_Poll (u32 deadline_slot,
                                       u32 retry_label, u32 delay_label);
-void Lower_Statement_Body   (Node *node);
+#define STATEMENT_LOWERING_LIST(_)                   \
+  _ (NK_ASSIGNMENT,     Lower_Assignment)            \
+  _ (NK_CALL_STMT,      Lower_Call_Statement)        \
+  _ (NK_RETURN,         Lower_Return_Statement)      \
+  _ (NK_IF,             Lower_If_Statement)          \
+  _ (NK_LOOP,           Lower_Loop_Statement)        \
+  _ (NK_CASE,           Lower_Case_Statement)        \
+  _ (NK_EXIT,           Lower_Loop_Flow_Statement)   \
+  _ (NK_CONTINUE,       Lower_Loop_Flow_Statement)   \
+  _ (NK_NULL_STMT,      Lower_Null_Statement)        \
+  _ (NK_PRAGMA,         Lower_Assertion_Pragma)      \
+  _ (NK_BLOCK,          Lower_Block_Statement)       \
+  _ (NK_RAISE,          Lower_Raise_Statement)       \
+  _ (NK_DELAY,          Lower_Delay_Statement)       \
+  _ (NK_REQUEUE,        Lower_Requeue_Statement)     \
+  _ (NK_ACCEPT,         Lower_Accept_Statement)      \
+  _ (NK_SELECT,         Lower_Select_Statement)      \
+  _ (NK_CODE_STATEMENT, Lower_Code_Statement)        \
+  _ (NK_ABORT,          Lower_Abort_Statement)       \
+  _ (NK_LABEL,          Lower_Labelled_Statement)    \
+  _ (NK_GOTO,           Lower_Goto_Statement)
+void Lower_Call_Statement     (Node *node);
+void Lower_If_Statement       (Node *node);
+void Lower_Loop_Statement     (Node *node);
+void Lower_Case_Statement     (Node *node);
+void Lower_Null_Statement     (Node *node);
+void Lower_Block_Statement    (Node *node);
+void Lower_Raise_Statement    (Node *node);
+void Lower_Delay_Statement    (Node *node);
+void Lower_Accept_Statement   (Node *node);
+void Lower_Select_Statement   (Node *node);
+void Lower_Labelled_Statement (Node *node);
+void Lower_Statement_Body     (Node *node);
 
 void Elaborate_Dynamic_Array_Bounds (Type   *elab_ty);
 void Elaborate_Dynamic_Scalar_Bounds (Type  *elab_ty);
@@ -14287,9 +14600,6 @@ void Emit_Strided_Run_Copy               (u32 target_data, u32 target_stride,
                                           u32 count);
 void Emit_Copy_Dynamic_Stride_Array      (Type *array_type, u32 target,
                                           Value source);
-void Emit_Bind_Index_Constrained_Array_Storage (Node *node,
-                                                Symbol      *sym,
-                                                Type   *ty);
 bool Object_Adopts_Its_Initializers_Storage (Node *node,
                                              Symbol      *sym,
                                              Type   *object_type);
@@ -14403,6 +14713,7 @@ bool Collection_Storage_Frees_Each_Object (Collection_Storage_Kind storage);
 bool Coextension_Storage_Is_Reclaimable (Type *access_type);
 bool Coextension_Carries_Its_Own_Mask   (Type *access_type);
 bool Collection_Node_Is_Individually_Freed (Type *access_type);
+bool Collection_Sweep_Runs_No_Code         (Type *access_type);
 bool Discriminant_Could_Own_A_Coextension (const Component_Info *discriminant);
 bool Record_Owns_A_Coextension           (Type *record, int depth);
 typedef struct {
@@ -14498,6 +14809,35 @@ bool Walk_Owned_Body                  (Owned_Body body, Tree_Visitor *visit,
                                        void *context);
 bool Allocations_Stay_Owned           (Owned_Body body, Symbol *owner,
                                        Node *move);
+typedef struct {
+  Symbol *owner;
+  bool    verdict;
+} Owner_Scan;
+Walk_Verdict Owner_Write_Visit        (Node *node, void *context);
+Walk_Verdict Owner_Move_Visit         (Node *node, void *context);
+bool Owner_Writes_Only_Allocators     (Owned_Body body, Symbol *owner);
+bool Owner_Value_Is_Moved             (Owned_Body body, Symbol *owner);
+Type *Collection_View_Of              (Type *access_type);
+bool Owner_Allocations_Are_Unique     (Owned_Body body, Symbol *owner);
+void Settle_Unique_Owner              (Owned_Body body, Symbol *owner);
+Walk_Verdict Owner_Read_By_Allocator_Visit (Node *node, void *context);
+bool Owner_Allocators_Read_The_Owner  (Owned_Body body, Symbol *owner);
+bool Owner_Allocations_Fit_The_Frame  (Owned_Body body, Symbol *owner);
+bool Access_Type_Allocates_In_The_Frame (Type *access_type);
+Walk_Verdict Unique_Owner_Visit       (Node *node, void *context);
+Type *Owner_Word_Root                 (Type *type);
+bool  Root_Carries_An_Owner_Word_Now  (Type *root);
+void  Need_An_Owner_Word              (Type *root, bool *changed);
+void  Need_A_Chain                    (Type *root);
+void  Join_Owner_Word_Roots           (Type *a, Type *b, bool *changed);
+Walk_Verdict Nested_Owner_Name_Visit  (Node *node, void *context);
+Walk_Verdict Owner_Word_Visit         (Node *node, void *context);
+Walk_Verdict Owner_Word_Root_Visit    (Node *node, void *context);
+void  Settle_Owner_Words              (Owned_Body body);
+Allocation_Plan Plan_Of_Access_Type   (Type *access_type, Owned_Body body,
+                                       Symbol *owner);
+const char *Owner_Shape_Name          (const Allocation_Plan *plan,
+                                       Type *access_type);
 bool Holds_Owned_Allocations          (Node *target);
 Node *Moved_Owner_Name                (Node *value, Symbol *owner);
 void Note_Last_Use_Candidate          (Last_Use_Walk *walk, Node *node);
@@ -14509,6 +14849,32 @@ void Settle_Owner                     (Owned_Body body, Symbol *sym);
 Walk_Verdict Allocation_Owner_Visit   (Node *node, void *context);
 Walk_Verdict Read_Only_Result_Visit   (Node *node, void *context);
 void Settle_Allocation_Owners         (Node *body);
+typedef enum { PUBLISHED_BY_TASKS = 1, PUBLISHED_OTHERWISE = 2 } Publication;
+typedef enum { TASK_REACH_UNKNOWN, TASK_REACHES_ONLY_ITSELF,
+               TASK_REACHES_ITS_FRAMES }                       Task_Reach;
+#define COLLECTION_PENDING_BODIES 32
+typedef struct {
+  Sync_Kind kind;
+  Symbol   *pending[COLLECTION_PENDING_BODIES];
+  u32       pending_count;
+  bool      overflowed;
+} Collection_Sync_Walk;
+typedef struct {
+  Symbol *body;
+  Symbol *type;
+  bool    reaches;
+} Task_Reach_Walk;
+Walk_Verdict Publication_Visit        (Node *node, void *context);
+u8   Body_Publication                 (Owned_Body body);
+void Note_Pending_Completion          (Collection_Sync_Walk *walk, Node *node);
+Walk_Verdict Collection_Sync_Visit    (Node *node, void *context);
+void Settle_Collection_Syncs          (Owned_Body body);
+Symbol *Task_Type_Symbol_Of_Body      (Node *task_body);
+bool Symbol_Lies_Outside_The_Task     (Symbol *sym, const Task_Reach_Walk *walk);
+Walk_Verdict Task_Reach_Visit         (Node *node, void *context);
+void Settle_Task_Reach                (Node *task_body);
+bool Task_Type_Reaches_Its_Frames     (Type *task_type);
+void Emit_Share_Collections_With      (Type *task_type, bool any_task);
 u32  Emit_Owned_Seat_Address          (u32 base, const Owned_Seat *seat);
 u32  Emit_Shadow_Seat_Address         (u32 shadow, const Owned_Seat *seat);
 u32  Emit_Owned_Value_Or_None         (const Owned_Seat_Emission *at,
@@ -14774,11 +15140,6 @@ u32 Emit_Renamed_Object_Address (Symbol *renaming, Node *renamed,
                                  bool outlives_the_frame);
 void Emit_Pending_Library_Elaboration (Pending_Elaboration_Kind kind,
                                        Symbol *sym, Node *node);
-void Emit_Store_Value_To_Object (Symbol      *sym,
-                                 Type   *object_type,
-                                 Value   value,
-                                 Type   *source_range_type,
-                                 Node *value_node);
 void Emit_Allocator_Bounds_Agreement (Type   *access_subtype,
                                       Node *initializer,
                                       u32     value,
@@ -15664,36 +16025,6 @@ Constituent_Verdict Unchecked_Bits_Step      (const Type *t,
 void        Emit_Alias_Metadata              ();
 const char *Alias_Tag                        (Rep rep);
 
-typedef enum {
-  DESTINATION_REPRESENTATION_KIND,
-  DESTINATION_BIT_WINDOW_KIND,
-  DESTINATION_PACKED_ELEMENT_KIND,
-  DESTINATION_BYTE_EXTENT_KIND
-} Destination_Kind;
-
-typedef struct {
-  Destination_Kind kind;
-  u32         address;
-  Type       *target_type;
-  Storage_Locus    window;
-  Type       *packed_array_type;
-  u32         element_index;
-  Rep         element_index_rep;
-  Shared_Access_Kind shared;
-} Assignment_Destination;
-
-Assignment_Destination Find_Object_Destination        (u32 address, Type *target_type);
-Assignment_Destination Share_Destination              (Assignment_Destination destination,
-                                                       Shared_Access_Kind shared);
-Assignment_Destination Find_Component_Destination     (u32 address, const Component_Info *component,
-                                                       Type *component_type);
-Assignment_Destination Find_Packed_Destination (Type *array_type, u32 base, u32 element_index,
-                                                Rep index_rep);
-Value Emit_Assignment_Scalar_Value (Value value, Type *value_type, Type *target_type,
-                                    Type *source_range_type, Node *source);
-void       Emit_Store_To_Destination    (Assignment_Destination destination, Value value,
-                                         Type *value_type, Type *source_range_type,
-                                         Node *source);
 Value    Emit_Component_Load       (u32 base, Type *record_type, u32 comp_idx);
 Value    Emit_Shared_Component_Load (u32 base, Type *record_type, u32 comp_idx,
                                      Shared_Access_Kind shared);
@@ -15765,6 +16096,67 @@ typedef struct {
   Rep rep;
 } Element_Interval;
 
+typedef enum {
+  VIEW_NONE_KIND,
+  VIEW_WORD_KIND,
+  VIEW_BIT_WINDOW_KIND,
+  VIEW_PACKED_ELEMENT_KIND,
+  VIEW_EXTENT_KIND,
+  VIEW_FAT_KIND,
+  VIEW_RUN_KIND
+} View_Kind;
+
+typedef struct {
+  View_Kind          kind;
+  Type              *type;
+  u32                address;
+  u32                stride;
+  Storage_Locus      window;
+  Type              *packed_array;
+  u32                element_index;
+  Rep                element_index_rep;
+  Element_Interval   run;
+  Shared_Access_Kind shared;
+  Symbol            *owner;
+  Node              *name;
+  Disc_Bindings      held;
+  bool               adopts_aggregate;
+} Object_View;
+
+typedef enum {
+  TRANSFER_ASSIGN_KIND,
+  TRANSFER_INITIALIZE_KIND
+} Transfer_Kind;
+
+Object_View            View_Of_Extent         (u32 address, Type *type);
+Object_View            View_Of_Address        (u32 address, Type *type);
+Object_View            View_Of_Component      (u32 address, const Component_Info *component,
+                                               Type *type);
+Object_View            View_Of_Packed_Element (Type *array_type, u32 base, u32 element_index,
+                                               Rep index_rep);
+Object_View            View_Of_Fat            (u32 fat, Type *array_type);
+Object_View            View_Of_Run            (Element_Interval run, Type *array_type);
+Object_View            Shared_View            (Object_View view, Shared_Access_Kind shared);
+Object_View            Named_View             (Object_View view, Node *name);
+Object_View            View_Of                (Node *name);
+Allocated_Array_Bounds Bounds_Of_View         (Object_View view);
+Value                  Emit_Scalar_Transfer_Value (Value value, Type *value_type,
+                                                   Type *target_type, Type *source_range_type,
+                                                   Node *source, Transfer_Kind kind);
+Value                  Emit_View_Load         (Object_View view, Rep rep);
+void                   Emit_View_Store        (Object_View view, Value value,
+                                               const char *what);
+void                   Emit_Extent_Transfer   (Object_View view, Value value, Type *source_type,
+                                               Node *source, Transfer_Kind kind);
+void                   Emit_Fat_Transfer      (Object_View view, Value value, Type *source_type,
+                                               Node *source);
+void                   Emit_Run_Transfer      (Object_View view, Element_Interval origin,
+                                               Node *source);
+void                   Emit_Transfer_Value    (Object_View view, Value value, Type *source_type,
+                                               Node *source, Transfer_Kind kind);
+void                   Emit_Transfer          (Object_View view, Node *source,
+                                               Transfer_Kind kind);
+
 typedef struct {
   Node *actual;
   u32     value;
@@ -15774,12 +16166,8 @@ typedef struct {
   bool         is_by_reference;
   u32     constraint_word;
 
-  u32     copy_out_address;
+  Object_View copy_out;
   Rep     copy_out_rep;
-  Shared_Access_Kind copy_out_shared;
-  Type   *copy_out_packed_array;
-  u32     copy_out_packed_base;
-  u32     copy_out_packed_index;
   Type   *copy_out_slice_array;
   u32     copy_out_slice_buffer;
   Element_Interval copy_out_slice_run;
@@ -16130,9 +16518,6 @@ Type            *Constrain_To_The_Slice          (Type *array_type,
 void             Retype_Aggregate_Source_For_Slice (Node *source,
                                                     Node *slice_range,
                                                     Element_Interval destination);
-void             Lower_Run_Assignment            (Node *node, Node *target,
-                                                  Type *array_type,
-                                                  Element_Interval destination);
 Element_Interval Emit_Renamed_View_Interval      (Symbol *sym, Rep rep);
 Element_Interval Emit_View_Interval_Of_Name      (Node *name, Type *view_type);
 Element_Interval Emit_Element_Interval_Of_Slice  (Node *apply_node, Prefix_View prefix,
@@ -17358,16 +17743,14 @@ _Static_assert (
     "  %np = getelementptr i8, ptr %p, i64 %i1\n"
     "  %nc = load i8, ptr %np\n"
     "  %lf = icmp eq i8 %nc, 10\n"
-    "  br i1 %lf, label %skip, label %keep\n"
+    "  br i1 %lf, label %next, label %keep\n"
     "keep:\n"
     "  %op = getelementptr i8, ptr %p, i64 %o\n"
     "  store i8 %c, ptr %op\n"
     "  %kept = add i64 %o, 1\n"
     "  br label %next\n"
-    "skip:\n"
-    "  br label %next\n"
     "next:\n"
-    "  %o1 = phi i64 [ %kept, %keep ], [ %o, %skip ]\n"
+    "  %o1 = phi i64 [ %kept, %keep ], [ %o, %peek ]\n"
     "  br label %loop\n"
     "out:\n"
     "  ret i64 %o\n"
@@ -17807,17 +18190,15 @@ static const char Runtime_Own_Files_Text[] =
   "  %fdw = sext i32 %fd to i64\n"
   "  br label %more\n"
   "more:\n"
-  "  %p = phi ptr [ %data, %entry ], [ %p1, %wrote ], [ %p, %retry ]\n"
-  "  %left = phi i64 [ %n, %entry ], [ %left1, %wrote ], [ %left, %retry ]\n"
+  "  %p = phi ptr [ %data, %entry ], [ %p1, %wrote ], [ %p, %write ]\n"
+  "  %left = phi i64 [ %n, %entry ], [ %left1, %wrote ], [ %left, %write ]\n"
   "  %done = icmp sle i64 %left, 0\n"
   "  br i1 %done, label %ok, label %write\n"
   "write:\n"
   "  %pi = ptrtoint ptr %p to i64\n"
   "  %r = call i64 @__ada_sys_write(i64 %fdw, i64 %pi, i64 %left, i64 0, i64 0, i64 0)\n"
   "  %interrupted = icmp eq i64 %r, -4\n"
-  "  br i1 %interrupted, label %retry, label %judge\n"
-  "retry:\n"
-  "  br label %more\n"
+  "  br i1 %interrupted, label %more, label %judge\n"
   "judge:\n"
   "  %failed = icmp slt i64 %r, 1\n"
   "  br i1 %failed, label %bad, label %wrote\n"
@@ -18032,83 +18413,19 @@ static const char Runtime_Own_Files_Text[] =
   "  ret void\n"
   "}\n"
   "\n"
-  "define linkonce_odr i32 @__ada_fputc(i32 %c, i64 %stream) nounwind {\n"
+  "; %total bytes from %src into a locked, ready file that is writing: into\n"
+  "; the buffer while they fit, else the buffer goes out and whole blocks\n"
+  "; follow it straight, the tail buffered; a newline flushes a line-buffered\n"
+  "; file.  0, or -1 when the descriptor refused\n"
+  "define linkonce_odr i32 @__ada_file_write_locked(ptr %f, ptr %src, i64 %total) nounwind {\n"
   "entry:\n"
-  "  %f = inttoptr i64 %stream to ptr\n"
-  FILE_LOCK_MAY_TEXT ("2", "go", "failed")
-  "go:\n"
-  "  call void @__ada_file_ready(ptr %f)\n"
-  "  call void @__ada_file_to_write(ptr %f)\n"
-  "  %byte = trunc i32 %c to i8\n"
-  "  %b = call ptr @__ada_file_buffer(ptr %f)\n"
-  "  %direct = icmp eq ptr %b, null\n"
-  "  br i1 %direct, label %unbuffered, label %buffered\n"
-  "unbuffered:\n"
-  "  %one = alloca i8, align 1\n"
-  "  store i8 %byte, ptr %one\n"
-  "  %fd = load i32, ptr %f\n"
-  "  %rc = call i32 @__ada_descriptor_write(i32 %fd, ptr %one, i64 1)\n"
-  "  %ubad = icmp ne i32 %rc, 0\n"
-  "  br i1 %ubad, label %failed, label %done\n"
-  "buffered:\n"
-  "  %wpp = getelementptr i8, ptr %f, i64 48\n"
-  "  %capp = getelementptr i8, ptr %f, i64 24\n"
-  "  %wpos = load i64, ptr %wpp\n"
-  "  %cap = load i64, ptr %capp\n"
-  "  %full = icmp sge i64 %wpos, %cap\n"
-  "  br i1 %full, label %make_room, label %store\n"
-  "make_room:\n"
-  "  %fr = call i32 @__ada_file_flush_locked(ptr %f)\n"
-  "  %fbad = icmp ne i32 %fr, 0\n"
-  "  br i1 %fbad, label %failed, label %store\n"
-  "store:\n"
-  "  %w = load i64, ptr %wpp\n"
-  "  %slot = getelementptr i8, ptr %b, i64 %w\n"
-  "  store i8 %byte, ptr %slot\n"
-  "  %w1 = add i64 %w, 1\n"
-  "  store i64 %w1, ptr %wpp\n"
-  "  %flp = getelementptr i8, ptr %f, i64 4\n"
-  "  %flags = load i32, ptr %flp\n"
-  "  %lineb = and i32 %flags, 32\n"
-  "  %line = icmp ne i32 %lineb, 0\n"
-  "  %newline = icmp eq i8 %byte, 10\n"
-  "  %eol = and i1 %line, %newline\n"
-  "  br i1 %eol, label %line_out, label %done\n"
-  "line_out:\n"
-  "  %lr = call i32 @__ada_file_flush_locked(ptr %f)\n"
-  "  %lbad = icmp ne i32 %lr, 0\n"
-  "  br i1 %lbad, label %failed, label %done\n"
-  "done:\n"
-  "  call void @__ada_word_unlock(ptr %lk)\n"
-  "  %r = and i32 %c, 255\n"
-  "  ret i32 %r\n"
-  "failed:\n"
-  "  call void @__ada_word_unlock(ptr %lk)\n"
-  "  ret i32 -1\n"
-  "}\n"
-  "\n"
-  "define linkonce_odr i64 @__ada_fwrite(i64 %data, i64 %size, i64 %count, i64 %stream) nounwind {\n"
-  "entry:\n"
-  "  %total = mul i64 %size, %count\n"
-  "  %nothing = icmp eq i64 %total, 0\n"
-  "  br i1 %nothing, label %zero, label %go\n"
-  "zero:\n"
-  "  ret i64 0\n"
-  "go:\n"
-  "  %f = inttoptr i64 %stream to ptr\n"
-  "  %src = inttoptr i64 %data to ptr\n"
-  FILE_LOCK_MAY_TEXT ("2", "permitted", "failed")
-  "permitted:\n"
-  "  call void @__ada_file_ready(ptr %f)\n"
-  "  call void @__ada_file_to_write(ptr %f)\n"
   "  %b = call ptr @__ada_file_buffer(ptr %f)\n"
   "  %direct = icmp eq ptr %b, null\n"
   "  %fd = load i32, ptr %f\n"
   "  br i1 %direct, label %unbuffered, label %buffered\n"
   "unbuffered:\n"
   "  %urc = call i32 @__ada_descriptor_write(i32 %fd, ptr %src, i64 %total)\n"
-  "  %ubad = icmp ne i32 %urc, 0\n"
-  "  br i1 %ubad, label %failed, label %done\n"
+  "  ret i32 %urc\n"
   "buffered:\n"
   "  %wpp = getelementptr i8, ptr %f, i64 48\n"
   "  %capp = getelementptr i8, ptr %f, i64 24\n"
@@ -18160,16 +18477,87 @@ static const char Runtime_Own_Files_Text[] =
   "  br i1 %has_nl, label %line_out, label %done\n"
   "line_out:\n"
   "  %lrc = call i32 @__ada_file_flush_locked(ptr %f)\n"
-  "  %lbad = icmp ne i32 %lrc, 0\n"
-  "  br i1 %lbad, label %failed, label %done\n"
+  "  ret i32 %lrc\n"
+  "done:\n"
+  "  ret i32 0\n"
+  "failed:\n"
+  "  ret i32 -1\n"
+  "}\n"
+  "\n"
+  "define linkonce_odr i32 @__ada_fputc(i32 %c, i64 %stream) nounwind {\n"
+  "entry:\n"
+  "  %f = inttoptr i64 %stream to ptr\n"
+  "  %one = alloca i8, align 1\n"
+  "  %byte = trunc i32 %c to i8\n"
+  "  store i8 %byte, ptr %one\n"
+  "  %r = and i32 %c, 255\n"
+  FILE_LOCK_MAY_TEXT ("2", "go", "failed")
+  "go:\n"
+  "  call void @__ada_file_ready(ptr %f)\n"
+  "  call void @__ada_file_to_write(ptr %f)\n"
+  "  %b = call ptr @__ada_file_buffer(ptr %f)\n"
+  "  %direct = icmp eq ptr %b, null\n"
+  "  br i1 %direct, label %slow, label %buffered\n"
+  "buffered:\n"
+  "  %wpp = getelementptr i8, ptr %f, i64 48\n"
+  "  %capp = getelementptr i8, ptr %f, i64 24\n"
+  "  %wpos = load i64, ptr %wpp\n"
+  "  %cap = load i64, ptr %capp\n"
+  "  %full = icmp sge i64 %wpos, %cap\n"
+  "  br i1 %full, label %slow, label %store\n"
+  "store:\n"
+  "  %slot = getelementptr i8, ptr %b, i64 %wpos\n"
+  "  store i8 %byte, ptr %slot\n"
+  "  %w1 = add i64 %wpos, 1\n"
+  "  store i64 %w1, ptr %wpp\n"
+  "  %flp = getelementptr i8, ptr %f, i64 4\n"
+  "  %flags = load i32, ptr %flp\n"
+  "  %lineb = and i32 %flags, 32\n"
+  "  %line = icmp ne i32 %lineb, 0\n"
+  "  %newline = icmp eq i8 %byte, 10\n"
+  "  %eol = and i1 %line, %newline\n"
+  "  br i1 %eol, label %line_out, label %done\n"
+  "line_out:\n"
+  "  %lr = call i32 @__ada_file_flush_locked(ptr %f)\n"
+  "  br label %judge\n"
+  "slow:\n"
+  "  %sr = call i32 @__ada_file_write_locked(ptr %f, ptr %one, i64 1)\n"
+  "  br label %judge\n"
+  "judge:\n"
+  "  %rc = phi i32 [ %lr, %line_out ], [ %sr, %slow ]\n"
+  "  %bad = icmp ne i32 %rc, 0\n"
+  "  br i1 %bad, label %failed, label %done\n"
   "done:\n"
   "  call void @__ada_word_unlock(ptr %lk)\n"
-  "  ret i64 %count\n"
+  "  ret i32 %r\n"
+  "failed:\n"
+  "  call void @__ada_word_unlock(ptr %lk)\n"
+  "  ret i32 -1\n"
+  "}\n"
+  "\n"
+  "define linkonce_odr i64 @__ada_fwrite(i64 %data, i64 %size, i64 %count, i64 %stream) nounwind {\n"
+  "entry:\n"
+  "  %total = mul i64 %size, %count\n"
+  "  %nothing = icmp eq i64 %total, 0\n"
+  "  br i1 %nothing, label %zero, label %go\n"
+  "zero:\n"
+  "  ret i64 0\n"
+  "go:\n"
+  "  %f = inttoptr i64 %stream to ptr\n"
+  "  %src = inttoptr i64 %data to ptr\n"
+  FILE_LOCK_MAY_TEXT ("2", "permitted", "failed")
+  "permitted:\n"
+  "  call void @__ada_file_ready(ptr %f)\n"
+  "  call void @__ada_file_to_write(ptr %f)\n"
+  "  %rc = call i32 @__ada_file_write_locked(ptr %f, ptr %src, i64 %total)\n"
+  "  call void @__ada_word_unlock(ptr %lk)\n"
+  "  %bad = icmp ne i32 %rc, 0\n"
+  "  %written = select i1 %bad, i64 0, i64 %count\n"
+  "  ret i64 %written\n"
   "failed:\n"
   "  call void @__ada_word_unlock(ptr %lk)\n"
   "  ret i64 0\n"
   "}\n"
-  "\n"
   "; a read from a terminal first sends what the program wrote, so a prompt\n"
   "; is seen before its answer is awaited\n"
   "define linkonce_odr i64 @__ada_file_fill(ptr %f, ptr %into, i64 %n) nounwind {\n"
@@ -18199,6 +18587,75 @@ static const char Runtime_Own_Files_Text[] =
   "  ret i64 %r\n"
   "}\n"
   "\n"
+  "; up to %total bytes into %dst from a locked, ready file: what was pushed\n"
+  "; back and read ahead first, then the buffer refilled while the rest is\n"
+  "; smaller than it, else the descriptor read straight; the count\n"
+  "define linkonce_odr i64 @__ada_file_read_locked(ptr %f, ptr %dst, i64 %total) nounwind {\n"
+  "entry:\n"
+  FILE_SWITCH_TO_READING_TEXT
+  "  br i1 %has_pb, label %take_pb, label %start\n"
+  "take_pb:\n"
+  "  %pb8 = trunc i32 %pb to i8\n"
+  "  store i8 %pb8, ptr %dst\n"
+  "  store i32 -1, ptr %pbp\n"
+  "  br label %start\n"
+  "start:\n"
+  "  %got0 = phi i64 [ 0, %pushed ], [ 1, %take_pb ]\n"
+  "  %rpp = getelementptr i8, ptr %f, i64 32\n"
+  "  %rep = getelementptr i8, ptr %f, i64 40\n"
+  "  %capp = getelementptr i8, ptr %f, i64 24\n"
+  "  %b = call ptr @__ada_file_buffer(ptr %f)\n"
+  "  br label %loop\n"
+  "loop:\n"
+  "  %got = phi i64 [ %got0, %start ], [ %got_b, %from_buffer ], [ %got_d, %direct ], [ %got, %refill ]\n"
+  "  %want = sub i64 %total, %got\n"
+  "  %done_all = icmp sle i64 %want, 0\n"
+  "  br i1 %done_all, label %finish, label %need\n"
+  "need:\n"
+  "  %rpos = load i64, ptr %rpp\n"
+  "  %rend = load i64, ptr %rep\n"
+  "  %have = sub i64 %rend, %rpos\n"
+  "  %some = icmp sgt i64 %have, 0\n"
+  "  br i1 %some, label %from_buffer, label %empty\n"
+  "from_buffer:\n"
+  "  %enough = icmp ule i64 %want, %have\n"
+  "  %take = select i1 %enough, i64 %want, i64 %have\n"
+  "  %src = getelementptr i8, ptr %b, i64 %rpos\n"
+  "  %to = getelementptr i8, ptr %dst, i64 %got\n"
+  "  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %src, i64 %take, i1 false)\n"
+  "  %rpos1 = add i64 %rpos, %take\n"
+  "  store i64 %rpos1, ptr %rpp\n"
+  "  %got_b = add i64 %got, %take\n"
+  "  br label %loop\n"
+  "empty:\n"
+  "  %cap = load i64, ptr %capp\n"
+  "  %buffered = icmp ne ptr %b, null\n"
+  "  %smaller = icmp ult i64 %want, %cap\n"
+  "  %refill_ok = and i1 %buffered, %smaller\n"
+  "  br i1 %refill_ok, label %refill, label %direct\n"
+  "refill:\n"
+  "  %rn = call i64 @__ada_file_fill(ptr %f, ptr %b, i64 %cap)\n"
+  "  %rgot = icmp sgt i64 %rn, 0\n"
+  "  %rend1 = select i1 %rgot, i64 %rn, i64 0\n"
+  "  store i64 0, ptr %rpp\n"
+  "  store i64 %rend1, ptr %rep\n"
+  "  br i1 %rgot, label %loop, label %finish\n"
+  "direct:\n"
+  "  %big = icmp uge i64 %cap, 128\n"
+  "  %part = urem i64 %want, %cap\n"
+  "  %trim = select i1 %big, i64 %part, i64 0\n"
+  "  %ask0 = sub i64 %want, %trim\n"
+  "  %ask_zero = icmp eq i64 %ask0, 0\n"
+  "  %ask = select i1 %ask_zero, i64 %want, i64 %ask0\n"
+  "  %dto = getelementptr i8, ptr %dst, i64 %got\n"
+  "  %dn = call i64 @__ada_file_fill(ptr %f, ptr %dto, i64 %ask)\n"
+  "  %dgot = icmp sgt i64 %dn, 0\n"
+  "  %got_d = add i64 %got, %dn\n"
+  "  br i1 %dgot, label %loop, label %finish\n"
+  "finish:\n"
+  "  ret i64 %got\n"
+  "}\n"
+  "\n"
   "; the next byte of a locked, ready file, or -1\n"
   "define linkonce_odr i32 @__ada_file_getc_locked(ptr %f) nounwind {\n"
   "entry:\n"
@@ -18213,9 +18670,10 @@ static const char Runtime_Own_Files_Text[] =
   "  %rpos = load i64, ptr %rpp\n"
   "  %rend = load i64, ptr %rep\n"
   "  %has = icmp slt i64 %rpos, %rend\n"
-  "  %b = call ptr @__ada_file_buffer(ptr %f)\n"
   "  br i1 %has, label %take, label %refill\n"
   "take:\n"
+  "  %bp = getelementptr i8, ptr %f, i64 16\n"
+  "  %b = load ptr, ptr %bp\n"
   "  %p = getelementptr i8, ptr %b, i64 %rpos\n"
   "  %c = load i8, ptr %p\n"
   "  %rpos1 = add i64 %rpos, 1\n"
@@ -18223,37 +18681,15 @@ static const char Runtime_Own_Files_Text[] =
   "  %cw = zext i8 %c to i32\n"
   "  ret i32 %cw\n"
   "refill:\n"
-  "  %direct = icmp eq ptr %b, null\n"
-  "  br i1 %direct, label %single, label %block\n"
-  "single:\n"
   "  %one = alloca i8, align 1\n"
-  "  %r1 = call i64 @__ada_file_fill(ptr %f, ptr %one, i64 1)\n"
-  "  %got1 = icmp eq i64 %r1, 1\n"
-  "  br i1 %got1, label %single_ok, label %none\n"
-  "single_ok:\n"
+  "  store i8 0, ptr %one\n"
+  "  %got = call i64 @__ada_file_read_locked(ptr %f, ptr %one, i64 1)\n"
   "  %c1 = load i8, ptr %one\n"
   "  %c1w = zext i8 %c1 to i32\n"
-  "  ret i32 %c1w\n"
-  "block:\n"
-  "  %capp = getelementptr i8, ptr %f, i64 24\n"
-  "  %cap = load i64, ptr %capp\n"
-  "  %rn = call i64 @__ada_file_fill(ptr %f, ptr %b, i64 %cap)\n"
-  "  %gotn = icmp sgt i64 %rn, 0\n"
-  "  br i1 %gotn, label %block_ok, label %none_reset\n"
-  "block_ok:\n"
-  "  store i64 1, ptr %rpp\n"
-  "  store i64 %rn, ptr %rep\n"
-  "  %c2 = load i8, ptr %b\n"
-  "  %c2w = zext i8 %c2 to i32\n"
-  "  ret i32 %c2w\n"
-  "none_reset:\n"
-  "  store i64 0, ptr %rpp\n"
-  "  store i64 0, ptr %rep\n"
-  "  br label %none\n"
-  "none:\n"
-  "  ret i32 -1\n"
+  "  %some = icmp eq i64 %got, 1\n"
+  "  %r = select i1 %some, i32 %c1w, i32 -1\n"
+  "  ret i32 %r\n"
   "}\n"
-  "\n"
   "define linkonce_odr i32 @__ada_fgetc(i64 %stream) nounwind {\n"
   "entry:\n"
   "  %f = inttoptr i64 %stream to ptr\n"
@@ -18323,11 +18759,9 @@ static const char Runtime_Own_Files_Text[] =
   "  store i8 %c8, ptr %slot\n"
   "  %n1 = add i64 %n, 1\n"
   "  %newline = icmp eq i8 %c8, 10\n"
-  "  br i1 %newline, label %finish_line, label %loop\n"
-  "finish_line:\n"
-  "  br label %finish\n"
+  "  br i1 %newline, label %finish, label %loop\n"
   "finish:\n"
-  "  %count = phi i64 [ %n, %loop ], [ %n, %next ], [ %n1, %finish_line ]\n"
+  "  %count = phi i64 [ %n, %loop ], [ %n, %next ], [ %n1, %keep ]\n"
   "  call void @__ada_word_unlock(ptr %lk)\n"
   "  %end = getelementptr i8, ptr %out, i64 %count\n"
   "  store i8 0, ptr %end\n"
@@ -18403,80 +18837,11 @@ static const char Runtime_Own_Files_Text[] =
   "  ret i64 0\n"
   "permitted:\n"
   "  call void @__ada_file_ready(ptr %f)\n"
-  FILE_SWITCH_TO_READING_TEXT
-  "  br i1 %has_pb, label %take_pb, label %start\n"
-  "take_pb:\n"
-  "  %pb8 = trunc i32 %pb to i8\n"
-  "  store i8 %pb8, ptr %dst\n"
-  "  store i32 -1, ptr %pbp\n"
-  "  br label %start\n"
-  "start:\n"
-  "  %got0 = phi i64 [ 0, %pushed ], [ 1, %take_pb ]\n"
-  "  %rpp = getelementptr i8, ptr %f, i64 32\n"
-  "  %rep = getelementptr i8, ptr %f, i64 40\n"
-  "  %capp = getelementptr i8, ptr %f, i64 24\n"
-  "  %b = call ptr @__ada_file_buffer(ptr %f)\n"
-  "  br label %loop\n"
-  "loop:\n"
-  "  %got = phi i64 [ %got0, %start ], [ %got_b, %from_buffer ], [ %got_d, %direct_ok ], [ %got, %refilled ]\n"
-  "  %want = sub i64 %total, %got\n"
-  "  %done_all = icmp sle i64 %want, 0\n"
-  "  br i1 %done_all, label %finish, label %need\n"
-  "need:\n"
-  "  %rpos = load i64, ptr %rpp\n"
-  "  %rend = load i64, ptr %rep\n"
-  "  %have = sub i64 %rend, %rpos\n"
-  "  %some = icmp sgt i64 %have, 0\n"
-  "  br i1 %some, label %from_buffer, label %empty\n"
-  "from_buffer:\n"
-  "  %enough = icmp ule i64 %want, %have\n"
-  "  %take = select i1 %enough, i64 %want, i64 %have\n"
-  "  %src = getelementptr i8, ptr %b, i64 %rpos\n"
-  "  %to = getelementptr i8, ptr %dst, i64 %got\n"
-  "  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %src, i64 %take, i1 false)\n"
-  "  %rpos1 = add i64 %rpos, %take\n"
-  "  store i64 %rpos1, ptr %rpp\n"
-  "  %got_b = add i64 %got, %take\n"
-  "  br label %loop\n"
-  "empty:\n"
-  "  %cap = load i64, ptr %capp\n"
-  "  %buffered = icmp ne ptr %b, null\n"
-  "  %smaller = icmp ult i64 %want, %cap\n"
-  "  %refill_ok = and i1 %buffered, %smaller\n"
-  "  br i1 %refill_ok, label %refill, label %direct\n"
-  "refill:\n"
-  "  %rn = call i64 @__ada_file_fill(ptr %f, ptr %b, i64 %cap)\n"
-  "  %rgot = icmp sgt i64 %rn, 0\n"
-  "  br i1 %rgot, label %refilled, label %finish_reset\n"
-  "refilled:\n"
-  "  store i64 0, ptr %rpp\n"
-  "  store i64 %rn, ptr %rep\n"
-  "  br label %loop\n"
-  "finish_reset:\n"
-  "  store i64 0, ptr %rpp\n"
-  "  store i64 0, ptr %rep\n"
-  "  br label %finish\n"
-  "direct:\n"
-  "  %big = icmp uge i64 %cap, 128\n"
-  "  %part = urem i64 %want, %cap\n"
-  "  %trim = select i1 %big, i64 %part, i64 0\n"
-  "  %ask0 = sub i64 %want, %trim\n"
-  "  %ask_zero = icmp eq i64 %ask0, 0\n"
-  "  %ask = select i1 %ask_zero, i64 %want, i64 %ask0\n"
-  "  %dto = getelementptr i8, ptr %dst, i64 %got\n"
-  "  %dn = call i64 @__ada_file_fill(ptr %f, ptr %dto, i64 %ask)\n"
-  "  %dgot = icmp sgt i64 %dn, 0\n"
-  "  br i1 %dgot, label %direct_ok, label %finish\n"
-  "direct_ok:\n"
-  "  %got_d = add i64 %got, %dn\n"
-  "  br label %loop\n"
-  "finish:\n"
-  "  %final = phi i64 [ %got, %loop ], [ %got, %finish_reset ], [ %got, %direct ]\n"
+  "  %got = call i64 @__ada_file_read_locked(ptr %f, ptr %dst, i64 %total)\n"
   "  call void @__ada_word_unlock(ptr %lk)\n"
-  "  %items = udiv i64 %final, %size\n"
+  "  %items = udiv i64 %got, %size\n"
   "  ret i64 %items\n"
   "}\n"
-  "\n"
   "define linkonce_odr i64 @__ada_ftell(i64 %stream) nounwind {\n"
   "entry:\n"
   "  %f = inttoptr i64 %stream to ptr\n"
@@ -18743,16 +19108,14 @@ static const char Runtime_Own_Files_Text[] =
   "  call void @__ada_word_lock(ptr @__ada_file_list_lock)\n"
   "  br label %find\n"
   "find:\n"
-  "  %link = phi ptr [ @__ada_file_list, %unlist ], [ %next_link, %advance ]\n"
+  "  %link = phi ptr [ @__ada_file_list, %unlist ], [ %next_link, %compare ]\n"
   "  %cur = load ptr, ptr %link\n"
   "  %gone = icmp eq ptr %cur, null\n"
   "  br i1 %gone, label %unlisted, label %compare\n"
   "compare:\n"
   "  %next_link = getelementptr i8, ptr %cur, i64 56\n"
   "  %match = icmp eq ptr %cur, %f\n"
-  "  br i1 %match, label %splice, label %advance\n"
-  "advance:\n"
-  "  br label %find\n"
+  "  br i1 %match, label %splice, label %find\n"
   "splice:\n"
   "  %after = load ptr, ptr %next_link\n"
   "  store ptr %after, ptr %link\n"
@@ -19037,7 +19400,7 @@ static const char Runtime_Decimal_Text[] =
   "  %n = phi i64 [ %v, %entry ], [ %q, %more ]\n"
   "  %w = phi i64 [ 0, %entry ], [ %w1, %more ]\n"
   "  %done = icmp eq i64 %n, 0\n"
-  "  br i1 %done, label %copy_start, label %more\n"
+  "  br i1 %done, label %copy, label %more\n"
   "more:\n"
   "  %q = udiv i64 %n, 10\n"
   "  %q10 = mul i64 %q, 10\n"
@@ -19047,10 +19410,8 @@ static const char Runtime_Decimal_Text[] =
   "  store i8 %r8, ptr %bp\n"
   "  %w1 = add i64 %w, 1\n"
   "  br label %peel\n"
-  "copy_start:\n"
-  "  br label %copy\n"
   "copy:\n"
-  "  %i = phi i64 [ 0, %copy_start ], [ %i1, %copy_body ]\n"
+  "  %i = phi i64 [ 0, %peel ], [ %i1, %copy_body ]\n"
   "  %copied = icmp uge i64 %i, %w\n"
   "  br i1 %copied, label %finish, label %copy_body\n"
   "copy_body:\n"
@@ -19360,7 +19721,7 @@ static const char Runtime_Decimal_Text[] =
   "  call void @__ada_decimal_trim(ptr %a)\n"
   "  br label %done\n"
   "carry:\n"
-  "  %i = phi i64 [ %at, %decide ], [ %iprev, %nine ]\n"
+  "  %i = phi i64 [ %at, %decide ], [ %iprev, %probe ]\n"
   "  %iprev = sub i64 %i, 1\n"
   "  %gone = icmp slt i64 %iprev, 0\n"
   "  br i1 %gone, label %overflow, label %probe\n"
@@ -19369,9 +19730,7 @@ static const char Runtime_Decimal_Text[] =
   "  %p = getelementptr i8, ptr %a, i64 %ix\n"
   "  %d = load i8, ptr %p\n"
   "  %isnine = icmp eq i8 %d, 9\n"
-  "  br i1 %isnine, label %nine, label %bump\n"
-  "nine:\n"
-  "  br label %carry\n"
+  "  br i1 %isnine, label %carry, label %bump\n"
   "bump:\n"
   "  %d1 = add i8 %d, 1\n"
   "  store i8 %d1, ptr %p\n"
@@ -19579,9 +19938,7 @@ static const char Runtime_Decimal_Text[] =
   "  %is_dot = icmp eq i8 %mc, 46\n"
   "  %first_dot = xor i1 %seen_dot, true\n"
   "  %take_dot = and i1 %is_dot, %first_dot\n"
-  "  br i1 %take_dot, label %dot, label %maybe_digit\n"
-  "dot:\n"
-  "  br label %mantissa_next\n"
+  "  br i1 %take_dot, label %mantissa_next, label %maybe_digit\n"
   "maybe_digit:\n"
   "  %dv = sub i8 %mc, 48\n"
   "  %is_digit = icmp ult i8 %dv, 10\n"
@@ -19617,10 +19974,10 @@ static const char Runtime_Decimal_Text[] =
   "  %dp_c = select i1 %seen_dot, i32 %dp, i32 %dp_inc\n"
   "  br label %mantissa_next\n"
   "mantissa_next:\n"
-  "  %seen_dot1 = phi i1 [ true, %dot ], [ %seen_dot, %lead_zero ], [ %seen_dot, %count_place ]\n"
-  "  %any1 = phi i1 [ %any, %dot ], [ true, %lead_zero ], [ true, %count_place ]\n"
-  "  %nd1 = phi i32 [ %nd, %dot ], [ %nd, %lead_zero ], [ %nd_c, %count_place ]\n"
-  "  %dp1 = phi i32 [ %dp, %dot ], [ %dp_lz2, %lead_zero ], [ %dp_c, %count_place ]\n"
+  "  %seen_dot1 = phi i1 [ true, %mantissa ], [ %seen_dot, %lead_zero ], [ %seen_dot, %count_place ]\n"
+  "  %any1 = phi i1 [ %any, %mantissa ], [ true, %lead_zero ], [ true, %count_place ]\n"
+  "  %nd1 = phi i32 [ %nd, %mantissa ], [ %nd, %lead_zero ], [ %nd_c, %count_place ]\n"
+  "  %dp1 = phi i32 [ %dp, %mantissa ], [ %dp_lz2, %lead_zero ], [ %dp_c, %count_place ]\n"
   "  %mp1 = getelementptr i8, ptr %mp, i64 1\n"
   "  br label %mantissa\n"
   "mantissa_done:\n"
@@ -19874,11 +20231,9 @@ static const char Runtime_Decimal_Text[] =
   "  %more = icmp ne i64 %q, 0\n"
   "  %short = icmp ult i64 %w1, 2\n"
   "  %go = or i1 %more, %short\n"
-  "  br i1 %go, label %peel, label %emit\n"
-  "emit:\n"
-  "  br label %copy\n"
+  "  br i1 %go, label %peel, label %copy\n"
   "copy:\n"
-  "  %i = phi i64 [ 0, %emit ], [ %i1, %copy_step ]\n"
+  "  %i = phi i64 [ 0, %peel ], [ %i1, %copy_step ]\n"
   "  %done = icmp sge i64 %i, %w1\n"
   "  br i1 %done, label %out_ret, label %copy_step\n"
   "copy_step:\n"
@@ -20810,49 +21165,42 @@ bool         Same_Base_Type (Type *left, Type *right);
 bool         Type_In_Derivation_Class_Of (Type *actual, Type *parent);
 bool         Actual_Matches_In_Out_Formal_Object (Node *node);
 
-typedef enum {
-  NONCONFORMITY_KIND,
-  NONCONFORMITY_PARAMETER_COUNT,
-  NONCONFORMITY_PARAMETER_MODE,
-  NONCONFORMITY_PARAMETER_TYPE,
-  NONCONFORMITY_RESULT_TYPE
-} Nonconformity;
-
-typedef void Nonconformity_Reporter (Symbol *actual, Node *specification,
-                                     const char *noun, Nonconformity what,
-                                     u32 parameter, Location location);
 
 Slice        Written_Parameter_Name (const Node_List *specifications,
                                      u32 index);
 void         Reject_Formal_Nonconformity (Symbol *actual, Node *specification,
-                                          const char *noun, Nonconformity what,
+                                          const char *noun,
+                                          Profile_Mismatch_Kind what,
                                           u32 parameter, Location location);
 void         Reject_Renaming_Nonconformity (Symbol *actual,
                                             Node *specification,
                                             const char *noun,
-                                            Nonconformity what,
+                                            Profile_Mismatch_Kind what,
                                             u32 parameter, Location location);
 
 #define SUBPROGRAM_MATCH_KIND_LIST(_)                                          \
-  _ (SUBPROGRAM_MATCH_TYPE_PROFILE, false, NULL,      NULL)                    \
-  _ (SUBPROGRAM_MATCH_SILENT,       true,  NULL,      NULL)                    \
-  _ (SUBPROGRAM_MATCH_ACTUAL,       true,  "actual",  Reject_Formal_Nonconformity)   \
-  _ (SUBPROGRAM_MATCH_DEFAULT,      true,  "default", Reject_Formal_Nonconformity)   \
-  _ (SUBPROGRAM_MATCH_RENAMING,     true,  NULL,      Reject_Renaming_Nonconformity)
+  _ (SUBPROGRAM_MATCH_TYPE_PROFILE, PROFILE_RULES_FORMAL_TYPES, NULL,      NULL) \
+  _ (SUBPROGRAM_MATCH_SILENT,       PROFILE_RULES_FORMAL,       NULL,      NULL) \
+  _ (SUBPROGRAM_MATCH_ACTUAL,       PROFILE_RULES_FORMAL,       "actual",       \
+     Reject_Formal_Nonconformity)                                              \
+  _ (SUBPROGRAM_MATCH_DEFAULT,      PROFILE_RULES_FORMAL,       "default",      \
+     Reject_Formal_Nonconformity)                                              \
+  _ (SUBPROGRAM_MATCH_RENAMING,     PROFILE_RULES_FORMAL,       NULL,           \
+     Reject_Renaming_Nonconformity)
 
 typedef enum {
-#define _(kind, modes, noun, report) kind,
+#define _(kind, rules, noun, report) kind,
   SUBPROGRAM_MATCH_KIND_LIST (_)
 #undef _
   SUBPROGRAM_MATCH_KIND_COUNT
 } Subprogram_Match_Kind;
 
 const struct {
-  bool                    compares_modes;
+  Profile_Rules_Kind      rules;
   const char             *noun;
   Nonconformity_Reporter *Report;
 } Subprogram_Match_Rule[SUBPROGRAM_MATCH_KIND_COUNT] = {
-#define _(kind, modes, noun, report) [kind] = { modes, noun, report },
+#define _(kind, rules, noun, report) [kind] = { rules, noun, report },
   SUBPROGRAM_MATCH_KIND_LIST (_)
 #undef _
 };
@@ -20973,9 +21321,6 @@ void    Build_Generic_Actual_Slots         (Symbol *instance,
                                             Node_List *formals);
 void    Box_Unfilled_Generic_Slots         (Symbol *instance);
 void    Default_Unfilled_Generic_Slots     (Symbol *instance);
-Generic_Actual_Binding
-       *Find_Named_Generic_Slot            (Symbol *instance, Node *actual,
-                                            Slice formal_name);
 void    Place_Generic_Actual_Associations  (Symbol *instance,
                                             Node *instantiation);
 void    Bind_Generic_Type_Actual           (Symbol *instance,
@@ -21724,6 +22069,14 @@ int                   Dump_Tree_And_Print      (const char *path, const char *di
 void                  Dump_Rep_Declarations    (const Node *node, u32 depth);
 int                   Dump_Rep_And_Print       (const char *path, const char *directory,
                                                 const char *name);
+void                  Dump_Ownership_Of_Seat   (const Owned_Seat *seat,
+                                                void *context);
+void                  Dump_Ownership_Of_Owner  (Symbol *owner, Node *declaration,
+                                                Owned_Body body);
+void                  Dump_Ownership_Declarations (Node *node, Owned_Body body,
+                                                u32 depth);
+int                   Dump_Ownership_And_Print (const char *path, const char *directory,
+                                                const char *name);
 #define DWARF_TAG_LIST(_)                                                      \
   _ (0x01, array_type)          _ (0x02, class_type)                           \
   _ (0x04, enumeration_type)    _ (0x05, formal_parameter)                     \
@@ -22105,9 +22458,9 @@ bool Emulate_Thread_Locals          (void *module);
   "  %p0 = load ptr, ptr %cur\n"                                              \
   "  br label %byte\n"                                                        \
   "byte:\n"                                                                   \
-  "  %p = phi ptr [ %p0, %entry ], [ %pn, %again ]\n"                         \
-  "  %val = phi i64 [ 0, %entry ], [ %val2, %again ]\n"                       \
-  "  %shift = phi i64 [ 0, %entry ], [ %shift2, %again ]\n"                   \
+  "  %p = phi ptr [ %p0, %entry ], [ %pn, %byte ]\n"                         \
+  "  %val = phi i64 [ 0, %entry ], [ %val2, %byte ]\n"                       \
+  "  %shift = phi i64 [ 0, %entry ], [ %shift2, %byte ]\n"                   \
   "  %b = load i8, ptr %p, align 1\n"                                         \
   "  %pn = getelementptr i8, ptr %p, i64 1\n"                                 \
   "  %b64 = zext i8 %b to i64\n"                                              \
@@ -22119,9 +22472,7 @@ bool Emulate_Thread_Locals          (void *module);
   "  %val2 = or i64 %val, %masked\n"                                          \
   "  %shift2 = add i64 %shift, 7\n"                                           \
   "  %more = icmp ugt i64 %b64, 127\n"                                        \
-  "  br i1 %more, label %again, label %done\n"                                \
-  "again:\n"                                                                  \
-  "  br label %byte\n"                                                        \
+  "  br i1 %more, label %byte, label %done\n"                                \
   "done:\n"                                                                   \
   "  store ptr %pn, ptr %cur\n"
 
@@ -22135,6 +22486,531 @@ bool Emulate_Thread_Locals          (void *module);
   "  %extended = or i64 %val2, %ones\n"                                       \
   "  %res = select i1 %do_ext, i64 %extended, i64 %val2\n"                    \
   "  ret i64 %res\n"
+
+#define UNWIND_LEB_TEXT(linkage, prefix)                                      \
+  "define " linkage " i64 @" prefix "_uleb(ptr %cur) nounwind {\n"            \
+  LEB128_LOOP_TEXT                                                            \
+  "  ret i64 %val2\n"                                                         \
+  "}\n"                                                                       \
+  "\n"                                                                        \
+  "define " linkage " i64 @" prefix "_sleb(ptr %cur) nounwind {\n"            \
+  LEB128_LOOP_TEXT                                                            \
+  LEB128_SIGN_TAIL_TEXT                                                       \
+  "}\n"                                                                       \
+  "\n"
+
+#define UNWIND_READ_TEXT(linkage, prefix)                                     \
+  "define " linkage " i64 @" prefix "_read(ptr %cursor, i64 %encoding, i64 %base) nounwind {\n" \
+  "entry:\n"                                                                  \
+  "  %p = load ptr, ptr %cursor\n"                                            \
+  "  %pi = ptrtoint ptr %p to i64\n"                                          \
+  "  %omit = icmp eq i64 %encoding, 255\n"                                    \
+  "  br i1 %omit, label %nothing, label %form\n"                              \
+  "nothing:\n"                                                                \
+  "  ret i64 0\n"                                                             \
+  "form:\n"                                                                   \
+  "  %size = and i64 %encoding, 7\n"                                          \
+  "  %signbit = and i64 %encoding, 8\n"                                       \
+  "  %signed = icmp ne i64 %signbit, 0\n"                                     \
+  "  switch i64 %size, label %w8 [\n"                                         \
+  "    i64 1, label %leb\n"                                                   \
+  "    i64 2, label %w2\n"                                                    \
+  "    i64 3, label %w4\n"                                                    \
+  "  ]\n"                                                                     \
+  "leb:\n"                                                                    \
+  "  br i1 %signed, label %sleb, label %uleb\n"                               \
+  "uleb:\n"                                                                   \
+  "  %ul = call i64 @" prefix "_uleb(ptr %cursor)\n"                          \
+  "  br label %applied\n"                                                     \
+  "sleb:\n"                                                                   \
+  "  %sl = call i64 @" prefix "_sleb(ptr %cursor)\n"                          \
+  "  br label %applied\n"                                                     \
+  "w2:\n"                                                                     \
+  "  %v2 = load i16, ptr %p, align 1\n"                                       \
+  "  %z2 = zext i16 %v2 to i64\n"                                             \
+  "  %x2 = sext i16 %v2 to i64\n"                                             \
+  "  %f2 = select i1 %signed, i64 %x2, i64 %z2\n"                             \
+  "  %p2 = getelementptr i8, ptr %p, i64 2\n"                                 \
+  "  store ptr %p2, ptr %cursor\n"                                            \
+  "  br label %applied\n"                                                     \
+  "w4:\n"                                                                     \
+  "  %v4 = load i32, ptr %p, align 1\n"                                       \
+  "  %z4 = zext i32 %v4 to i64\n"                                             \
+  "  %x4 = sext i32 %v4 to i64\n"                                             \
+  "  %f4 = select i1 %signed, i64 %x4, i64 %z4\n"                             \
+  "  %p4 = getelementptr i8, ptr %p, i64 4\n"                                 \
+  "  store ptr %p4, ptr %cursor\n"                                            \
+  "  br label %applied\n"                                                     \
+  "w8:\n"                                                                     \
+  "  %v8 = load i64, ptr %p, align 1\n"                                       \
+  "  %p8 = getelementptr i8, ptr %p, i64 8\n"                                 \
+  "  store ptr %p8, ptr %cursor\n"                                            \
+  "  br label %applied\n"                                                     \
+  "applied:\n"                                                                \
+  "  %raw = phi i64 [ %ul, %uleb ], [ %sl, %sleb ], [ %f2, %w2 ], [ %f4, %w4 ], [ %v8, %w8 ]\n" \
+  "  %zero = icmp eq i64 %raw, 0\n"                                           \
+  "  br i1 %zero, label %nothing, label %apply\n"                             \
+  "apply:\n"                                                                  \
+  "  %app = and i64 %encoding, 112\n"                                         \
+  "  %is_pc = icmp eq i64 %app, 16\n"                                         \
+  "  %is_data = icmp eq i64 %app, 48\n"                                       \
+  "  %b0 = select i1 %is_pc, i64 %pi, i64 0\n"                                \
+  "  %b1 = select i1 %is_data, i64 %base, i64 %b0\n"                          \
+  "  %value = add i64 %raw, %b1\n"                                            \
+  "  %indirectb = and i64 %encoding, 128\n"                                   \
+  "  %indirect = icmp ne i64 %indirectb, 0\n"                                 \
+  "  br i1 %indirect, label %deref, label %direct\n"                          \
+  "deref:\n"                                                                  \
+  "  %vp = inttoptr i64 %value to ptr\n"                                      \
+  "  %dv = load i64, ptr %vp\n"                                               \
+  "  ret i64 %dv\n"                                                           \
+  "direct:\n"                                                                 \
+  "  ret i64 %value\n"                                                        \
+  "}\n"
+
+#define UNWIND_DESCRIBE_TEXT(linkage, prefix)                                 \
+  "define " linkage " i1 @" prefix "_describe(ptr %fde, ptr %out) nounwind {\n" \
+  "entry:\n"                                                                  \
+  "  %cursor = alloca ptr, align 8\n"                                         \
+  "  %flen32 = load i32, ptr %fde, align 1\n"                                 \
+  "  %long_form = icmp eq i32 %flen32, -1\n"                                  \
+  "  br i1 %long_form, label %refuse, label %fde_len\n"                       \
+  "fde_len:\n"                                                                \
+  "  %flen = zext i32 %flen32 to i64\n"                                       \
+  "  %fde_i = ptrtoint ptr %fde to i64\n"                                     \
+  "  %fbody = add i64 %fde_i, 4\n"                                            \
+  "  %fend = add i64 %fbody, %flen\n"                                         \
+  "  %idp = getelementptr i8, ptr %fde, i64 4\n"                              \
+  "  %delta32 = load i32, ptr %idp, align 1\n"                                \
+  "  %is_cie = icmp eq i32 %delta32, 0\n"                                     \
+  "  br i1 %is_cie, label %refuse, label %common\n"                           \
+  "common:\n"                                                                 \
+  "  %delta = zext i32 %delta32 to i64\n"                                     \
+  "  %cie_i = sub i64 %fbody, %delta\n"                                       \
+  "  %cie = inttoptr i64 %cie_i to ptr\n"                                     \
+  "  %clen32 = load i32, ptr %cie, align 1\n"                                 \
+  "  %clen = zext i32 %clen32 to i64\n"                                       \
+  "  %cbody = add i64 %cie_i, 4\n"                                            \
+  "  %cend = add i64 %cbody, %clen\n"                                         \
+  "  %verp = getelementptr i8, ptr %cie, i64 8\n"                             \
+  "  %ver = load i8, ptr %verp\n"                                             \
+  "  %ver1 = icmp eq i8 %ver, 1\n"                                            \
+  "  %ver3 = icmp eq i8 %ver, 3\n"                                            \
+  "  %known = or i1 %ver1, %ver3\n"                                           \
+  "  %augp = getelementptr i8, ptr %cie, i64 9\n"                             \
+  "  br i1 %known, label %aug_end, label %refuse\n"                           \
+  "aug_end:\n"                                                                \
+  "  %ap = phi ptr [ %augp, %common ], [ %apn, %aug_more ]\n"                 \
+  "  %ac = load i8, ptr %ap\n"                                                \
+  "  %at_nul = icmp eq i8 %ac, 0\n"                                           \
+  "  br i1 %at_nul, label %cie_fields, label %aug_more\n"                     \
+  "aug_more:\n"                                                               \
+  "  %apn = getelementptr i8, ptr %ap, i64 1\n"                               \
+  "  br label %aug_end\n"                                                     \
+  "cie_fields:\n"                                                             \
+  "  %after = getelementptr i8, ptr %ap, i64 1\n"                             \
+  "  store ptr %after, ptr %cursor\n"                                         \
+  "  %code = call i64 @" prefix "_uleb(ptr %cursor)\n"                        \
+  "  %data = call i64 @" prefix "_sleb(ptr %cursor)\n"                        \
+  "  %ra = call i64 @" prefix "_uleb(ptr %cursor)\n"                          \
+  "  %ra_usual = icmp eq i64 %ra, 16\n"                                       \
+  "  br i1 %ra_usual, label %cie_record, label %refuse\n"                     \
+  "cie_record:\n"                                                             \
+  "  %o2 = getelementptr [12 x i64], ptr %out, i64 0, i64 2\n"                \
+  "  store i64 %code, ptr %o2\n"                                              \
+  "  %o3 = getelementptr [12 x i64], ptr %out, i64 0, i64 3\n"                \
+  "  store i64 %data, ptr %o3\n"                                              \
+  "  %o4 = getelementptr [12 x i64], ptr %out, i64 0, i64 4\n"                \
+  "  store i64 %ra, ptr %o4\n"                                                \
+  "  %o5 = getelementptr [12 x i64], ptr %out, i64 0, i64 5\n"                \
+  "  store i64 0, ptr %o5\n"                                                  \
+  "  %o6 = getelementptr [12 x i64], ptr %out, i64 0, i64 6\n"                \
+  "  store i64 0, ptr %o6\n"                                                  \
+  "  %o8 = getelementptr [12 x i64], ptr %out, i64 0, i64 8\n"                \
+  "  store i64 %cend, ptr %o8\n"                                              \
+  "  %first_aug = load i8, ptr %augp\n"                                       \
+  "  %has_z = icmp eq i8 %first_aug, 122\n"                                   \
+  "  br i1 %has_z, label %z, label %plain\n"                                  \
+  "plain:\n"                                                                  \
+  "  %ins_plain = load ptr, ptr %cursor\n"                                    \
+  "  %ipi = ptrtoint ptr %ins_plain to i64\n"                                 \
+  "  %unnamed = icmp ne i8 %first_aug, 0\n"                                   \
+  "  br label %cie_done\n"                                                    \
+  "z:\n"                                                                      \
+  "  %alen = call i64 @" prefix "_uleb(ptr %cursor)\n"                        \
+  "  %adata = load ptr, ptr %cursor\n"                                        \
+  "  %adi = ptrtoint ptr %adata to i64\n"                                     \
+  "  %ins_z = add i64 %adi, %alen\n"                                          \
+  "  %aug1 = getelementptr i8, ptr %augp, i64 1\n"                            \
+  "  br label %letters\n"                                                     \
+  "letters:\n"                                                                \
+  "  %lp = phi ptr [ %aug1, %z ], [ %lpn, %letter_next ]\n"                   \
+  "  %fenc = phi i64 [ 0, %z ], [ %fenc_n, %letter_next ]\n"                  \
+  "  %lenc = phi i64 [ 255, %z ], [ %lenc_n, %letter_next ]\n"                \
+  "  %odd = phi i1 [ false, %z ], [ %odd_n, %letter_next ]\n"                 \
+  "  %lc = load i8, ptr %lp\n"                                                \
+  "  switch i8 %lc, label %letters_done [\n"                                  \
+  "    i8 80, label %pers\n"                                                  \
+  "    i8 76, label %lsda\n"                                                  \
+  "    i8 82, label %renc\n"                                                  \
+  "    i8 83, label %letter_next\n"                                           \
+  "    i8 66, label %letter_next\n"                                           \
+  "  ]\n"                                                                     \
+  "pers:\n"                                                                   \
+  "  %pp = load ptr, ptr %cursor\n"                                           \
+  "  %pe8 = load i8, ptr %pp\n"                                               \
+  "  %pe = zext i8 %pe8 to i64\n"                                             \
+  "  %ppn = getelementptr i8, ptr %pp, i64 1\n"                               \
+  "  store ptr %ppn, ptr %cursor\n"                                           \
+  "  %pv = call i64 @" prefix "_read(ptr %cursor, i64 %pe, i64 0)\n"          \
+  "  store i64 %pv, ptr %o5\n"                                                \
+  "  br label %letter_next\n"                                                 \
+  "lsda:\n"                                                                   \
+  "  %lpp = load ptr, ptr %cursor\n"                                          \
+  "  %le8 = load i8, ptr %lpp\n"                                              \
+  "  %le = zext i8 %le8 to i64\n"                                             \
+  "  %lppn = getelementptr i8, ptr %lpp, i64 1\n"                             \
+  "  store ptr %lppn, ptr %cursor\n"                                          \
+  "  br label %letter_next\n"                                                 \
+  "renc:\n"                                                                   \
+  "  %rp = load ptr, ptr %cursor\n"                                           \
+  "  %re8 = load i8, ptr %rp\n"                                               \
+  "  %re = zext i8 %re8 to i64\n"                                             \
+  "  %rpn = getelementptr i8, ptr %rp, i64 1\n"                               \
+  "  store ptr %rpn, ptr %cursor\n"                                           \
+  "  br label %letter_next\n"                                                 \
+  "letter_next:\n"                                                            \
+  "  %fenc_n = phi i64 [ %fenc, %pers ], [ %fenc, %lsda ], [ %re, %renc ], [ %fenc, %letters ], [ %fenc, %letters ]\n" \
+  "  %lenc_n = phi i64 [ %lenc, %pers ], [ %le, %lsda ], [ %lenc, %renc ], [ %lenc, %letters ], [ %lenc, %letters ]\n" \
+  "  %odd_n = phi i1 [ %odd, %pers ], [ %odd, %lsda ], [ %odd, %renc ], [ true, %letters ], [ true, %letters ]\n" \
+  "  %lpn = getelementptr i8, ptr %lp, i64 1\n"                               \
+  "  br label %letters\n"                                                     \
+  "letters_done:\n"                                                           \
+  "  %stray = icmp ne i8 %lc, 0\n"                                            \
+  "  %strange = or i1 %odd, %stray\n"                                         \
+  "  br label %cie_done\n"                                                    \
+  "cie_done:\n"                                                               \
+  "  %ins = phi i64 [ %ipi, %plain ], [ %ins_z, %letters_done ]\n"            \
+  "  %enc = phi i64 [ 0, %plain ], [ %fenc, %letters_done ]\n"                \
+  "  %lsda_enc = phi i64 [ 255, %plain ], [ %lenc, %letters_done ]\n"         \
+  "  %augmented = phi i1 [ false, %plain ], [ true, %letters_done ]\n"        \
+  "  %unusual = phi i1 [ %unnamed, %plain ], [ %strange, %letters_done ]\n"   \
+  "  %zflag = zext i1 %augmented to i64\n"                                    \
+  "  %oflag = select i1 %unusual, i64 2, i64 0\n"                             \
+  "  %flags = or i64 %zflag, %oflag\n"                                        \
+  "  %o11 = getelementptr [12 x i64], ptr %out, i64 0, i64 11\n"              \
+  "  store i64 %flags, ptr %o11\n"                                            \
+  "  %o7 = getelementptr [12 x i64], ptr %out, i64 0, i64 7\n"                \
+  "  store i64 %ins, ptr %o7\n"                                               \
+  "  %fields = getelementptr i8, ptr %fde, i64 8\n"                           \
+  "  store ptr %fields, ptr %cursor\n"                                        \
+  "  %begin = call i64 @" prefix "_read(ptr %cursor, i64 %enc, i64 0)\n"      \
+  "  %range_enc = and i64 %enc, 15\n"                                         \
+  "  %length = call i64 @" prefix "_read(ptr %cursor, i64 %range_enc, i64 0)\n" \
+  "  %o0 = getelementptr [12 x i64], ptr %out, i64 0, i64 0\n"                \
+  "  store i64 %begin, ptr %o0\n"                                             \
+  "  %o1 = getelementptr [12 x i64], ptr %out, i64 0, i64 1\n"                \
+  "  store i64 %length, ptr %o1\n"                                            \
+  "  br i1 %augmented, label %fde_aug, label %fde_ins\n"                      \
+  "fde_aug:\n"                                                                \
+  "  %falen = call i64 @" prefix "_uleb(ptr %cursor)\n"                       \
+  "  %fadata = load ptr, ptr %cursor\n"                                       \
+  "  %fadi = ptrtoint ptr %fadata to i64\n"                                   \
+  "  %fins_a = add i64 %fadi, %falen\n"                                       \
+  "  %has_lsda = icmp ne i64 %lsda_enc, 255\n"                                \
+  "  br i1 %has_lsda, label %read_lsda, label %fde_out\n"                     \
+  "read_lsda:\n"                                                              \
+  "  %lv = call i64 @" prefix "_read(ptr %cursor, i64 %lsda_enc, i64 0)\n"    \
+  "  store i64 %lv, ptr %o6\n"                                                \
+  "  br label %fde_out\n"                                                     \
+  "fde_ins:\n"                                                                \
+  "  %fpl = load ptr, ptr %cursor\n"                                          \
+  "  %fins_p = ptrtoint ptr %fpl to i64\n"                                    \
+  "  br label %fde_out\n"                                                     \
+  "fde_out:\n"                                                                \
+  "  %fins = phi i64 [ %fins_a, %fde_aug ], [ %fins_a, %read_lsda ], [ %fins_p, %fde_ins ]\n" \
+  "  %o9 = getelementptr [12 x i64], ptr %out, i64 0, i64 9\n"                \
+  "  store i64 %fins, ptr %o9\n"                                              \
+  "  %o10 = getelementptr [12 x i64], ptr %out, i64 0, i64 10\n"              \
+  "  store i64 %fend, ptr %o10\n"                                             \
+  "  ret i1 true\n"                                                           \
+  "refuse:\n"                                                                 \
+  "  ret i1 false\n"                                                          \
+  "}\n"
+
+#define CFI_RULES_TEXT(linkage, prefix)                                       \
+  "define " linkage " i1 @" prefix "_rules(ptr %frame, i64 %target, i1 %halting, i1 %fast, ptr %state) nounwind {\n" \
+  "entry:\n"                                                                  \
+  "  %cursor = alloca ptr, align 8\n"                                         \
+  "  %initial = alloca [36 x i64], align 8\n"                                 \
+  "  %saved = alloca [8 x [36 x i64]], align 8\n"                             \
+  "  %depth = alloca i64, align 8\n"                                          \
+  "  %loc = alloca i64, align 8\n"                                            \
+  "  %fde_phase = alloca i1, align 1\n"                                       \
+  "  store [36 x i64] zeroinitializer, ptr %state\n"                          \
+  "  store [36 x i64] zeroinitializer, ptr %initial\n"                        \
+  "  store i64 0, ptr %depth\n"                                               \
+  "  %f0 = getelementptr [12 x i64], ptr %frame, i64 0, i64 0\n"              \
+  "  %begin = load i64, ptr %f0\n"                                            \
+  "  store i64 %begin, ptr %loc\n"                                            \
+  "  %f2 = getelementptr [12 x i64], ptr %frame, i64 0, i64 2\n"              \
+  "  %code_align = load i64, ptr %f2\n"                                       \
+  "  %f3 = getelementptr [12 x i64], ptr %frame, i64 0, i64 3\n"              \
+  "  %data_align = load i64, ptr %f3\n"                                       \
+  "  %f7 = getelementptr [12 x i64], ptr %frame, i64 0, i64 7\n"              \
+  "  %cie_ins = load i64, ptr %f7\n"                                          \
+  "  %f8 = getelementptr [12 x i64], ptr %frame, i64 0, i64 8\n"              \
+  "  %cie_end = load i64, ptr %f8\n"                                          \
+  "  %f9 = getelementptr [12 x i64], ptr %frame, i64 0, i64 9\n"              \
+  "  %fde_ins = load i64, ptr %f9\n"                                          \
+  "  %f10 = getelementptr [12 x i64], ptr %frame, i64 0, i64 10\n"            \
+  "  %fde_end = load i64, ptr %f10\n"                                         \
+  "  %cie_p = inttoptr i64 %cie_ins to ptr\n"                                 \
+  "  store ptr %cie_p, ptr %cursor\n"                                         \
+  "  store i1 false, ptr %fde_phase\n"                                        \
+  "  %cfa_off_p = getelementptr i64, ptr %state, i64 1\n"                     \
+  "  br label %step\n"                                                        \
+  "step:\n"                                                                   \
+  "  %p = load ptr, ptr %cursor\n"                                            \
+  "  %pi = ptrtoint ptr %p to i64\n"                                          \
+  "  %in_fde = load i1, ptr %fde_phase\n"                                     \
+  "  %end = select i1 %in_fde, i64 %fde_end, i64 %cie_end\n"                  \
+  "  %more = icmp ult i64 %pi, %end\n"                                        \
+  "  br i1 %more, label %fetch, label %phase_end\n"                           \
+  "phase_end:\n"                                                              \
+  "  br i1 %in_fde, label %done, label %to_fde\n"                             \
+  "to_fde:\n"                                                                 \
+  "  %snapshot = load [36 x i64], ptr %state\n"                               \
+  "  store [36 x i64] %snapshot, ptr %initial\n"                              \
+  "  %fde_p = inttoptr i64 %fde_ins to ptr\n"                                 \
+  "  store ptr %fde_p, ptr %cursor\n"                                         \
+  "  store i1 true, ptr %fde_phase\n"                                         \
+  "  br label %step\n"                                                        \
+  "fetch:\n"                                                                  \
+  "  %op8 = load i8, ptr %p\n"                                                \
+  "  %pn = getelementptr i8, ptr %p, i64 1\n"                                 \
+  "  store ptr %pn, ptr %cursor\n"                                            \
+  "  %op = zext i8 %op8 to i64\n"                                             \
+  "  %high = lshr i64 %op, 6\n"                                               \
+  "  %low = and i64 %op, 63\n"                                                \
+  "  switch i64 %high, label %extended [\n"                                   \
+  "    i64 1, label %advance\n"                                               \
+  "    i64 2, label %offset_small\n"                                          \
+  "    i64 3, label %restore\n"                                               \
+  "  ]\n"                                                                     \
+  "advance1:\n"                                                               \
+  "  %a1p = load ptr, ptr %cursor\n"                                          \
+  "  %a1 = load i8, ptr %a1p\n"                                               \
+  "  %a1n = getelementptr i8, ptr %a1p, i64 1\n"                              \
+  "  store ptr %a1n, ptr %cursor\n"                                           \
+  "  %a1w = zext i8 %a1 to i64\n"                                             \
+  "  br label %advance\n"                                                     \
+  "advance2:\n"                                                               \
+  "  %a2p = load ptr, ptr %cursor\n"                                          \
+  "  %a2 = load i16, ptr %a2p, align 1\n"                                     \
+  "  %a2n = getelementptr i8, ptr %a2p, i64 2\n"                              \
+  "  store ptr %a2n, ptr %cursor\n"                                           \
+  "  %a2w = zext i16 %a2 to i64\n"                                            \
+  "  br label %advance\n"                                                     \
+  "advance4:\n"                                                               \
+  "  %a4p = load ptr, ptr %cursor\n"                                          \
+  "  %a4 = load i32, ptr %a4p, align 1\n"                                     \
+  "  %a4n = getelementptr i8, ptr %a4p, i64 4\n"                              \
+  "  store ptr %a4n, ptr %cursor\n"                                           \
+  "  %a4w = zext i32 %a4 to i64\n"                                            \
+  "  br label %advance\n"                                                     \
+  "advance:\n"                                                                \
+  "  %delta = phi i64 [ %low, %fetch ], [ %a1w, %advance1 ], [ %a2w, %advance2 ], [ %a4w, %advance4 ]\n" \
+  "  %scaled = mul i64 %delta, %code_align\n"                                 \
+  "  %l0 = load i64, ptr %loc\n"                                              \
+  "  %l1 = add i64 %l0, %scaled\n"                                            \
+  "  store i64 %l1, ptr %loc\n"                                               \
+  "  %past = icmp ugt i64 %l1, %target\n"                                     \
+  "  %reached = and i1 %past, %in_fde\n"                                      \
+  "  %stop = and i1 %reached, %halting\n"                                     \
+  "  br i1 %stop, label %done, label %step\n"                                 \
+  "offset_small:\n"                                                           \
+  "  %os = call i64 @" prefix "_uleb(ptr %cursor)\n"                          \
+  "  %osv = mul i64 %os, %data_align\n"                                       \
+  "  br label %set_rule\n"                                                    \
+  "offset_extended:\n"                                                        \
+  "  %oer = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  %oe = call i64 @" prefix "_uleb(ptr %cursor)\n"                          \
+  "  %oev = mul i64 %oe, %data_align\n"                                       \
+  "  br label %set_rule\n"                                                    \
+  "offset_sf:\n"                                                              \
+  "  %osr = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  %osf = call i64 @" prefix "_sleb(ptr %cursor)\n"                         \
+  "  %osfv = mul i64 %osf, %data_align\n"                                     \
+  "  br label %set_rule\n"                                                    \
+  "negative_offset:\n"                                                        \
+  "  %nor = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  %no = call i64 @" prefix "_uleb(ptr %cursor)\n"                          \
+  "  %nov0 = mul i64 %no, %data_align\n"                                      \
+  "  %nov = sub i64 0, %nov0\n"                                               \
+  "  br label %set_rule\n"                                                    \
+  "val_offset:\n"                                                             \
+  "  %vor = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  %vo = call i64 @" prefix "_uleb(ptr %cursor)\n"                          \
+  "  %vov = mul i64 %vo, %data_align\n"                                       \
+  "  br label %set_rule\n"                                                    \
+  "val_offset_sf:\n"                                                          \
+  "  %vsr = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  %vsf = call i64 @" prefix "_sleb(ptr %cursor)\n"                         \
+  "  %vsfv = mul i64 %vsf, %data_align\n"                                     \
+  "  br label %set_rule\n"                                                    \
+  "register_op:\n"                                                            \
+  "  %rgr = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  %rgv = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  br label %set_rule\n"                                                    \
+  "undefined_op:\n"                                                           \
+  "  %ur = call i64 @" prefix "_uleb(ptr %cursor)\n"                          \
+  "  br label %set_rule\n"                                                    \
+  "same_op:\n"                                                                \
+  "  %sr = call i64 @" prefix "_uleb(ptr %cursor)\n"                          \
+  "  br label %set_rule\n"                                                    \
+  "expression_op:\n"                                                          \
+  "  %xr = call i64 @" prefix "_uleb(ptr %cursor)\n"                          \
+  "  br label %expression\n"                                                  \
+  "val_expression:\n"                                                         \
+  "  %vxr = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  br label %expression\n"                                                  \
+  "expression:\n"                                                             \
+  "  %xreg = phi i64 [ %xr, %expression_op ], [ %vxr, %val_expression ]\n"    \
+  "  %xlen = call i64 @" prefix "_uleb(ptr %cursor)\n"                        \
+  "  %xp = load ptr, ptr %cursor\n"                                           \
+  "  %xpn = getelementptr i8, ptr %xp, i64 %xlen\n"                           \
+  "  store ptr %xpn, ptr %cursor\n"                                           \
+  "  br i1 %fast, label %set_rule, label %refuse\n"                           \
+  "set_rule:\n"                                                               \
+  "  %reg = phi i64 [ %low, %offset_small ], [ %oer, %offset_extended ], [ %osr, %offset_sf ], [ %nor, %negative_offset ], [ %vor, %val_offset ], [ %vsr, %val_offset_sf ], [ %rgr, %register_op ], [ %ur, %undefined_op ], [ %sr, %same_op ], [ %xreg, %expression ]\n" \
+  "  %kind = phi i64 [ 1, %offset_small ], [ 1, %offset_extended ], [ 1, %offset_sf ], [ 1, %negative_offset ], [ 2, %val_offset ], [ 2, %val_offset_sf ], [ 3, %register_op ], [ 4, %undefined_op ], [ 0, %same_op ], [ 5, %expression ]\n" \
+  "  %value = phi i64 [ %osv, %offset_small ], [ %oev, %offset_extended ], [ %osfv, %offset_sf ], [ %nov, %negative_offset ], [ %vov, %val_offset ], [ %vsfv, %val_offset_sf ], [ %rgv, %register_op ], [ 0, %undefined_op ], [ 0, %same_op ], [ 0, %expression ]\n" \
+  "  %tracked = icmp ult i64 %reg, 17\n"                                      \
+  "  br i1 %tracked, label %store_rule, label %step\n"                        \
+  "store_rule:\n"                                                             \
+  "  %kix = add i64 %reg, 2\n"                                                \
+  "  %kp = getelementptr i64, ptr %state, i64 %kix\n"                         \
+  "  store i64 %kind, ptr %kp\n"                                              \
+  "  %vix = add i64 %reg, 19\n"                                               \
+  "  %vp = getelementptr i64, ptr %state, i64 %vix\n"                         \
+  "  store i64 %value, ptr %vp\n"                                             \
+  "  br label %step\n"                                                        \
+  "restore_extended:\n"                                                       \
+  "  %rer = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  br label %restore\n"                                                     \
+  "restore:\n"                                                                \
+  "  %rreg = phi i64 [ %low, %fetch ], [ %rer, %restore_extended ]\n"         \
+  "  %rtracked = icmp ult i64 %rreg, 17\n"                                    \
+  "  br i1 %rtracked, label %restore_copy, label %step\n"                     \
+  "restore_copy:\n"                                                           \
+  "  %rk = add i64 %rreg, 2\n"                                                \
+  "  %rks = getelementptr i64, ptr %initial, i64 %rk\n"                       \
+  "  %rkv = load i64, ptr %rks\n"                                             \
+  "  %rkd = getelementptr i64, ptr %state, i64 %rk\n"                         \
+  "  store i64 %rkv, ptr %rkd\n"                                              \
+  "  %rv = add i64 %rreg, 19\n"                                               \
+  "  %rvs = getelementptr i64, ptr %initial, i64 %rv\n"                       \
+  "  %rvv = load i64, ptr %rvs\n"                                             \
+  "  %rvd = getelementptr i64, ptr %state, i64 %rv\n"                         \
+  "  store i64 %rvv, ptr %rvd\n"                                              \
+  "  br label %step\n"                                                        \
+  "remember:\n"                                                               \
+  "  %d = load i64, ptr %depth\n"                                             \
+  "  %full = icmp uge i64 %d, 8\n"                                            \
+  "  br i1 %full, label %refuse, label %push\n"                               \
+  "push:\n"                                                                   \
+  "  %push_slot = getelementptr [8 x [36 x i64]], ptr %saved, i64 0, i64 %d\n" \
+  "  %pushed = load [36 x i64], ptr %state\n"                                 \
+  "  store [36 x i64] %pushed, ptr %push_slot\n"                              \
+  "  %d1 = add i64 %d, 1\n"                                                   \
+  "  store i64 %d1, ptr %depth\n"                                             \
+  "  br label %step\n"                                                        \
+  "recall:\n"                                                                 \
+  "  %e = load i64, ptr %depth\n"                                             \
+  "  %empty = icmp eq i64 %e, 0\n"                                            \
+  "  br i1 %empty, label %refuse, label %pop\n"                               \
+  "pop:\n"                                                                    \
+  "  %e1 = sub i64 %e, 1\n"                                                   \
+  "  store i64 %e1, ptr %depth\n"                                             \
+  "  %pop_slot = getelementptr [8 x [36 x i64]], ptr %saved, i64 0, i64 %e1\n" \
+  "  %popped = load [36 x i64], ptr %pop_slot\n"                              \
+  "  store [36 x i64] %popped, ptr %state\n"                                  \
+  "  br label %step\n"                                                        \
+  "def_cfa:\n"                                                                \
+  "  %dcr = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  %dco = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  br label %set_cfa\n"                                                     \
+  "def_cfa_sf:\n"                                                             \
+  "  %dsr = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  %dso = call i64 @" prefix "_sleb(ptr %cursor)\n"                         \
+  "  %dsov = mul i64 %dso, %data_align\n"                                     \
+  "  br label %set_cfa\n"                                                     \
+  "set_cfa:\n"                                                                \
+  "  %creg = phi i64 [ %dcr, %def_cfa ], [ %dsr, %def_cfa_sf ]\n"             \
+  "  %coff = phi i64 [ %dco, %def_cfa ], [ %dsov, %def_cfa_sf ]\n"            \
+  "  store i64 %creg, ptr %state\n"                                           \
+  "  store i64 %coff, ptr %cfa_off_p\n"                                       \
+  "  br label %step\n"                                                        \
+  "def_cfa_register:\n"                                                       \
+  "  %drr = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  store i64 %drr, ptr %state\n"                                            \
+  "  br label %step\n"                                                        \
+  "def_cfa_offset:\n"                                                         \
+  "  %doo = call i64 @" prefix "_uleb(ptr %cursor)\n"                         \
+  "  br label %set_offset\n"                                                  \
+  "def_cfa_offset_sf:\n"                                                      \
+  "  %dos = call i64 @" prefix "_sleb(ptr %cursor)\n"                         \
+  "  %dosv = mul i64 %dos, %data_align\n"                                     \
+  "  br label %set_offset\n"                                                  \
+  "set_offset:\n"                                                             \
+  "  %noff = phi i64 [ %doo, %def_cfa_offset ], [ %dosv, %def_cfa_offset_sf ]\n" \
+  "  store i64 %noff, ptr %cfa_off_p\n"                                       \
+  "  br label %step\n"                                                        \
+  "def_cfa_expression:\n"                                                     \
+  "  %cxlen = call i64 @" prefix "_uleb(ptr %cursor)\n"                       \
+  "  %cxp = load ptr, ptr %cursor\n"                                          \
+  "  %cxpn = getelementptr i8, ptr %cxp, i64 %cxlen\n"                        \
+  "  store ptr %cxpn, ptr %cursor\n"                                          \
+  "  store i64 -1, ptr %state\n"                                              \
+  "  br i1 %fast, label %step, label %refuse\n"                               \
+  "args_size:\n"                                                              \
+  "  %as = call i64 @" prefix "_uleb(ptr %cursor)\n"                          \
+  "  %sized = icmp ne i64 %as, 0\n"                                           \
+  "  %unsettled = and i1 %sized, %fast\n"                                     \
+  "  br i1 %unsettled, label %refuse, label %step\n"                          \
+  "extended:\n"                                                               \
+  "  switch i64 %op, label %refuse [\n"                                       \
+  "    i64 0, label %step\n"                                                  \
+  "    i64 2, label %advance1\n"                                              \
+  "    i64 3, label %advance2\n"                                              \
+  "    i64 4, label %advance4\n"                                              \
+  "    i64 5, label %offset_extended\n"                                       \
+  "    i64 6, label %restore_extended\n"                                      \
+  "    i64 7, label %undefined_op\n"                                          \
+  "    i64 8, label %same_op\n"                                               \
+  "    i64 9, label %register_op\n"                                           \
+  "    i64 10, label %remember\n"                                             \
+  "    i64 11, label %recall\n"                                               \
+  "    i64 12, label %def_cfa\n"                                              \
+  "    i64 13, label %def_cfa_register\n"                                     \
+  "    i64 14, label %def_cfa_offset\n"                                       \
+  "    i64 15, label %def_cfa_expression\n"                                   \
+  "    i64 16, label %expression_op\n"                                        \
+  "    i64 17, label %offset_sf\n"                                            \
+  "    i64 18, label %def_cfa_sf\n"                                           \
+  "    i64 19, label %def_cfa_offset_sf\n"                                    \
+  "    i64 20, label %val_offset\n"                                           \
+  "    i64 21, label %val_offset_sf\n"                                        \
+  "    i64 22, label %val_expression\n"                                       \
+  "    i64 46, label %args_size\n"                                            \
+  "    i64 47, label %negative_offset\n"                                      \
+  "  ]\n"                                                                     \
+  "done:\n"                                                                   \
+  "  ret i1 true\n"                                                           \
+  "refuse:\n"                                                                 \
+  "  ret i1 false\n"                                                          \
+  "}\n"
 
 #ifdef PURE_PLATFORM_AVAILABLE
   bool  Pure_Link_Wanted         (const Native_Backend_Options *options,
@@ -22739,6 +23615,7 @@ const Driver_Mode Driver_Modes[] = {
   { "--mains",     4, "<file> <directory>",         Mains_And_Print,     NULL, true  },
   { "--dump-tree", 4, "<file> <directory>",         Dump_Tree_And_Print, NULL, false },
   { "--dump-rep",  4, "<file> <directory>",         Dump_Rep_And_Print,  NULL, false },
+  { "--dump-ownership", 4, "<file> <directory>",    Dump_Ownership_And_Print, NULL, false },
   { "--dump-dwarf", 3, "<program>",                 Dump_Dwarf_And_Print, NULL, false },
   { "--verify-dwarf", 3, "<program>",               Verify_Dwarf_And_Print, NULL, false },
   { "--project-schema", 2, "",                      NULL, Project_Schema_And_Print, false }
@@ -26381,16 +27258,14 @@ _Static_assert (SPIN_PROCESSORS_ONLINE_SELECTOR == _SC_NPROCESSORS_ONLN,
   ADA_LOCK_ATTEMPT ("_fast")                                    \
   "  br i1 %got_fast, label %out, label %spin\n"                \
   "spin:\n"                                                     \
-  "  %i = phi i32 [ 0, %entry ], [ %i2, %again ]\n"             \
+  "  %i = phi i32 [ 0, %entry ], [ %i2, %more ]\n"             \
   "  call void @__ada_cpu_relax()\n"                            \
   ADA_LOCK_ATTEMPT ("_spun")                                    \
   "  br i1 %got_spun, label %out, label %more\n"                \
   "more:\n"                                                     \
   "  %i2 = add i32 %i, 1\n"                                     \
   "  %keep = icmp ult i32 %i2, " ADA_LOCK_SPIN_LIMIT "\n"       \
-  "  br i1 %keep, label %again, label %block\n"                 \
-  "again:\n"                                                    \
-  "  br label %spin\n"                                          \
+  "  br i1 %keep, label %spin, label %block\n"                 \
   "block:\n"                                                    \
   block_body                                                    \
   "  br label %out\n"                                           \
@@ -26530,6 +27405,19 @@ _Static_assert (COLLECTION_PHYSICAL_PAGES_SELECTOR == _SC_PHYS_PAGES and
   " i64 0, i32 0, i32 0, i64 0, i64 -1, ptr null }"
 
 #define POOL_BLOCK_ALIGN_BYTES      16u
+#define HEAP_BLOCK_HEADER_BYTES     16
+#define HEAP_CACHE_LISTS_OFFSET     16
+#define HEAP_CACHE_COUNTS_OFFSET    528
+#define HEAP_CACHE_BYTES            784
+#define HEAP_CACHE_CLASS_CAP        32
+#define HEAP_CACHE_CLASSES          64
+_Static_assert (HEAP_CACHE_CLASSES == POOL_CLASS_MAX_BYTES / POOL_BLOCK_ALIGN_BYTES,
+                "one heap cache class per pool class");
+_Static_assert (HEAP_CACHE_LISTS_OFFSET + 8 * HEAP_CACHE_CLASSES
+                == HEAP_CACHE_COUNTS_OFFSET and
+                HEAP_CACHE_COUNTS_OFFSET + 4 * HEAP_CACHE_CLASSES
+                == HEAP_CACHE_BYTES,
+                "the heap cache record holds a list and a count per class");
 
 _Static_assert ((1 << POOL_CLASS_SHIFT) * POOL_CLASS_COUNT ==
                 POOL_CLASS_MAX_BYTES,
@@ -26552,7 +27440,149 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  %block" tag " = shl i64 %steps" tag ", " TEXT_OF (POOL_CLASS_SHIFT)     \
     "  ; the class block\n"
 
-#define LOCK_WORD_ACQUIRE(word, tag)                                        \
+#define OWNERSHIP_STATS_PROBE_WIN32                                         \
+  "  %room = alloca [8 x i8], align 1\n"                                    \
+  "  %got = call i32 @GetEnvironmentVariableA(ptr @__ada_stats_name,"       \
+    " ptr %room, i32 8)\n"                                                  \
+  "  %set = icmp ne i32 %got, 0\n"
+#define OWNERSHIP_STATS_PROBE_POSIX                                         \
+  "  %got = call ptr @getenv(ptr @__ada_stats_name)\n"                      \
+  "  %set = icmp ne ptr %got, null\n"
+#ifdef _WIN32
+  #define OWNERSHIP_STATS_PROBE OWNERSHIP_STATS_PROBE_WIN32
+#else
+  #define OWNERSHIP_STATS_PROBE OWNERSHIP_STATS_PROBE_POSIX
+#endif
+
+#define OWNERSHIP_STAT_LIST(_)                                              \
+  _ (links,        "chain links        ")                                   \
+  _ (unlinks,      "chain unlinks      ")                                   \
+  _ (detaches,     "chain detaches     ")                                   \
+  _ (locks,        "lock acquisitions  ")                                   \
+  _ (spins,        "busy spins         ")                                   \
+  _ (sweeps,       "collections swept  ")                                   \
+  _ (header_bytes, "header bytes       ")
+
+#define OWNERSHIP_STAT_GLOBAL(name, label)                                  \
+  "@__ada_stat." #name " = linkonce_odr global i64 0\n"                     \
+  "@__ada_stat_label." #name " = private constant [19 x i8] c\"" label "\"\n"
+
+#define OWNERSHIP_STAT_REPORT_LINE(name, label)                             \
+  "  call void @__ada_stat_line(ptr @__ada_stat_label." #name ","           \
+    " ptr @__ada_stat." #name ")\n"
+
+#define OWNERSHIP_STATS_RUNTIME                                             \
+  "; ---- ownership statistics: counted only when TURBOADA_OWNERSHIP_STATS\n" \
+  "; is set in the environment, reported to stderr when the program ends ----\n" \
+  "@__ada_stats_on = linkonce_odr global i8 -1\n"                           \
+  "@__ada_stats_name = private constant [25 x i8]"                          \
+    " c\"TURBOADA_OWNERSHIP_STATS\\00\"\n"                                  \
+  "@__ada_stats_head = private constant [21 x i8]"                          \
+    " c\"ownership statistics\\0A\"\n"                                      \
+  OWNERSHIP_STAT_LIST (OWNERSHIP_STAT_GLOBAL)                               \
+  "define linkonce_odr i1 @__ada_stats_wanted() nounwind {\n"               \
+  "entry:\n"                                                                \
+  "  %flag = load atomic i8, ptr @__ada_stats_on monotonic, align 1\n"      \
+  "  %known = icmp ne i8 %flag, -1\n"                                       \
+  "  br i1 %known, label %answer, label %probe\n"                           \
+  "probe:\n"                                                                \
+  OWNERSHIP_STATS_PROBE                                                     \
+  "  %found = zext i1 %set to i8\n"                                         \
+  "  store atomic i8 %found, ptr @__ada_stats_on monotonic, align 1\n"      \
+  "  br label %answer\n"                                                    \
+  "answer:\n"                                                               \
+  "  %now = phi i8 [ %flag, %entry ], [ %found, %probe ]\n"                 \
+  "  %on = icmp eq i8 %now, 1\n"                                            \
+  "  ret i1 %on\n"                                                          \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_stat_add(ptr %counter, i64 %by)"         \
+    " nounwind {\n"                                                         \
+  "entry:\n"                                                                \
+  "  %on = call i1 @__ada_stats_wanted()\n"                                 \
+  "  br i1 %on, label %count, label %done\n"                                \
+  "count:\n"                                                                \
+  "  %_c = atomicrmw add ptr %counter, i64 %by monotonic, align 8\n"        \
+  "  br label %done\n"                                                      \
+  "done:\n"                                                                 \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_stat_bump(ptr %counter) nounwind {\n"    \
+  "entry:\n"                                                                \
+  "  call void @__ada_stat_add(ptr %counter, i64 1)\n"                      \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "define linkonce_odr i64 @__ada_stat_digits(ptr %out, i64 %value)"        \
+    " nounwind {\n"                                                         \
+  "entry:\n"                                                                \
+  "  %buf = alloca [24 x i8], align 1\n"                                    \
+  "  br label %peel\n"                                                      \
+  "peel:\n"                                                                 \
+  "  %n = phi i64 [ %value, %entry ], [ %q, %peel ]\n"                      \
+  "  %w = phi i64 [ 0, %entry ], [ %w1, %peel ]\n"                          \
+  "  %q = udiv i64 %n, 10\n"                                                \
+  "  %q10 = mul i64 %q, 10\n"                                               \
+  "  %r = sub i64 %n, %q10\n"                                               \
+  "  %r8 = trunc i64 %r to i8\n"                                            \
+  "  %rc = add i8 %r8, 48\n"                                                \
+  "  %bp = getelementptr i8, ptr %buf, i64 %w\n"                            \
+  "  store i8 %rc, ptr %bp\n"                                               \
+  "  %w1 = add i64 %w, 1\n"                                                 \
+  "  %more = icmp ne i64 %q, 0\n"                                           \
+  "  br i1 %more, label %peel, label %copy\n"                               \
+  "copy:\n"                                                                 \
+  "  %i = phi i64 [ 0, %peel ], [ %i1, %copy ]\n"                           \
+  "  %from = sub i64 %w, %i\n"                                              \
+  "  %sp = getelementptr i8, ptr %buf, i64 %from\n"                         \
+  "  %d = load i8, ptr %sp\n"                                               \
+  "  %dp = getelementptr i8, ptr %out, i64 %i\n"                            \
+  "  store i8 %d, ptr %dp\n"                                                \
+  "  %i1 = add i64 %i, 1\n"                                                 \
+  "  %left = icmp ult i64 %i1, %w1\n"                                       \
+  "  br i1 %left, label %copy, label %done\n"                               \
+  "done:\n"                                                                 \
+  "  ret i64 %w1\n"                                                         \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_stat_line(ptr %label, ptr %counter)"     \
+    " nounwind {\n"                                                         \
+  "entry:\n"                                                                \
+  "  %line = alloca [48 x i8], align 1\n"                                   \
+  "  call void @llvm.memcpy.p0.p0.i64(ptr %line, ptr %label, i64 19, i1 false)\n" \
+  "  %value = load atomic i64, ptr %counter monotonic, align 8\n"           \
+  "  %digits = getelementptr i8, ptr %line, i64 19\n"                       \
+  "  %count = call i64 @__ada_stat_digits(ptr %digits, i64 %value)\n"       \
+  "  %endp = getelementptr i8, ptr %digits, i64 %count\n"                   \
+  "  store i8 10, ptr %endp\n"                                              \
+  "  %total = add i64 %count, 20\n"                                         \
+  "  %stream = call i64 @__ada_stderr()\n"                                  \
+  "  %linei = ptrtoint ptr %line to i64\n"                                  \
+  "  %_w = call i64 @__ada_fwrite(i64 %linei, i64 1, i64 %total, i64 %stream)\n" \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_ownership_report() nounwind {\n"         \
+  "entry:\n"                                                                \
+  "  %on = call i1 @__ada_stats_wanted()\n"                                 \
+  "  br i1 %on, label %report, label %done\n"                               \
+  "report:\n"                                                               \
+  "  %stream = call i64 @__ada_stderr()\n"                                  \
+  "  %headi = ptrtoint ptr @__ada_stats_head to i64\n"                      \
+  "  %_h = call i64 @__ada_fwrite(i64 %headi, i64 1, i64 21, i64 %stream)\n" \
+  OWNERSHIP_STAT_LIST (OWNERSHIP_STAT_REPORT_LINE)                          \
+  "  %_f = call i32 @__ada_fflush(i64 %stream)\n"                           \
+  "  br label %done\n"                                                      \
+  "done:\n"                                                                 \
+  "  ret void\n"                                                            \
+  "}\n\n"
+
+#define ADA_LOCK_WAIT_TURNS "64"
+
+#define LOCK_WORD_ACQUIRE(word, tag)                                       \
+  LOCK_WORD_ACQUIRE_NOTING (word, tag,                                     \
+    "  call void @__ada_stat_bump(ptr @__ada_stat.spins)\n")
+
+#define QUIET_LOCK_ACQUIRE(word, tag)                                      \
+  LOCK_WORD_ACQUIRE_NOTING (word, tag, "")
+
+#define LOCK_WORD_ACQUIRE_NOTING(word, tag, spin_note)                     \
   "  %shared." tag " = load atomic i8, ptr @__ada_tasks_started"            \
     " monotonic, align 1\n"                                                 \
   "  %guarded." tag " = icmp ne i8 %shared." tag ", 0\n"                    \
@@ -26561,15 +27591,39 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  %was." tag " = atomicrmw xchg ptr " word ", i32 1 acquire,"            \
     " align 4\n"                                                            \
   "  %busy." tag " = icmp ne i32 %was." tag ", 0\n"                         \
-  "  br i1 %busy." tag ", label %spin." tag ", label %held." tag "\n"       \
+  "  br i1 %busy." tag ", label %wait." tag ", label %held." tag "\n"       \
+  "wait." tag ":\n"                                                         \
+  "  %turns." tag " = phi i32 [ 0, %spin." tag " ],"                        \
+    " [ %turned." tag ", %again." tag " ]\n"                                \
+  spin_note                                                                \
+  "  call void @__ada_cpu_relax()\n"                                        \
+  "  %seen." tag " = load atomic i32, ptr " word " monotonic, align 4\n"    \
+  "  %free." tag " = icmp eq i32 %seen." tag ", 0\n"                        \
+  "  br i1 %free." tag ", label %spin." tag ", label %again." tag "\n"      \
+  "again." tag ":\n"                                                        \
+  "  %turned." tag " = add i32 %turns." tag ", 1\n"                         \
+  "  %tired." tag " = icmp ugt i32 %turned." tag ", " ADA_LOCK_WAIT_TURNS "\n" \
+  "  br i1 %tired." tag ", label %rest." tag ", label %wait." tag "\n"      \
+  "rest." tag ":\n"                                                         \
+  "  call void @__ada_rt_yield()\n"                                         \
+  "  br label %spin." tag "\n"                                              \
   "held." tag ":\n"
 
-#define LOCK_WORD_RELEASE(word, tag, door, after)                           \
+#define LOCK_WORD_RELEASE(word, tag, door, after)                          \
+  LOCK_WORD_RELEASE_NOTING (word, tag, door, after,                        \
+    "  call void @__ada_stat_bump(ptr @__ada_stat.locks)\n")
+
+#define QUIET_LOCK_RELEASE(word, tag, door, after)                         \
+  LOCK_WORD_RELEASE_NOTING (word, tag, door, after, "")
+
+#define LOCK_WORD_RELEASE_NOTING(word, tag, door, after, lock_note)        \
   "  br i1 %guarded." tag ", label %unlock." door ", label %" after "\n"    \
   "unlock." door ":\n"                                                      \
+  lock_note                                                                \
   "  store atomic i32 0, ptr " word " release, align 4\n"                   \
   "  br label %" after "\n"                                                 \
   after ":\n"
+
 
 #define POOL_LOCK_ACQUIRE(pool, tag)                                        \
   POOL_FIELD (pool, POOL_LOCK_OFFSET, "lock." tag)                          \
@@ -26625,14 +27679,7 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  ret void\n"                                                            \
   "}\n\n"
 
-#define COLLECTION_CHAIN_RUNTIME                                            \
-  "; ---- Collection chains: each node's second word is the address of\n"  \
-  "; the cell that points at it, the head's own for the first node ----\n" \
-  "@__ada_chain_lock = linkonce_odr global i32 0\n"                         \
-  "define linkonce_odr void @__ada_chain_link(ptr %head, ptr %node)"        \
-    " nounwind {\n"                                                         \
-  "entry:\n"                                                                \
-  LOCK_WORD_ACQUIRE ("@__ada_chain_lock", "link")                           \
+#define CHAIN_LINK_BODY                                                     \
   "  %first = load ptr, ptr %head\n"                                        \
   "  store ptr %first, ptr %node\n"                                         \
   "  %cell = getelementptr inbounds i8, ptr %node, i64 8\n"                 \
@@ -26644,13 +27691,9 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  store ptr %node, ptr %first.cell\n"                                    \
   "  br label %linked\n"                                                    \
   "linked:\n"                                                               \
-  "  store ptr %node, ptr %head\n"                                          \
-  LOCK_WORD_RELEASE ("@__ada_chain_lock", "link", "link", "done")           \
-  "  ret void\n"                                                            \
-  "}\n\n"                                                                   \
-  "define linkonce_odr void @__ada_chain_unlink(ptr %node) nounwind {\n"    \
-  "entry:\n"                                                                \
-  LOCK_WORD_ACQUIRE ("@__ada_chain_lock", "unlink")                         \
+  "  store ptr %node, ptr %head\n"
+
+#define CHAIN_UNLINK_BODY                                                   \
   "  %next = load ptr, ptr %node\n"                                         \
   "  %cell.at = getelementptr inbounds i8, ptr %node, i64 8\n"              \
   "  %cell = load ptr, ptr %cell.at\n"                                      \
@@ -26661,21 +27704,14 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  %next.cell = getelementptr inbounds i8, ptr %next, i64 8\n"            \
   "  store ptr %cell, ptr %next.cell\n"                                     \
   "  br label %unlinked\n"                                                  \
-  "unlinked:\n"                                                             \
-  LOCK_WORD_RELEASE ("@__ada_chain_lock", "unlink", "unlink", "done")       \
-  "  ret void\n"                                                            \
-  "}\n\n"                                                                   \
-  "; the newest node leaves the chain before it is finalized, so a\n"      \
-  "; Finalize that frees another node of the chain unlinks that one\n"     \
-  "; first; the node left behind points at itself, and unlinking it\n"     \
-  "; again changes nothing\n"                                               \
-  "define linkonce_odr ptr @__ada_chain_detach(ptr %head) nounwind {\n"     \
-  "entry:\n"                                                                \
-  LOCK_WORD_ACQUIRE ("@__ada_chain_lock", "take")                           \
+  "unlinked:\n"
+
+#define CHAIN_DETACH_BODY(from)                                             \
   "  %node = load ptr, ptr %head\n"                                         \
   "  %some = icmp ne ptr %node, null\n"                                     \
   "  br i1 %some, label %take, label %taken\n"                              \
   "take:\n"                                                                 \
+  "  call void @__ada_stat_bump(ptr @__ada_stat.detaches)\n"                \
   "  %next = load ptr, ptr %node\n"                                         \
   "  store ptr %next, ptr %head\n"                                          \
   "  %more = icmp ne ptr %next, null\n"                                     \
@@ -26690,10 +27726,463 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  store ptr %node, ptr %cell\n"                                          \
   "  br label %taken\n"                                                     \
   "taken:\n"                                                                \
-  "  %got = phi ptr [ null, %held.take ], [ %node, %alone ]\n"              \
-  LOCK_WORD_RELEASE ("@__ada_chain_lock", "take", "take", "done")           \
-  "  ret ptr %got\n"                                                        \
+  "  %got = phi ptr [ null, %" from " ], [ %node, %alone ]\n"
+
+#define INLINE_REGION_GUARD_CHECKED                                         \
+  "  %held = and i64 %live, %bit\n"                                         \
+  "  %twice = icmp eq i64 %held, 0\n"                                       \
+  "  br i1 %twice, label %erroneous, label %clear\n"                        \
+  "clear:\n"
+
+#define INLINE_REGION_RUNTIME(guard, erroneous, free_attrs)                 \
+  "; ---- Inline regions: a compact collection confined to one task keeps\n" \
+  "; its first objects in a cell of its master's frame, named by the\n"     \
+  "; head's third word; the cell's first word is a mask of the live\n"      \
+  "; slots, and an object past the last slot goes to the pool ----\n"       \
+  "define linkonce_odr ptr @__ada_region_inline_allocate(ptr %head,"        \
+    " ptr %pool, i64 %block, i64 %size)" ADA_MAY_RAISE " {\n"               \
+  "entry:\n"                                                                \
+  "  %cellp = getelementptr inbounds i8, ptr %head, i64 "                   \
+    TEXT_OF (COLLECTION_HEAD_REGION_OFFSET) "\n"                            \
+  "  %cell = load ptr, ptr %cellp\n"                                        \
+  "  %none = icmp eq ptr %cell, null\n"                                     \
+  "  br i1 %none, label %pooled, label %look\n"                             \
+  "look:\n"                                                                 \
+  "  %live = load i64, ptr %cell\n"                                         \
+  "  %dead = xor i64 %live, " TEXT_OF (INLINE_REGION_FULL_MASK) "\n"        \
+  "  %full = icmp eq i64 %dead, 0\n"                                        \
+  "  br i1 %full, label %pooled, label %take\n"                             \
+  "take:\n"                                                                 \
+  "  %slot = call i64 @llvm.cttz.i64 (i64 %dead, i1 true)\n"                \
+  "  %bit = shl i64 1, %slot\n"                                             \
+  "  %marked = or i64 %live, %bit\n"                                        \
+  "  store i64 %marked, ptr %cell\n"                                        \
+  "  %offset = mul i64 %slot, %block\n"                                     \
+  "  %base = getelementptr inbounds i8, ptr %cell, i64 "                    \
+    TEXT_OF (INLINE_REGION_HEADER_BYTES) "\n"                               \
+  "  %object = getelementptr inbounds i8, ptr %base, i64 %offset\n"         \
+  "  ret ptr %object\n"                                                     \
+  "pooled:\n"                                                               \
+  "  %grown = call ptr @__ada_pool_allocate_local (ptr %pool, i64 %size)\n" \
+  "  ret ptr %grown\n"                                                      \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_region_inline_free(ptr %head,"           \
+    " ptr %pool, ptr %object, i64 %block, i64 %size)" free_attrs " {\n"     \
+  "entry:\n"                                                                \
+  "  %cellp = getelementptr inbounds i8, ptr %head, i64 "                   \
+    TEXT_OF (COLLECTION_HEAD_REGION_OFFSET) "\n"                            \
+  "  %cell = load ptr, ptr %cellp\n"                                        \
+  "  %none = icmp eq ptr %cell, null\n"                                     \
+  "  br i1 %none, label %pooled, label %measure\n"                          \
+  "measure:\n"                                                              \
+  "  %base = getelementptr inbounds i8, ptr %cell, i64 "                    \
+    TEXT_OF (INLINE_REGION_HEADER_BYTES) "\n"                               \
+  "  %span = mul i64 %block, " TEXT_OF (INLINE_REGION_SLOTS) "\n"           \
+  "  %end = getelementptr inbounds i8, ptr %base, i64 %span\n"              \
+  "  %after = icmp uge ptr %object, %base\n"                                \
+  "  %before = icmp ult ptr %object, %end\n"                                \
+  "  %inside = and i1 %after, %before\n"                                    \
+  "  br i1 %inside, label %release, label %pooled\n"                        \
+  "release:\n"                                                              \
+  "  %from = ptrtoint ptr %base to i64\n"                                   \
+  "  %at = ptrtoint ptr %object to i64\n"                                   \
+  "  %distance = sub i64 %at, %from\n"                                      \
+  "  %slot = udiv i64 %distance, %block\n"                                  \
+  "  %bit = shl i64 1, %slot\n"                                             \
+  "  %live = load i64, ptr %cell\n"                                         \
+  guard                                                                     \
+  "  %keep = xor i64 %bit, -1\n"                                            \
+  "  %cleared = and i64 %live, %keep\n"                                     \
+  "  store i64 %cleared, ptr %cell\n"                                       \
+  "  ret void\n"                                                            \
+  "pooled:\n"                                                               \
+  "  call void @__ada_pool_free_local (ptr %pool, ptr %object, i64 %size)\n"\
+  "  ret void\n"                                                            \
+  erroneous                                                                 \
   "}\n\n"
+#define HEAP_CACHE_RUNTIME                                                  \
+  "; ---- The heap cache: a thread keeps the blocks it frees, by size\n"    \
+  "; class, and serves its next allocations from them without the\n"        \
+  "; allocator.  A block carries its owning cache and its class in a\n"     \
+  "; header; a block freed by another thread is queued at its owner,\n"     \
+  "; which takes the queue on its next allocation.  A thread that ends\n"   \
+  "; hands its blocks back and retires its record, so the queue of a\n"     \
+  "; retired record refuses, and a late block goes straight back ----\n"    \
+  "@__ada_heap_cache = linkonce_odr thread_local(initialexec) global ptr null\n" \
+  "@__ada_heap_caches_retired = linkonce_odr global ptr null\n"             \
+  "@__ada_heap_caches_lock = linkonce_odr global i32 0\n"                   \
+  "define linkonce_odr ptr @__ada_heap_cache_open() nounwind {\n"           \
+  "entry:\n"                                                                \
+  "  %mine = load ptr, ptr @__ada_heap_cache\n"                             \
+  "  %have = icmp ne ptr %mine, null\n"                                     \
+  "  br i1 %have, label %done, label %claim\n"                              \
+  "claim:\n"                                                                \
+  QUIET_LOCK_ACQUIRE ("@__ada_heap_caches_lock", "open")                     \
+  "  %retired = load ptr, ptr @__ada_heap_caches_retired\n"                 \
+  "  %spare = icmp ne ptr %retired, null\n"                                 \
+  "  br i1 %spare, label %pop, label %leave\n"                              \
+  "pop:\n"                                                                  \
+  "  %nextp = getelementptr inbounds i8, ptr %retired, i64 8\n"             \
+  "  %after = load ptr, ptr %nextp\n"                                       \
+  "  store ptr %after, ptr @__ada_heap_caches_retired\n"                    \
+  "  br label %leave\n"                                                     \
+  "leave:\n"                                                                \
+  "  %taken = phi ptr [ %retired, %pop ], [ null, %held.open ]\n"           \
+  QUIET_LOCK_RELEASE ("@__ada_heap_caches_lock", "open", "open", "left")     \
+  "  %reused = icmp ne ptr %taken, null\n"                                  \
+  "  br i1 %reused, label %reset, label %fresh\n"                           \
+  "reset:\n"                                                                \
+  "  store atomic ptr null, ptr %taken release, align 8\n"                  \
+  "  br label %adopt\n"                                                     \
+  "fresh:\n"                                                                \
+  "  %made = call ptr @malloc (i64 " TEXT_OF (HEAP_CACHE_BYTES) ")\n"       \
+  "  %refused = icmp eq ptr %made, null\n"                                  \
+  "  br i1 %refused, label %done, label %zero\n"                            \
+  "zero:\n"                                                                 \
+  "  call void @llvm.memset.p0.i64(ptr %made, i8 0, i64 "                   \
+    TEXT_OF (HEAP_CACHE_BYTES) ", i1 false)\n"                              \
+  "  br label %adopt\n"                                                     \
+  "adopt:\n"                                                                \
+  "  %record = phi ptr [ %taken, %reset ], [ %made, %zero ]\n"              \
+  "  store ptr %record, ptr @__ada_heap_cache\n"                            \
+  "  br label %done\n"                                                      \
+  "done:\n"                                                                 \
+  "  %cache = phi ptr [ %mine, %entry ], [ null, %fresh ], [ %record, %adopt ]\n" \
+  "  ret ptr %cache\n"                                                      \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_heap_cache_drain(ptr %cache) nounwind {\n" \
+  "entry:\n"                                                                \
+  "  %got = atomicrmw xchg ptr %cache, ptr null acq_rel, align 8\n"         \
+  "  br label %walk\n"                                                      \
+  "walk:\n"                                                                 \
+  "  %block = phi ptr [ %got, %entry ], [ %next, %keep ], [ %next, %surrender ]\n" \
+  "  %end = icmp eq ptr %block, null\n"                                     \
+  "  br i1 %end, label %done, label %sort\n"                                \
+  "sort:\n"                                                                 \
+  "  %next = load ptr, ptr %block\n"                                        \
+  "  %classp = getelementptr inbounds i8, ptr %block, i64 -8\n"             \
+  "  %class = load i64, ptr %classp\n"                                      \
+  "  %lists = getelementptr inbounds i8, ptr %cache, i64 "                  \
+    TEXT_OF (HEAP_CACHE_LISTS_OFFSET) "\n"                                  \
+  "  %list = getelementptr inbounds ptr, ptr %lists, i64 %class\n"          \
+  "  %counts = getelementptr inbounds i8, ptr %cache, i64 "                 \
+    TEXT_OF (HEAP_CACHE_COUNTS_OFFSET) "\n"                                 \
+  "  %countp = getelementptr inbounds i32, ptr %counts, i64 %class\n"       \
+  "  %count = load i32, ptr %countp\n"                                      \
+  "  %full = icmp uge i32 %count, " TEXT_OF (HEAP_CACHE_CLASS_CAP) "\n"     \
+  "  br i1 %full, label %surrender, label %keep\n"                          \
+  "keep:\n"                                                                 \
+  "  %head = load ptr, ptr %list\n"                                         \
+  "  store ptr %head, ptr %block\n"                                         \
+  "  store ptr %block, ptr %list\n"                                         \
+  "  %more = add i32 %count, 1\n"                                           \
+  "  store i32 %more, ptr %countp\n"                                        \
+  "  br label %walk\n"                                                      \
+  "surrender:\n"                                                            \
+  "  %raw = getelementptr inbounds i8, ptr %block, i64 -"                   \
+    TEXT_OF (HEAP_BLOCK_HEADER_BYTES) "\n"                                  \
+  "  call void @free (ptr %raw)\n"                                          \
+  "  br label %walk\n"                                                      \
+  "done:\n"                                                                 \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "define linkonce_odr noalias ptr @__ada_heap_take(i64 %size) nounwind {\n" \
+  "entry:\n"                                                                \
+  "  %none = icmp eq i64 %size, 0\n"                                        \
+  "  %least = select i1 %none, i64 1, i64 %size\n"                          \
+  "  %huge = icmp ugt i64 %least, -" TEXT_OF (HEAP_BLOCK_HEADER_BYTES) "\n" \
+  "  br i1 %huge, label %refuse, label %measure\n"                          \
+  "measure:\n"                                                              \
+  "  %small = icmp ule i64 %least, " TEXT_OF (POOL_CLASS_MAX_BYTES) "\n"    \
+  "  br i1 %small, label %classed, label %large\n"                          \
+  "classed:\n"                                                              \
+  "  %under = sub i64 %least, 1\n"                                          \
+  "  %class = lshr i64 %under, " TEXT_OF (POOL_CLASS_SHIFT) "\n"            \
+  "  %cache = call ptr @__ada_heap_cache_open()\n"                          \
+  "  %uncached = icmp eq ptr %cache, null\n"                                \
+  "  br i1 %uncached, label %large, label %drain\n"                         \
+  "drain:\n"                                                                \
+  "  %pending = load atomic ptr, ptr %cache monotonic, align 8\n"           \
+  "  %some = icmp ne ptr %pending, null\n"                                  \
+  "  br i1 %some, label %collect, label %look\n"                            \
+  "collect:\n"                                                              \
+  "  call void @__ada_heap_cache_drain(ptr %cache)\n"                       \
+  "  br label %look\n"                                                      \
+  "look:\n"                                                                 \
+  "  %lists = getelementptr inbounds i8, ptr %cache, i64 "                  \
+    TEXT_OF (HEAP_CACHE_LISTS_OFFSET) "\n"                                  \
+  "  %list = getelementptr inbounds ptr, ptr %lists, i64 %class\n"          \
+  "  %counts = getelementptr inbounds i8, ptr %cache, i64 "                 \
+    TEXT_OF (HEAP_CACHE_COUNTS_OFFSET) "\n"                                 \
+  "  %countp = getelementptr inbounds i32, ptr %counts, i64 %class\n"       \
+  "  %head = load ptr, ptr %list\n"                                         \
+  "  %hit = icmp ne ptr %head, null\n"                                      \
+  "  br i1 %hit, label %reuse, label %carve\n"                              \
+  "reuse:\n"                                                                \
+  "  %behind = load ptr, ptr %head\n"                                       \
+  "  store ptr %behind, ptr %list\n"                                        \
+  "  %count = load i32, ptr %countp\n"                                      \
+  "  %fewer = sub i32 %count, 1\n"                                          \
+  "  store i32 %fewer, ptr %countp\n"                                       \
+  "  ret ptr %head\n"                                                       \
+  "carve:\n"                                                                \
+  "  %steps = add i64 %class, 1\n"                                          \
+  "  %block = shl i64 %steps, " TEXT_OF (POOL_CLASS_SHIFT) "\n"             \
+  "  %whole = add i64 %block, " TEXT_OF (HEAP_BLOCK_HEADER_BYTES) "\n"      \
+  "  %raw = call ptr @malloc (i64 %whole)\n"                                \
+  "  %refused = icmp eq ptr %raw, null\n"                                   \
+  "  br i1 %refused, label %refuse, label %stamp\n"                         \
+  "stamp:\n"                                                                \
+  "  store ptr %cache, ptr %raw\n"                                          \
+  "  %classp = getelementptr inbounds i8, ptr %raw, i64 8\n"                \
+  "  store i64 %class, ptr %classp\n"                                       \
+  "  %object = getelementptr inbounds i8, ptr %raw, i64 "                   \
+    TEXT_OF (HEAP_BLOCK_HEADER_BYTES) "\n"                                  \
+  "  ret ptr %object\n"                                                     \
+  "large:\n"                                                                \
+  "  %whole.l = add i64 %least, " TEXT_OF (HEAP_BLOCK_HEADER_BYTES) "\n"    \
+  "  %raw.l = call ptr @malloc (i64 %whole.l)\n"                            \
+  "  %refused.l = icmp eq ptr %raw.l, null\n"                               \
+  "  br i1 %refused.l, label %refuse, label %stamp.l\n"                     \
+  "stamp.l:\n"                                                              \
+  "  store ptr null, ptr %raw.l\n"                                          \
+  "  %classp.l = getelementptr inbounds i8, ptr %raw.l, i64 8\n"            \
+  "  store i64 -1, ptr %classp.l\n"                                         \
+  "  %object.l = getelementptr inbounds i8, ptr %raw.l, i64 "               \
+    TEXT_OF (HEAP_BLOCK_HEADER_BYTES) "\n"                                  \
+  "  ret ptr %object.l\n"                                                   \
+  "refuse:\n"                                                               \
+  "  ret ptr null\n"                                                        \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_heap_give(ptr %object) nounwind {\n"     \
+  "entry:\n"                                                                \
+  "  %absent = icmp eq ptr %object, null\n"                                 \
+  "  br i1 %absent, label %done, label %read\n"                             \
+  "read:\n"                                                                 \
+  "  %raw = getelementptr inbounds i8, ptr %object, i64 -"                  \
+    TEXT_OF (HEAP_BLOCK_HEADER_BYTES) "\n"                                  \
+  "  %owner = load ptr, ptr %raw\n"                                         \
+  "  %classp = getelementptr inbounds i8, ptr %object, i64 -8\n"            \
+  "  %class = load i64, ptr %classp\n"                                      \
+  "  %large = icmp eq ptr %owner, null\n"                                   \
+  "  br i1 %large, label %release, label %whose\n"                          \
+  "release:\n"                                                              \
+  "  call void @free (ptr %raw)\n"                                          \
+  "  br label %done\n"                                                      \
+  "whose:\n"                                                                \
+  "  %mine = load ptr, ptr @__ada_heap_cache\n"                             \
+  "  %local = icmp eq ptr %mine, %owner\n"                                  \
+  "  br i1 %local, label %keep, label %offer\n"                             \
+  "keep:\n"                                                                 \
+  "  %lists = getelementptr inbounds i8, ptr %owner, i64 "                  \
+    TEXT_OF (HEAP_CACHE_LISTS_OFFSET) "\n"                                  \
+  "  %list = getelementptr inbounds ptr, ptr %lists, i64 %class\n"          \
+  "  %counts = getelementptr inbounds i8, ptr %owner, i64 "                 \
+    TEXT_OF (HEAP_CACHE_COUNTS_OFFSET) "\n"                                 \
+  "  %countp = getelementptr inbounds i32, ptr %counts, i64 %class\n"       \
+  "  %count = load i32, ptr %countp\n"                                      \
+  "  %full = icmp uge i32 %count, " TEXT_OF (HEAP_CACHE_CLASS_CAP) "\n"     \
+  "  br i1 %full, label %release, label %stash\n"                           \
+  "stash:\n"                                                                \
+  "  %head = load ptr, ptr %list\n"                                         \
+  "  store ptr %head, ptr %object\n"                                        \
+  "  store ptr %object, ptr %list\n"                                        \
+  "  %more = add i32 %count, 1\n"                                           \
+  "  store i32 %more, ptr %countp\n"                                        \
+  "  br label %done\n"                                                      \
+  "offer:\n"                                                                \
+  "  %queued = load atomic ptr, ptr %owner monotonic, align 8\n"            \
+  "  %retired = icmp eq ptr %queued, inttoptr (i64 -1 to ptr)\n"            \
+  "  br i1 %retired, label %release, label %try\n"                          \
+  "try:\n"                                                                  \
+  "  store ptr %queued, ptr %object\n"                                      \
+  "  %swap = cmpxchg ptr %owner, ptr %queued, ptr %object acq_rel monotonic, align 8\n" \
+  "  %won = extractvalue { ptr, i1 } %swap, 1\n"                            \
+  "  br i1 %won, label %done, label %offer\n"                               \
+  "done:\n"                                                                 \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_heap_cache_retire() nounwind {\n"        \
+  "entry:\n"                                                                \
+  "  %cache = load ptr, ptr @__ada_heap_cache\n"                            \
+  "  %none = icmp eq ptr %cache, null\n"                                    \
+  "  br i1 %none, label %done, label %close\n"                              \
+  "close:\n"                                                                \
+  "  store ptr null, ptr @__ada_heap_cache\n"                               \
+  "  %late = atomicrmw xchg ptr %cache, ptr inttoptr (i64 -1 to ptr) acq_rel, align 8\n" \
+  "  br label %late.walk\n"                                                 \
+  "late.walk:\n"                                                            \
+  "  %block = phi ptr [ %late, %close ], [ %next, %late.free ]\n"           \
+  "  %end = icmp eq ptr %block, null\n"                                     \
+  "  br i1 %end, label %classes, label %late.free\n"                        \
+  "late.free:\n"                                                            \
+  "  %next = load ptr, ptr %block\n"                                        \
+  "  %raw = getelementptr inbounds i8, ptr %block, i64 -"                   \
+    TEXT_OF (HEAP_BLOCK_HEADER_BYTES) "\n"                                  \
+  "  call void @free (ptr %raw)\n"                                          \
+  "  br label %late.walk\n"                                                 \
+  "classes:\n"                                                              \
+  "  %class = phi i64 [ 0, %late.walk ], [ %class.next, %class.done ]\n"    \
+  "  %classes.end = icmp eq i64 %class, " TEXT_OF (HEAP_CACHE_CLASSES) "\n" \
+  "  br i1 %classes.end, label %retire, label %class.open\n"                \
+  "class.open:\n"                                                           \
+  "  %lists.c = getelementptr inbounds i8, ptr %cache, i64 "                \
+    TEXT_OF (HEAP_CACHE_LISTS_OFFSET) "\n"                                  \
+  "  %list.c = getelementptr inbounds ptr, ptr %lists.c, i64 %class\n"      \
+  "  %counts.c = getelementptr inbounds i8, ptr %cache, i64 "               \
+    TEXT_OF (HEAP_CACHE_COUNTS_OFFSET) "\n"                                 \
+  "  %countp.c = getelementptr inbounds i32, ptr %counts.c, i64 %class\n"   \
+  "  %first = load ptr, ptr %list.c\n"                                      \
+  "  store ptr null, ptr %list.c\n"                                         \
+  "  store i32 0, ptr %countp.c\n"                                          \
+  "  br label %class.walk\n"                                                \
+  "class.walk:\n"                                                           \
+  "  %kept = phi ptr [ %first, %class.open ], [ %kept.next, %class.free ]\n" \
+  "  %class.empty = icmp eq ptr %kept, null\n"                              \
+  "  br i1 %class.empty, label %class.done, label %class.free\n"            \
+  "class.free:\n"                                                           \
+  "  %kept.next = load ptr, ptr %kept\n"                                    \
+  "  %kept.raw = getelementptr inbounds i8, ptr %kept, i64 -"               \
+    TEXT_OF (HEAP_BLOCK_HEADER_BYTES) "\n"                                  \
+  "  call void @free (ptr %kept.raw)\n"                                     \
+  "  br label %class.walk\n"                                                \
+  "class.done:\n"                                                           \
+  "  %class.next = add i64 %class, 1\n"                                     \
+  "  br label %classes\n"                                                   \
+  "retire:\n"                                                               \
+  QUIET_LOCK_ACQUIRE ("@__ada_heap_caches_lock", "retire")                   \
+  "  %top = load ptr, ptr @__ada_heap_caches_retired\n"                     \
+  "  %nextp = getelementptr inbounds i8, ptr %cache, i64 8\n"               \
+  "  store ptr %top, ptr %nextp\n"                                          \
+  "  store ptr %cache, ptr @__ada_heap_caches_retired\n"                    \
+  QUIET_LOCK_RELEASE ("@__ada_heap_caches_lock", "retire", "retire", "done") \
+  "  ret void\n"                                                            \
+  "}\n\n"
+#define CHAIN_TAKE_ALL_BODY                                                 \
+  "  %first = load ptr, ptr %head\n"                                        \
+  "  store ptr %first, ptr %queue\n"                                        \
+  "  store ptr null, ptr %head\n"                                           \
+  "  %some = icmp ne ptr %first, null\n"                                    \
+  "  br i1 %some, label %behind, label %moved\n"                            \
+  "behind:\n"                                                               \
+  "  %first.cell = getelementptr inbounds i8, ptr %first, i64 8\n"          \
+  "  store ptr %queue, ptr %first.cell\n"                                   \
+  "  br label %moved\n"                                                     \
+  "moved:\n"
+#define CHAIN_SHARED_DISPATCH(result, name, parameters, arguments,          \
+                              local_arguments, locked_call, locked_return,  \
+                              owner_call, owner_return)                     \
+  "define linkonce_odr " result " @__ada_chain_" name "_shared("            \
+    parameters ") nounwind {\n"                                             \
+  "entry:\n"                                                                \
+  "  %flag = getelementptr inbounds i8, ptr %head, i64 "                    \
+    TEXT_OF (COLLECTION_HEAD_SHARED_OFFSET) "\n"                            \
+  "  %shared = load atomic i8, ptr %flag monotonic, align 1\n"              \
+  "  %reached = icmp ne i8 %shared, 0\n"                                    \
+  "  br i1 %reached, label %locked, label %alone\n"                         \
+  "locked:\n"                                                               \
+  locked_call " " result " @__ada_chain_" name "(" arguments ")\n"          \
+  locked_return "\n"                                                        \
+  "alone:\n"                                                                \
+  owner_call " " result " @__ada_chain_" name "_local("                     \
+    local_arguments ")\n"                                                   \
+  owner_return "\n"                                                         \
+  "}\n\n"
+#define COLLECTION_CHAIN_RUNTIME                                            \
+  "; ---- Collection chains: each node's second word is the address of\n"   \
+  "; the cell that points at it, the head's own for the first node.  A\n"   \
+  "; head is a two-word cell, the chain's first node then the chain's own\n" \
+  "; lock, so every operation on one chain takes that chain's lock and no\n" \
+  "; other; a chain the compiler proves confined to one task takes none ----\n" \
+  "define linkonce_odr ptr @__ada_chain_lock_of(ptr %head) nounwind"        \
+    " willreturn memory(none) {\n"                                          \
+  "entry:\n"                                                                \
+  "  %lock = getelementptr inbounds i8, ptr %head, i64 8\n"                 \
+  "  ret ptr %lock\n"                                                       \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_chain_link(ptr %head, ptr %node)"        \
+    " nounwind {\n"                                                         \
+  "entry:\n"                                                                \
+  "  call void @__ada_stat_bump(ptr @__ada_stat.links)\n"                   \
+  "  %lock = call ptr @__ada_chain_lock_of(ptr %head)\n"                    \
+  LOCK_WORD_ACQUIRE ("%lock", "link")                                       \
+  CHAIN_LINK_BODY                                                           \
+  LOCK_WORD_RELEASE ("%lock", "link", "link", "done")                       \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_chain_link_local(ptr %head, ptr %node)"  \
+    " nounwind {\n"                                                         \
+  "entry:\n"                                                                \
+  "  call void @__ada_stat_bump(ptr @__ada_stat.links)\n"                   \
+  CHAIN_LINK_BODY                                                           \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_chain_unlink(ptr %head, ptr %node)"      \
+    " nounwind {\n"                                                         \
+  "entry:\n"                                                                \
+  "  call void @__ada_stat_bump(ptr @__ada_stat.unlinks)\n"                 \
+  "  %lock = call ptr @__ada_chain_lock_of(ptr %head)\n"                    \
+  LOCK_WORD_ACQUIRE ("%lock", "unlink")                                     \
+  CHAIN_UNLINK_BODY                                                         \
+  LOCK_WORD_RELEASE ("%lock", "unlink", "unlink", "done")                   \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_chain_unlink_local(ptr %node)"           \
+    " nounwind {\n"                                                         \
+  "entry:\n"                                                                \
+  "  call void @__ada_stat_bump(ptr @__ada_stat.unlinks)\n"                 \
+  CHAIN_UNLINK_BODY                                                         \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "; the newest node leaves the chain before it is finalized, so a\n"       \
+  "; Finalize that frees another node of the chain unlinks that one\n"      \
+  "; first; the node left behind points at itself, and unlinking it\n"      \
+  "; again changes nothing\n"                                               \
+  "define linkonce_odr ptr @__ada_chain_detach(ptr %head) nounwind {\n"     \
+  "entry:\n"                                                                \
+  "  %lock = call ptr @__ada_chain_lock_of(ptr %head)\n"                    \
+  LOCK_WORD_ACQUIRE ("%lock", "take")                                       \
+  CHAIN_DETACH_BODY ("held.take")                                           \
+  LOCK_WORD_RELEASE ("%lock", "take", "take", "done")                       \
+  "  ret ptr %got\n"                                                        \
+  "}\n\n"                                                                   \
+  "define linkonce_odr ptr @__ada_chain_detach_local(ptr %head) nounwind {\n" \
+  "entry:\n"                                                                \
+  CHAIN_DETACH_BODY ("entry")                                               \
+  "  ret ptr %got\n"                                                        \
+  "}\n\n"                                                                   \
+  "; a sweep that runs no code of the program takes the whole chain under\n" \
+  "; its lock once and drains it from a cell of its own frame unlocked\n"   \
+  "define linkonce_odr void @__ada_chain_take_all(ptr %head, ptr %queue)"   \
+    " nounwind {\n"                                                         \
+  "entry:\n"                                                                \
+  "  %lock = call ptr @__ada_chain_lock_of(ptr %head)\n"                    \
+  LOCK_WORD_ACQUIRE ("%lock", "all")                                        \
+  CHAIN_TAKE_ALL_BODY                                                       \
+  LOCK_WORD_RELEASE ("%lock", "all", "all", "done")                         \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "define linkonce_odr void @__ada_chain_take_all_local(ptr %head,"         \
+    " ptr %queue) nounwind {\n"                                             \
+  "entry:\n"                                                                \
+  CHAIN_TAKE_ALL_BODY                                                       \
+  "  ret void\n"                                                            \
+  "}\n\n"                                                                   \
+  "; a chain only tasks can reach is shared from the moment the first\n"    \
+  "; of them is activated; until then its owner takes no lock ----\n"       \
+  CHAIN_SHARED_DISPATCH ("void", "link", "ptr %head, ptr %node",            \
+                         "ptr %head, ptr %node", "ptr %head, ptr %node",    \
+                         "  call", "  ret void", "  call", "  ret void")    \
+  CHAIN_SHARED_DISPATCH ("void", "unlink", "ptr %head, ptr %node",          \
+                         "ptr %head, ptr %node", "ptr %node",               \
+                         "  call", "  ret void", "  call", "  ret void")    \
+  CHAIN_SHARED_DISPATCH ("ptr", "detach", "ptr %head", "ptr %head",         \
+                         "ptr %head", "  %by.lock = call",                  \
+                         "  ret ptr %by.lock", "  %by.owner = call",        \
+                         "  ret ptr %by.owner")                             \
+  CHAIN_SHARED_DISPATCH ("void", "take_all", "ptr %head, ptr %queue",       \
+                         "ptr %head, ptr %queue", "ptr %head, ptr %queue",  \
+                         "  call", "  ret void", "  call", "  ret void")
 
 #define POOL_POISON_WORD "-5933422213868888189"
 #define POOL_SENTINEL_FIELD(block, name)                                    \
@@ -26766,7 +28255,7 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "charge:\n"                                                               \
   "  call void @__ada_collection_adjust(ptr %pool, i64 %size)\n"            \
   POOL_LOCK_RELEASE ("take", "charge", "obtain")                            \
-  "  %p = call ptr @malloc (i64 %size)\n"                                   \
+  "  %p = call ptr @__ada_heap_take (i64 %size)\n"                          \
   "  %isnull = icmp eq ptr %p, null\n"                                      \
   "  br i1 %isnull, label %refund, label %ok\n"                             \
   "ok:\n"                                                                   \
@@ -26791,9 +28280,175 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   POOL_LOCK_ACQUIRE ("%pool", "put")                                        \
   "  call void @__ada_collection_adjust(ptr %pool, i64 %back)\n"            \
   POOL_LOCK_RELEASE ("put", "put", "hand")                                  \
-  "  call void @free (ptr %p)\n"                                            \
+  "  call void @__ada_heap_give (ptr %p)\n"                                 \
   "  br label %done\n"                                                      \
   "done:\n"                                                                 \
+  "  ret void\n"                                                            \
+  "}\n\n"
+
+#define POOL_LOCK_FREE_ACQUIRE(pool, tag)
+
+#define POOL_LOCK_FREE_RELEASE(tag, door, after)                            \
+  "  br label %" after "\n"                                                 \
+  after ":\n"
+
+#define POOL_ALLOCATE_TEXT(name, grow, large, scrub, carve, ACQUIRE, RELEASE) \
+  "define linkonce_odr noalias ptr @" name "(ptr %pool,"                    \
+    " i64 %size)" ADA_MAY_RAISE " {\n"                                      \
+  "entry:\n"                                                                \
+  "  %small = icmp ule i64 %size, " TEXT_OF (POOL_CLASS_MAX_BYTES) "\n"     \
+  "  br i1 %small, label %classed, label %large\n"                          \
+  "classed:\n"                                                              \
+  POOL_CLASS_OF ("%size", "")                                               \
+  ACQUIRE ("%pool", "get")                                                  \
+  "  %head = load ptr, ptr %list\n"                                         \
+  "  %recycled = icmp ne ptr %head, null\n"                                 \
+  "  br i1 %recycled, label %reuse, label %carve\n"                         \
+  "reuse:\n"                                                                \
+  "  %behind = load ptr, ptr %head  ; the link lives in the free block\n"   \
+  scrub                                                                     \
+  "  store ptr %behind, ptr %list\n"                                        \
+  "  br label %release\n"                                                   \
+  "carve:\n"                                                                \
+  POOL_FIELD ("%pool", POOL_BUMP_OFFSET, "at")                              \
+  "  %here = load ptr, ptr %at\n"                                           \
+  POOL_FIELD ("%pool", POOL_BUMP_END_OFFSET, "end")                         \
+  "  %stop = load ptr, ptr %end\n"                                          \
+  "  %past = getelementptr i8, ptr %here, i64 %block\n"                     \
+  "  %room = icmp ule ptr %past, %stop\n"                                   \
+  "  br i1 %room, label %take, label %spent\n"                              \
+  "take:\n"                                                                 \
+  "  store ptr %past, ptr %at\n"                                            \
+  carve                                                                     \
+  "  br label %release\n"                                                   \
+  "release:\n"                                                              \
+  "  %got = phi ptr [ %head, %reuse ], [ %here, %take ]\n"                  \
+  RELEASE ("get", "get", "done")                                            \
+  "  ret ptr %got\n"                                                        \
+  "spent:\n"                                                                \
+  RELEASE ("get", "spent", "empty")                                         \
+  "  %grown = call ptr @" grow "(ptr %pool, i64 %block)\n"                  \
+  "  ret ptr %grown\n"                                                      \
+  "large:\n"                                                                \
+  "  %whole = call ptr @" large "(ptr %pool, i64 %size)\n"                  \
+  "  ret ptr %whole\n"                                                      \
+  "}\n\n"
+
+#define POOL_GROW_TEXT(name, ACQUIRE, RELEASE)                              \
+  "define linkonce_odr noalias ptr @" name "(ptr %pool, i64 %block)"        \
+    ADA_MAY_RAISE " noinline cold {\n"                                      \
+  "entry:\n"                                                                \
+  ACQUIRE ("%pool", "grow")                                                 \
+  "  %made = call ptr @__ada_pool_extend(ptr %pool, i64 %block)\n"          \
+  RELEASE ("grow", "grow", "answer")                                        \
+  "  %refused = icmp eq ptr %made, null\n"                                  \
+  "  br i1 %refused, label %exhausted, label %done\n"                       \
+  "done:\n"                                                                 \
+  "  ret ptr %made\n"                                                       \
+  "exhausted:\n"                                                            \
+  RAISE_RUNTIME_EXCEPTION ("e", "storage_error")                            \
+  "}\n\n"
+
+#define POOL_FREE_TEXT(name, large, guard, mark, erroneous, free_attrs,    \
+                       ACQUIRE, RELEASE)                                    \
+  "define linkonce_odr void @" name "(ptr %pool, ptr %block,"               \
+    " i64 %size)" free_attrs " {\n"                                         \
+  "entry:\n"                                                                \
+  "  %absent = icmp eq ptr %block, null\n"                                  \
+  "  br i1 %absent, label %done, label %sized\n"                            \
+  "sized:\n"                                                                \
+  "  %small = icmp ule i64 %size, " TEXT_OF (POOL_CLASS_MAX_BYTES) "\n"     \
+  "  br i1 %small, label %guard, label %large\n"                            \
+  "guard:\n"                                                                \
+  guard                                                                     \
+  POOL_CLASS_OF ("%size", ".put")                                           \
+  ACQUIRE ("%pool", "put")                                                  \
+  "  %head = load ptr, ptr %list.put\n"                                     \
+  "  store ptr %head, ptr %block\n"                                         \
+  mark                                                                      \
+  "  store ptr %block, ptr %list.put\n"                                     \
+  RELEASE ("put", "put", "pushed")                                          \
+  "  ret void\n"                                                            \
+  "large:\n"                                                                \
+  "  call void @" large "(ptr %pool, ptr %block, i64 %size)\n"              \
+  "  br label %done\n"                                                      \
+  "done:\n"                                                                 \
+  "  ret void\n"                                                            \
+  erroneous                                                                 \
+  "}\n\n"
+
+#define POOL_LARGE_ALLOCATE_TEXT(name, ACQUIRE, RELEASE)                    \
+  "define linkonce_odr noalias ptr @" name "(ptr %pool,"                    \
+    " i64 %size)" ADA_MAY_RAISE " noinline {\n"                             \
+  "entry:\n"                                                                \
+  "  %whole = add i64 %size, " TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n"       \
+  "  %node = call ptr @malloc (i64 %whole)\n"                               \
+  "  %refused = icmp eq ptr %node, null\n"                                  \
+  "  br i1 %refused, label %exhausted, label %weigh\n"                      \
+  "weigh:\n"                                                                \
+  ACQUIRE ("%pool", "link")                                                 \
+  "  %spare = call i64 @__ada_collection_spare(ptr %pool)\n"                \
+  "  %over = icmp ugt i64 %whole, %spare\n"                                 \
+  "  br i1 %over, label %refuse, label %charge\n"                           \
+  "charge:\n"                                                               \
+  "  call void @__ada_collection_adjust(ptr %pool, i64 %whole)\n"           \
+  POOL_FIELD ("%pool", POOL_LARGE_OFFSET, "large")                          \
+  "  %first = load ptr, ptr %large\n"                                       \
+  "  store ptr %first, ptr %node  ; the next large block\n"                 \
+  "  %back = getelementptr inbounds i8, ptr %node, i64 8\n"                 \
+  "  store ptr null, ptr %back  ; the one before it\n"                      \
+  "  %some = icmp ne ptr %first, null\n"                                    \
+  "  br i1 %some, label %point, label %head\n"                              \
+  "point:\n"                                                                \
+  "  %behind = getelementptr inbounds i8, ptr %first, i64 8\n"              \
+  "  store ptr %node, ptr %behind\n"                                        \
+  "  br label %head\n"                                                      \
+  "head:\n"                                                                 \
+  "  store ptr %node, ptr %large\n"                                         \
+  RELEASE ("link", "link", "linked")                                        \
+  "  %payload = getelementptr inbounds i8, ptr %node, i64 "                 \
+    TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n"                                  \
+  "  ret ptr %payload\n"                                                    \
+  "refuse:\n"                                                               \
+  RELEASE ("link", "refuse", "refused.large")                               \
+  "  call void @free (ptr %node)\n"                                         \
+  "  br label %exhausted\n"                                                 \
+  "exhausted:\n"                                                            \
+  RAISE_RUNTIME_EXCEPTION ("e", "storage_error")                            \
+  "}\n\n"
+
+#define POOL_LARGE_FREE_TEXT(name, ACQUIRE, RELEASE)                        \
+  "define linkonce_odr void @" name "(ptr %pool, ptr %block,"               \
+    " i64 %size) nounwind noinline {\n"                                     \
+  "entry:\n"                                                                \
+  "  %node = getelementptr inbounds i8, ptr %block, i64 -"                  \
+    TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n"                                  \
+  "  %whole = add i64 %size, " TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n"       \
+  ACQUIRE ("%pool", "cut")                                                  \
+  "  %next = load ptr, ptr %node\n"                                         \
+  "  %back = getelementptr inbounds i8, ptr %node, i64 8\n"                 \
+  "  %prev = load ptr, ptr %back\n"                                         \
+  "  %leading = icmp eq ptr %prev, null\n"                                  \
+  "  br i1 %leading, label %behead, label %bridge\n"                        \
+  "behead:\n"                                                               \
+  POOL_FIELD ("%pool", POOL_LARGE_OFFSET, "large")                          \
+  "  store ptr %next, ptr %large\n"                                         \
+  "  br label %rejoin\n"                                                    \
+  "bridge:\n"                                                               \
+  "  store ptr %next, ptr %prev\n"                                          \
+  "  br label %rejoin\n"                                                    \
+  "rejoin:\n"                                                               \
+  "  %trailing = icmp ne ptr %next, null\n"                                 \
+  "  br i1 %trailing, label %relink, label %credit\n"                       \
+  "relink:\n"                                                               \
+  "  %ahead = getelementptr inbounds i8, ptr %next, i64 8\n"                \
+  "  store ptr %prev, ptr %ahead\n"                                         \
+  "  br label %credit\n"                                                    \
+  "credit:\n"                                                               \
+  "  %refund = sub i64 0, %whole\n"                                         \
+  "  call void @__ada_collection_adjust(ptr %pool, i64 %refund)\n"          \
+  RELEASE ("cut", "cut", "cut.done")                                        \
+  "  call void @free (ptr %node)\n"                                         \
   "  ret void\n"                                                            \
   "}\n\n"
 
@@ -26859,161 +28514,35 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "; more chunk, or the RM 11.1 STORAGE_ERROR for a collection that cannot\n" \
   "; grow.  Two tasks that arrive here together each get a chunk and the\n"  \
   "; loser's remainder is only unused, never unreachable -- it is chained.\n" \
-  "define linkonce_odr noalias ptr @__ada_pool_grow(ptr %pool, i64 %block)"  \
-    ADA_MAY_RAISE " noinline cold {\n"                                      \
-  "entry:\n"                                                                \
-  POOL_LOCK_ACQUIRE ("%pool", "grow")                                       \
-  "  %made = call ptr @__ada_pool_extend(ptr %pool, i64 %block)\n"          \
-  POOL_LOCK_RELEASE ("grow", "grow", "answer")                              \
-  "  %refused = icmp eq ptr %made, null\n"                                  \
-  "  br i1 %refused, label %exhausted, label %done\n"                       \
-  "done:\n"                                                                 \
-  "  ret ptr %made\n"                                                       \
-  "exhausted:\n"                                                            \
-  RAISE_RUNTIME_EXCEPTION ("e", "storage_error")                            \
-  "}\n\n"                                                                   \
+  POOL_GROW_TEXT ("__ada_pool_grow", POOL_LOCK_ACQUIRE, POOL_LOCK_RELEASE)  \
+  POOL_GROW_TEXT ("__ada_pool_grow_local", POOL_LOCK_FREE_ACQUIRE,          \
+                  POOL_LOCK_FREE_RELEASE)                                   \
   "; A request up to the largest class takes a block of its class, from\n"  \
   "; the free list of the class or carved from the chunk; a larger one\n"   \
   "; is its own malloc on the pool list of large blocks, so every byte\n"   \
   "; of the collection stays reachable from the pool that reclaims it.\n"   \
   "; The caller gives free the size it gave here, so the class is found\n"  \
   "; again without a header on the block.\n"                                \
-  "define linkonce_odr noalias ptr @__ada_pool_allocate(ptr %pool,"         \
-    " i64 %size)" ADA_MAY_RAISE " {\n"                                      \
-  "entry:\n"                                                                \
-  "  %small = icmp ule i64 %size, " TEXT_OF (POOL_CLASS_MAX_BYTES) "\n"     \
-  "  br i1 %small, label %classed, label %large\n"                          \
-  "classed:\n"                                                              \
-  POOL_CLASS_OF ("%size", "")                                               \
-  POOL_LOCK_ACQUIRE ("%pool", "get")                                        \
-  "  %head = load ptr, ptr %list\n"                                         \
-  "  %recycled = icmp ne ptr %head, null\n"                                 \
-  "  br i1 %recycled, label %reuse, label %carve\n"                         \
-  "reuse:\n"                                                                \
-  "  %behind = load ptr, ptr %head  ; the link lives in the free block\n"   \
-  scrub                                                                     \
-  "  store ptr %behind, ptr %list\n"                                        \
-  "  br label %release\n"                                                   \
-  "carve:\n"                                                                \
-  POOL_FIELD ("%pool", POOL_BUMP_OFFSET, "at")                              \
-  "  %here = load ptr, ptr %at\n"                                           \
-  POOL_FIELD ("%pool", POOL_BUMP_END_OFFSET, "end")                         \
-  "  %stop = load ptr, ptr %end\n"                                          \
-  "  %past = getelementptr i8, ptr %here, i64 %block\n"                     \
-  "  %room = icmp ule ptr %past, %stop\n"                                   \
-  "  br i1 %room, label %take, label %spent\n"                              \
-  "take:\n"                                                                 \
-  "  store ptr %past, ptr %at\n"                                            \
-  carve                                                                    \
-  "  br label %release\n"                                                   \
-  "release:\n"                                                              \
-  "  %got = phi ptr [ %head, %reuse ], [ %here, %take ]\n"                  \
-  POOL_LOCK_RELEASE ("get", "get", "done")                                  \
-  "  ret ptr %got\n"                                                        \
-  "spent:\n"                                                                \
-  POOL_LOCK_RELEASE ("get", "spent", "empty")                               \
-  "  %grown = call ptr @__ada_pool_grow(ptr %pool, i64 %block)\n"           \
-  "  ret ptr %grown\n"                                                      \
-  "large:\n"                                                                \
-  "  %whole = call ptr @__ada_pool_allocate_large(ptr %pool, i64 %size)\n"  \
-  "  ret ptr %whole\n"                                                      \
-  "}\n\n"                                                                   \
-  "define linkonce_odr noalias ptr @__ada_pool_allocate_large(ptr %pool,"   \
-    " i64 %size)" ADA_MAY_RAISE " noinline {\n"                             \
-  "entry:\n"                                                                \
-  "  %whole = add i64 %size, " TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n"       \
-  "  %node = call ptr @malloc (i64 %whole)\n"                               \
-  "  %refused = icmp eq ptr %node, null\n"                                  \
-  "  br i1 %refused, label %exhausted, label %weigh\n"                      \
-  "weigh:\n"                                                                \
-  POOL_LOCK_ACQUIRE ("%pool", "link")                                       \
-  "  %spare = call i64 @__ada_collection_spare(ptr %pool)\n"                \
-  "  %over = icmp ugt i64 %whole, %spare\n"                                 \
-  "  br i1 %over, label %refuse, label %charge\n"                           \
-  "charge:\n"                                                               \
-  "  call void @__ada_collection_adjust(ptr %pool, i64 %whole)\n"           \
-  POOL_FIELD ("%pool", POOL_LARGE_OFFSET, "large")                          \
-  "  %first = load ptr, ptr %large\n"                                       \
-  "  store ptr %first, ptr %node  ; the next large block\n"                 \
-  "  %back = getelementptr inbounds i8, ptr %node, i64 8\n"                 \
-  "  store ptr null, ptr %back  ; the one before it\n"                      \
-  "  %some = icmp ne ptr %first, null\n"                                    \
-  "  br i1 %some, label %point, label %head\n"                              \
-  "point:\n"                                                                \
-  "  %behind = getelementptr inbounds i8, ptr %first, i64 8\n"              \
-  "  store ptr %node, ptr %behind\n"                                        \
-  "  br label %head\n"                                                      \
-  "head:\n"                                                                 \
-  "  store ptr %node, ptr %large\n"                                         \
-  POOL_LOCK_RELEASE ("link", "link", "linked")                              \
-  "  %payload = getelementptr inbounds i8, ptr %node, i64 "                 \
-    TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n"                                  \
-  "  ret ptr %payload\n"                                                    \
-  "refuse:\n"                                                               \
-  POOL_LOCK_RELEASE ("link", "refuse", "refused.large")                     \
-  "  call void @free (ptr %node)\n"                                         \
-  "  br label %exhausted\n"                                                 \
-  "exhausted:\n"                                                            \
-  RAISE_RUNTIME_EXCEPTION ("e", "storage_error")                            \
-  "}\n\n"                                                                   \
-  "define linkonce_odr void @__ada_pool_free(ptr %pool, ptr %block,"        \
-    " i64 %size)" free_attrs " {\n"                                         \
-  "entry:\n"                                                                \
-  "  %absent = icmp eq ptr %block, null\n"                                  \
-  "  br i1 %absent, label %done, label %sized\n"                            \
-  "sized:\n"                                                                \
-  "  %small = icmp ule i64 %size, " TEXT_OF (POOL_CLASS_MAX_BYTES) "\n"     \
-  "  br i1 %small, label %guard, label %large\n"                            \
-  "guard:\n"                                                                \
-  guard                                                                     \
-  POOL_CLASS_OF ("%size", ".put")                                           \
-  POOL_LOCK_ACQUIRE ("%pool", "put")                                        \
-  "  %head = load ptr, ptr %list.put\n"                                     \
-  "  store ptr %head, ptr %block\n"                                         \
-  mark                                                                      \
-  "  store ptr %block, ptr %list.put\n"                                     \
-  POOL_LOCK_RELEASE ("put", "put", "pushed")                                \
-  "  ret void\n"                                                            \
-  "large:\n"                                                                \
-  "  call void @__ada_pool_free_large(ptr %pool, ptr %block, i64 %size)\n"  \
-  "  br label %done\n"                                                      \
-  "done:\n"                                                                 \
-  "  ret void\n"                                                            \
-  erroneous                                                                 \
-  "}\n\n"                                                                   \
-  "define linkonce_odr void @__ada_pool_free_large(ptr %pool, ptr %block,"  \
-    " i64 %size) nounwind noinline {\n"                                     \
-  "entry:\n"                                                                \
-  "  %node = getelementptr inbounds i8, ptr %block, i64 -"                  \
-    TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n"                                  \
-  "  %whole = add i64 %size, " TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n"       \
-  POOL_LOCK_ACQUIRE ("%pool", "cut")                                        \
-  "  %next = load ptr, ptr %node\n"                                         \
-  "  %back = getelementptr inbounds i8, ptr %node, i64 8\n"                 \
-  "  %prev = load ptr, ptr %back\n"                                         \
-  "  %leading = icmp eq ptr %prev, null\n"                                  \
-  "  br i1 %leading, label %behead, label %bridge\n"                        \
-  "behead:\n"                                                               \
-  POOL_FIELD ("%pool", POOL_LARGE_OFFSET, "large")                          \
-  "  store ptr %next, ptr %large\n"                                         \
-  "  br label %rejoin\n"                                                    \
-  "bridge:\n"                                                               \
-  "  store ptr %next, ptr %prev\n"                                          \
-  "  br label %rejoin\n"                                                    \
-  "rejoin:\n"                                                               \
-  "  %trailing = icmp ne ptr %next, null\n"                                 \
-  "  br i1 %trailing, label %relink, label %credit\n"                       \
-  "relink:\n"                                                               \
-  "  %ahead = getelementptr inbounds i8, ptr %next, i64 8\n"                \
-  "  store ptr %prev, ptr %ahead\n"                                         \
-  "  br label %credit\n"                                                    \
-  "credit:\n"                                                               \
-  "  %refund = sub i64 0, %whole\n"                                         \
-  "  call void @__ada_collection_adjust(ptr %pool, i64 %refund)\n"          \
-  POOL_LOCK_RELEASE ("cut", "cut", "cut.done")                              \
-  "  call void @free (ptr %node)\n"                                         \
-  "  ret void\n"                                                            \
-  "}\n\n"                                                                   \
+  POOL_ALLOCATE_TEXT ("__ada_pool_allocate", "__ada_pool_grow",             \
+                      "__ada_pool_allocate_large", scrub, carve,            \
+                      POOL_LOCK_ACQUIRE, POOL_LOCK_RELEASE)                 \
+  POOL_ALLOCATE_TEXT ("__ada_pool_allocate_local", "__ada_pool_grow_local", \
+                      "__ada_pool_allocate_large_local", scrub, carve,      \
+                      POOL_LOCK_FREE_ACQUIRE, POOL_LOCK_FREE_RELEASE)       \
+  POOL_LARGE_ALLOCATE_TEXT ("__ada_pool_allocate_large",                    \
+                            POOL_LOCK_ACQUIRE, POOL_LOCK_RELEASE)           \
+  POOL_LARGE_ALLOCATE_TEXT ("__ada_pool_allocate_large_local",              \
+                            POOL_LOCK_FREE_ACQUIRE, POOL_LOCK_FREE_RELEASE) \
+  POOL_FREE_TEXT ("__ada_pool_free", "__ada_pool_free_large", guard, mark,  \
+                  erroneous, free_attrs, POOL_LOCK_ACQUIRE,                 \
+                  POOL_LOCK_RELEASE)                                        \
+  POOL_FREE_TEXT ("__ada_pool_free_local", "__ada_pool_free_large_local",   \
+                  guard, mark, erroneous, free_attrs,                       \
+                  POOL_LOCK_FREE_ACQUIRE, POOL_LOCK_FREE_RELEASE)           \
+  POOL_LARGE_FREE_TEXT ("__ada_pool_free_large",                            \
+                        POOL_LOCK_ACQUIRE, POOL_LOCK_RELEASE)               \
+  POOL_LARGE_FREE_TEXT ("__ada_pool_free_large_local",                      \
+                        POOL_LOCK_FREE_ACQUIRE, POOL_LOCK_FREE_RELEASE)     \
   "; RM 13.11(18/5): a collection is reclaimed when the master holding\n"   \
   "; the declaration of its access type is left.  A pool counts the\n"      \
   "; activations of that master, and the last one out returns the chunk\n"  \
@@ -27293,6 +28822,8 @@ static const char Module_Header_Text[] =
   _ (UCRT,      "declare ptr @_aligned_malloc (i64, i64)")                     \
   _ (UCRT,      "declare i32 @_setmode (i32, i32)")                            \
   _ (WIN32,     "declare ptr @GetCurrentProcess ()")                           \
+  _ (WIN32,     "declare i32 @GetEnvironmentVariableA (ptr, ptr, i32)")       \
+  _ (POSIX,     "declare ptr @getenv (ptr)")                                   \
   _ (WIN32,     "declare i32 @K32GetProcessMemoryInfo (ptr, ptr, i32)")        \
   _ (UCRT,      "declare i32 @_heapmin ()")                                    \
   _ (POSIX,     "declare ptr @aligned_alloc (i64, i64)")                       \
@@ -27426,6 +28957,7 @@ static const char Module_Header_Text[] =
   _ (ANY,       "declare ptr @llvm.returnaddress (i32)")                       \
   _ (ANY,       "declare ptr @llvm.addressofreturnaddress.p0 ()")              \
   _ (ANY,       "declare ptr @llvm.stacksave.p0 ()")                           \
+  _ (ANY,       "declare i64 @llvm.cttz.i64 (i64, i1)")                        \
   _ (ANY,       "declare void @llvm.stackrestore.p0 (ptr)")                    \
   _ (ANY,       "declare void @llvm.memcpy.p0.p0.i64 (ptr, ptr, i64, i1)")     \
   _ (ANY,       "declare void @llvm.memmove.p0.p0.i64 (ptr, ptr, i64, i1)")    \
@@ -27490,38 +29022,11 @@ static const char C_Math_Reduce_Text[] =
   "  %window = or i128 %lows, %highs\n"
   "  %m = zext i32 %whole to i128\n"
   "  %product = mul i128 %m, %window\n"
-  "  %rounded = add i128 %product, 42535295865117307932921825928971026432\n"
-  "  %quadrant = lshr i128 %rounded, 126\n"
-  "  %kept = and i128 %rounded, 85070591730234615865843651857942052863\n"
-  "  %offset = sub i128 %kept, 42535295865117307932921825928971026432\n"
-  "  %negative = icmp slt i128 %offset, 0\n"
-  "  %flipped = sub i128 0, %offset\n"
-  "  %magnitude = select i1 %negative, i128 %flipped, i128 %offset\n"
-  "  %zeros = call i128 @llvm.ctlz.i128(i128 %magnitude, i1 false)\n"
-  "  %wide = icmp ugt i128 %zeros, 127\n"
-  "  %bounded = select i1 %wide, i128 127, i128 %zeros\n"
-  "  %normal = shl i128 %magnitude, %bounded\n"
-  "  %top = lshr i128 %normal, 75\n"
-  "  %top64 = trunc i128 %top to i64\n"
-  "  %topd = sitofp i64 %top64 to double\n"
-  "  %z64 = trunc i128 %bounded to i64\n"
-  "  %exponent = sub i64 972, %z64\n"
-  "  %ebits = shl i64 %exponent, 52\n"
-  "  %scale = bitcast i64 %ebits to double\n"
-  "  %turns = fmul double %topd, %scale\n"
-  "  %angle = fmul double %turns, 0x3FF921FB54442D18\n"
-  "  %opposite = fneg double %angle\n"
-  "  %rpos = select i1 %negative, double %opposite, double %angle\n"
-  "  %q = trunc i128 %quadrant to i32\n"
+  "  %wide = zext i128 %product to i256\n"
+  "  %placed = shl i256 %wide, 64\n"
   "  %xneg = fcmp olt float %x, 0.0\n"
-  "  %qneg = sub i32 0, %q\n"
-  "  %qs = select i1 %xneg, i32 %qneg, i32 %q\n"
-  "  %qf = and i32 %qs, 3\n"
-  "  %rneg = fneg double %rpos\n"
-  "  %r = select i1 %xneg, double %rneg, double %rpos\n"
-  "  %l0v = insertvalue { i32, double } undef, i32 %qf, 0\n"
-  "  %l1v = insertvalue { i32, double } %l0v, double %r, 1\n"
-  "  ret { i32, double } %l1v\n"
+  "  %t = call { i32, double } @__ada_math_turn(i256 %placed, i1 %xneg)\n"
+  "  ret { i32, double } %t\n"
   "}\n"
   "\n"
   "@__ada_math_two_over_pi_wide = linkonce_odr hidden constant [24 x i64] [i64 -1094449336203069923, i64 6197850593633725355, i64 7780917995555872008, i64 4397547296490951402, i64 8441921394348257659, i64 5712322887342352941, i64 7869616827067468215, i64 -1211730484530615009, i64 2303758334597371919, i64 -7168499653074671557, i64 4148332274289687028, i64 -1613291254968254911, i64 -1692731182770600828, i64 -135693905287338178, i64 452944820249399836, i64 -5249950069107600672, i64 -121206125134887583, i64 -2638381946312093631, i64 -277156292786332224, i64 -6703182060581546711, i64 0, i64 0, i64 0, i64 0], align 8\n"
@@ -27576,6 +29081,13 @@ static const char C_Math_Reduce_Text[] =
   "  %window = zext i192 %window192 to i256\n"
   "  %m = zext i64 %whole to i256\n"
   "  %product = mul i256 %m, %window\n"
+  "  %xneg = fcmp olt double %x, 0.0\n"
+  "  %t = call { i32, double } @__ada_math_turn(i256 %product, i1 %xneg)\n"
+  "  ret { i32, double } %t\n"
+  "}\n"
+  "\n"
+  "define linkonce_odr hidden { i32, double } @__ada_math_turn(i256 %product, i1 %xneg) nounwind willreturn memory(none) {\n"
+  "entry:\n"
   "  %rounded = add i256 %product, 784637716923335095479473677900958302012794430558004314112\n"
   "  %quadrant = lshr i256 %rounded, 190\n"
   "  %kept = and i256 %rounded, 1569275433846670190958947355801916604025588861116008628223\n"
@@ -27599,7 +29111,6 @@ static const char C_Math_Reduce_Text[] =
   "  %opposite = fneg double %angle\n"
   "  %rpos = select i1 %negative, double %opposite, double %angle\n"
   "  %q = trunc i256 %quadrant to i32\n"
-  "  %xneg = fcmp olt double %x, 0.0\n"
   "  %qneg = sub i32 0, %q\n"
   "  %qs = select i1 %xneg, i32 %qneg, i32 %q\n"
   "  %qf = and i32 %qs, 3\n"
@@ -27609,7 +29120,6 @@ static const char C_Math_Reduce_Text[] =
   "  %l1v = insertvalue { i32, double } %l0v, double %r, 1\n"
   "  ret { i32, double } %l1v\n"
   "}\n"
-  "\n"
   ;
 
 static const char C_Math_Circle_Text[] =
@@ -27659,7 +29169,29 @@ static const char C_Math_Circle_Text[] =
   "  %c = fadd double %p1, 1.0\n"
   "  ret double %c\n"
   "}\n"
-  "\n";
+  "\n"
+  "define linkonce_odr hidden { double, double } @__ada_math_rotate(i32 %q, double %r) nounwind willreturn memory(none) {\n"
+  "entry:\n"
+  "  %s = call double @__ada_math_sine(double %r)\n"
+  "  %c = call double @__ada_math_cosine(double %r)\n"
+  "  %odd = and i32 %q, 1\n"
+  "  %swap = icmp ne i32 %odd, 0\n"
+  "  %vs = select i1 %swap, double %c, double %s\n"
+  "  %vc = select i1 %swap, double %s, double %c\n"
+  "  %half = and i32 %q, 2\n"
+  "  %flip_s = icmp ne i32 %half, 0\n"
+  "  %next = add i32 %q, 1\n"
+  "  %nhalf = and i32 %next, 2\n"
+  "  %flip_c = icmp ne i32 %nhalf, 0\n"
+  "  %ns = fneg double %vs\n"
+  "  %nc = fneg double %vc\n"
+  "  %sine = select i1 %flip_s, double %ns, double %vs\n"
+  "  %cosine = select i1 %flip_c, double %nc, double %vc\n"
+  "  %p0 = insertvalue { double, double } undef, double %sine, 0\n"
+  "  %p1 = insertvalue { double, double } %p0, double %cosine, 1\n"
+  "  ret { double, double } %p1\n"
+  "}\n"
+  ;
 
 static const char C_Math_Arc_Text[] =
   "define linkonce_odr hidden double @__ada_math_arc(double %t) nounwind willreturn memory(none) {\n"
@@ -27753,18 +29285,7 @@ static const char C_Math_Exponential_Text[] =
   "  %p1 = fmul double %r, %q2\n"
   "  %q1 = fadd double %p1, 1.0\n"
   "  %total = add i32 %k, %extra\n"
-  "  %first = ashr i32 %total, 1\n"
-  "  %second = sub i32 %total, %first\n"
-  "  %f64 = sext i32 %first to i64\n"
-  "  %fb = add i64 %f64, 1023\n"
-  "  %fbits = shl i64 %fb, 52\n"
-  "  %fscale = bitcast i64 %fbits to double\n"
-  "  %s64 = sext i32 %second to i64\n"
-  "  %sb = add i64 %s64, 1023\n"
-  "  %sbits = shl i64 %sb, 52\n"
-  "  %sscale = bitcast i64 %sbits to double\n"
-  "  %e1 = fmul double %q1, %fscale\n"
-  "  %e2 = fmul double %e1, %sscale\n"
+  "  %e2 = call double @__ada_math_scale(double %q1, i32 %total)\n"
   "  %out = select i1 %nan, double %z, double %e2\n"
   "  ret double %out\n"
   "}\n"
@@ -27819,110 +29340,55 @@ static const char C_Math_Logarithm_Text[] =
   "}\n"
   "\n";
 
-#define C_MATH_CIRCLE_FLOAT_HEAD(name)                                        \
-  "define linkonce_odr hidden float @__ada_" name "(float %x) nounwind willreturn memory(read) {\n" \
+#define C_MATH_TYPE_F32   "float"
+#define C_MATH_TYPE_F64   "double"
+#define C_MATH_SUFFIX_F32 "f32"
+#define C_MATH_SUFFIX_F64 "f64"
+#define C_MATH_BITS_F32   32
+#define C_MATH_BITS_F64   64
+
+#define C_MATH_SINE_PICK                                                     \
+  "  %v = extractvalue { double, double } %sc, 0\n"
+#define C_MATH_COSINE_PICK                                                   \
+  "  %v = extractvalue { double, double } %sc, 1\n"
+#define C_MATH_TANGENT_PICK                                                  \
+  "  %s = extractvalue { double, double } %sc, 0\n"                           \
+  "  %c = extractvalue { double, double } %sc, 1\n"                           \
+  "  %v = fdiv double %s, %c\n"
+#define C_MATH_FINISH_F32                                                    \
+  "  %f = fptrunc double %v to float\n"                                      \
+  "  ret float %f\n"
+#define C_MATH_FINISH_F64 "  ret double %v\n"
+#define C_MATH_REDUCE_F32 "__ada_math_reduce"
+#define C_MATH_REDUCE_F64 "__ada_math_reduce_wide"
+
+#define C_MATH_CIRCLE_TEXT(name, width, pick)                                 \
+  "define linkonce_odr hidden " C_MATH_TYPE_ ## width " @__ada_" name "("      \
+    C_MATH_TYPE_ ## width " %x) nounwind willreturn memory(read) {\n"          \
   "entry:\n"                                                                  \
-  "  %a = call float @llvm.fabs.f32(float %x)\n"                              \
-  "  %finite = fcmp olt float %a, 0x7FF0000000000000\n"                       \
+  "  %a = call " C_MATH_TYPE_ ## width " @llvm.fabs." C_MATH_SUFFIX_ ## width   \
+    "(" C_MATH_TYPE_ ## width " %x)\n"                                         \
+  "  %finite = fcmp olt " C_MATH_TYPE_ ## width " %a, 0x7FF0000000000000\n"    \
   "  br i1 %finite, label %reduce, label %nan\n"                              \
   "nan:\n"                                                                    \
-  "  %n = fsub float %x, %x\n"                                                \
-  "  ret float %n\n"                                                          \
+  "  %n = fsub " C_MATH_TYPE_ ## width " %x, %x\n"                             \
+  "  ret " C_MATH_TYPE_ ## width " %n\n"                                       \
   "reduce:\n"                                                                 \
-  "  %red = call { i32, double } @__ada_math_reduce(float %x)\n"              \
+  "  %red = call { i32, double } @" C_MATH_REDUCE_ ## width "("                \
+    C_MATH_TYPE_ ## width " %x)\n"                                             \
   "  %q = extractvalue { i32, double } %red, 0\n"                             \
   "  %r = extractvalue { i32, double } %red, 1\n"                             \
-  "  %s = call double @__ada_math_sine(double %r)\n"                          \
-  "  %c = call double @__ada_math_cosine(double %r)\n"                        \
-  "  %odd = and i32 %q, 1\n"                                                  \
-  "  %swap = icmp ne i32 %odd, 0\n"
+  "  %sc = call { double, double } @__ada_math_rotate(i32 %q, double %r)\n"   \
+  pick                                                                        \
+  C_MATH_FINISH_ ## width                                                     \
+  "}\n\n"
 
-static const char C_Math_Sinf_Text[] =
-  C_MATH_CIRCLE_FLOAT_HEAD ("sinf")
-  "  %v = select i1 %swap, double %c, double %s\n"
-  "  %half = and i32 %q, 2\n"
-  "  %flip = icmp ne i32 %half, 0\n"
-  "  %nv = fneg double %v\n"
-  "  %w = select i1 %flip, double %nv, double %v\n"
-  "  %f = fptrunc double %w to float\n"
-  "  ret float %f\n"
-  "}\n"
-  "\n";
-
-static const char C_Math_Cosf_Text[] =
-  C_MATH_CIRCLE_FLOAT_HEAD ("cosf")
-  "  %v = select i1 %swap, double %s, double %c\n"
-  "  %next = add i32 %q, 1\n"
-  "  %half = and i32 %next, 2\n"
-  "  %flip = icmp ne i32 %half, 0\n"
-  "  %nv = fneg double %v\n"
-  "  %w = select i1 %flip, double %nv, double %v\n"
-  "  %f = fptrunc double %w to float\n"
-  "  ret float %f\n"
-  "}\n"
-  "\n";
-
-static const char C_Math_Tanf_Text[] =
-  C_MATH_CIRCLE_FLOAT_HEAD ("tanf")
-  "  %even = fdiv double %s, %c\n"
-  "  %ratio = fdiv double %c, %s\n"
-  "  %turned = fneg double %ratio\n"
-  "  %v = select i1 %swap, double %turned, double %even\n"
-  "  %f = fptrunc double %v to float\n"
-  "  ret float %f\n"
-  "}\n"
-  "\n";
-
-#define C_MATH_CIRCLE_DOUBLE_HEAD(name)                                       \
-  "define linkonce_odr hidden double @__ada_" name "(double %x) nounwind willreturn memory(read) {\n" \
-  "entry:\n"                                                                  \
-  "  %a = call double @llvm.fabs.f64(double %x)\n"                            \
-  "  %finite = fcmp olt double %a, 0x7FF0000000000000\n"                      \
-  "  br i1 %finite, label %reduce, label %nan\n"                              \
-  "nan:\n"                                                                    \
-  "  %n = fsub double %x, %x\n"                                               \
-  "  ret double %n\n"                                                         \
-  "reduce:\n"                                                                 \
-  "  %red = call { i32, double } @__ada_math_reduce_wide(double %x)\n"        \
-  "  %q = extractvalue { i32, double } %red, 0\n"                             \
-  "  %r = extractvalue { i32, double } %red, 1\n"                             \
-  "  %s = call double @__ada_math_sine(double %r)\n"                          \
-  "  %c = call double @__ada_math_cosine(double %r)\n"                        \
-  "  %odd = and i32 %q, 1\n"                                                  \
-  "  %swap = icmp ne i32 %odd, 0\n"
-
-static const char C_Math_Sin_Text[] =
-  C_MATH_CIRCLE_DOUBLE_HEAD ("sin")
-  "  %v = select i1 %swap, double %c, double %s\n"
-  "  %half = and i32 %q, 2\n"
-  "  %flip = icmp ne i32 %half, 0\n"
-  "  %nv = fneg double %v\n"
-  "  %w = select i1 %flip, double %nv, double %v\n"
-  "  ret double %w\n"
-  "}\n"
-  "\n";
-
-static const char C_Math_Cos_Text[] =
-  C_MATH_CIRCLE_DOUBLE_HEAD ("cos")
-  "  %v = select i1 %swap, double %s, double %c\n"
-  "  %next = add i32 %q, 1\n"
-  "  %half = and i32 %next, 2\n"
-  "  %flip = icmp ne i32 %half, 0\n"
-  "  %nv = fneg double %v\n"
-  "  %w = select i1 %flip, double %nv, double %v\n"
-  "  ret double %w\n"
-  "}\n"
-  "\n";
-
-static const char C_Math_Tan_Text[] =
-  C_MATH_CIRCLE_DOUBLE_HEAD ("tan")
-  "  %even = fdiv double %s, %c\n"
-  "  %ratio = fdiv double %c, %s\n"
-  "  %turned = fneg double %ratio\n"
-  "  %v = select i1 %swap, double %turned, double %even\n"
-  "  ret double %v\n"
-  "}\n"
-  "\n";
+static const char C_Math_Sinf_Text[] = C_MATH_CIRCLE_TEXT ("sinf", F32, C_MATH_SINE_PICK);
+static const char C_Math_Cosf_Text[] = C_MATH_CIRCLE_TEXT ("cosf", F32, C_MATH_COSINE_PICK);
+static const char C_Math_Tanf_Text[] = C_MATH_CIRCLE_TEXT ("tanf", F32, C_MATH_TANGENT_PICK);
+static const char C_Math_Sin_Text[]  = C_MATH_CIRCLE_TEXT ("sin",  F64, C_MATH_SINE_PICK);
+static const char C_Math_Cos_Text[]  = C_MATH_CIRCLE_TEXT ("cos",  F64, C_MATH_COSINE_PICK);
+static const char C_Math_Tan_Text[]  = C_MATH_CIRCLE_TEXT ("tan",  F64, C_MATH_TANGENT_PICK);
 
 static const char C_Math_Atanf_Text[] =
   "define linkonce_odr hidden float @__ada_atanf(float %x) nounwind willreturn memory(none) {\n"
@@ -28295,144 +29761,47 @@ static const char C_Math_Hypotf_Text[] =
   "}\n"
   "\n";
 
-#define FMOD_RESCALE_TEXT                                                     \
-  "  %first = ashr i32 %t, 1\n"                                               \
-  "  %second = sub i32 %t, %first\n"                                          \
-  "  %f64 = sext i32 %first to i64\n"                                         \
-  "  %fb = add i64 %f64, 1023\n"                                              \
-  "  %fbits = shl i64 %fb, 52\n"                                              \
-  "  %fscale = bitcast i64 %fbits to double\n"                                \
-  "  %s64 = sext i32 %second to i64\n"                                        \
-  "  %sb = add i64 %s64, 1023\n"                                              \
-  "  %sbits = shl i64 %sb, 52\n"                                              \
-  "  %sscale = bitcast i64 %sbits to double\n"                                \
-  "  %v1 = fmul double %rd, %fscale\n"                                        \
-  "  %v = fmul double %v1, %sscale\n"
-
-static const char C_Math_Fmodf_Text[] =
-  "define linkonce_odr hidden float @__ada_fmodf(float %x, float %y) nounwind willreturn memory(none) {\n"
+static const char C_Math_Scale_Text[] =
+  "define linkonce_odr hidden double @__ada_math_scale(double %v, i32 %power) nounwind willreturn memory(none) {\n"
   "entry:\n"
-  "  %ax = call float @llvm.fabs.f32(float %x)\n"
-  "  %ay = call float @llvm.fabs.f32(float %y)\n"
-  "  %xb = bitcast float %ax to i32\n"
-  "  %yb = bitcast float %ay to i32\n"
-  "  %xbad = icmp uge i32 %xb, 2139095040\n"
-  "  %ynan = icmp ugt i32 %yb, 2139095040\n"
-  "  %yzero = icmp eq i32 %yb, 0\n"
-  "  %bad0 = or i1 %xbad, %ynan\n"
-  "  %bad = or i1 %bad0, %yzero\n"
-  "  br i1 %bad, label %nan, label %finite\n"
-  "nan:\n"
-  "  %n0 = fmul float %x, %y\n"
-  "  %n = fdiv float %n0, %n0\n"
-  "  ret float %n\n"
-  "finite:\n"
-  "  %smaller = icmp ult i32 %xb, %yb\n"
-  "  br i1 %smaller, label %keep, label %divide\n"
-  "keep:\n"
-  "  ret float %x\n"
-  "divide:\n"
-  "  %ex = lshr i32 %xb, 23\n"
-  "  %ey = lshr i32 %yb, 23\n"
-  "  %mx0 = and i32 %xb, 8388607\n"
-  "  %my0 = and i32 %yb, 8388607\n"
-  "  %xnormal = icmp ne i32 %ex, 0\n"
-  "  %ynormal = icmp ne i32 %ey, 0\n"
-  "  %mx1 = or i32 %mx0, 8388608\n"
-  "  %my1 = or i32 %my0, 8388608\n"
-  "  %mx = select i1 %xnormal, i32 %mx1, i32 %mx0\n"
-  "  %my = select i1 %ynormal, i32 %my1, i32 %my0\n"
-  "  %exa = select i1 %xnormal, i32 %ex, i32 1\n"
-  "  %eya = select i1 %ynormal, i32 %ey, i32 1\n"
-  "  %mxw = zext i32 %mx to i64\n"
-  "  %myw = zext i32 %my to i64\n"
-  "  %r0 = urem i64 %mxw, %myw\n"
-  "  %n0i = sub i32 %exa, %eya\n"
+  "  %first = ashr i32 %power, 1\n"
+  "  %second = sub i32 %power, %first\n"
+  "  %f64 = sext i32 %first to i64\n"
+  "  %fb = add i64 %f64, 1023\n"
+  "  %fbits = shl i64 %fb, 52\n"
+  "  %fscale = bitcast i64 %fbits to double\n"
+  "  %s64 = sext i32 %second to i64\n"
+  "  %sb = add i64 %s64, 1023\n"
+  "  %sbits = shl i64 %sb, 52\n"
+  "  %sscale = bitcast i64 %sbits to double\n"
+  "  %v1 = fmul double %v, %fscale\n"
+  "  %r = fmul double %v1, %sscale\n"
+  "  ret double %r\n"
+  "}\n"
+  ;
+
+static const char C_Math_Modular_Text[] =
+  "define linkonce_odr hidden i64 @__ada_math_modular_shift(i64 %x, i64 %y, i32 %distance, i32 %chunk) alwaysinline nounwind willreturn memory(none) {\n"
+  "entry:\n"
+  "  %initial = urem i64 %x, %y\n"
   "  br label %loop\n"
   "loop:\n"
-  "  %r = phi i64 [ %r0, %divide ], [ %rn, %step ]\n"
-  "  %left = phi i32 [ %n0i, %divide ], [ %nn, %step ]\n"
+  "  %r = phi i64 [ %initial, %entry ], [ %next, %step ]\n"
+  "  %left = phi i32 [ %distance, %entry ], [ %remain, %step ]\n"
   "  %more = icmp sgt i32 %left, 0\n"
   "  br i1 %more, label %step, label %done\n"
   "step:\n"
-  "  %wide = icmp ugt i32 %left, 39\n"
-  "  %s = select i1 %wide, i32 39, i32 %left\n"
-  "  %sw = zext i32 %s to i64\n"
-  "  %shifted = shl i64 %r, %sw\n"
-  "  %rn = urem i64 %shifted, %myw\n"
-  "  %nn = sub i32 %left, %s\n"
+  "  %wide = icmp ugt i32 %left, %chunk\n"
+  "  %s = select i1 %wide, i32 %chunk, i32 %left\n"
+  "  %shift = zext i32 %s to i64\n"
+  "  %shifted = shl i64 %r, %shift\n"
+  "  %next = urem i64 %shifted, %y\n"
+  "  %remain = sub i32 %left, %s\n"
   "  br label %loop\n"
   "done:\n"
-  "  %rd = uitofp i64 %r to double\n"
-  "  %t = sub i32 %eya, 150\n"
-  FMOD_RESCALE_TEXT
-  "  %m = fptrunc double %v to float\n"
-  "  %res = call float @llvm.copysign.f32(float %m, float %x)\n"
-  "  ret float %res\n"
+  "  ret i64 %r\n"
   "}\n"
-  "\n";
-
-static const char C_Math_Fmod_Text[] =
-  "define linkonce_odr hidden double @__ada_fmod(double %x, double %y) nounwind willreturn memory(none) {\n"
-  "entry:\n"
-  "  %ax = call double @llvm.fabs.f64(double %x)\n"
-  "  %ay = call double @llvm.fabs.f64(double %y)\n"
-  "  %xb = bitcast double %ax to i64\n"
-  "  %yb = bitcast double %ay to i64\n"
-  "  %xbad = icmp uge i64 %xb, 9218868437227405312\n"
-  "  %ynan = icmp ugt i64 %yb, 9218868437227405312\n"
-  "  %yzero = icmp eq i64 %yb, 0\n"
-  "  %bad0 = or i1 %xbad, %ynan\n"
-  "  %bad = or i1 %bad0, %yzero\n"
-  "  br i1 %bad, label %nan, label %finite\n"
-  "nan:\n"
-  "  %n0 = fmul double %x, %y\n"
-  "  %n = fdiv double %n0, %n0\n"
-  "  ret double %n\n"
-  "finite:\n"
-  "  %smaller = icmp ult i64 %xb, %yb\n"
-  "  br i1 %smaller, label %keep, label %divide\n"
-  "keep:\n"
-  "  ret double %x\n"
-  "divide:\n"
-  "  %ex = lshr i64 %xb, 52\n"
-  "  %ey = lshr i64 %yb, 52\n"
-  "  %mx0 = and i64 %xb, 4503599627370495\n"
-  "  %my0 = and i64 %yb, 4503599627370495\n"
-  "  %xnormal = icmp ne i64 %ex, 0\n"
-  "  %ynormal = icmp ne i64 %ey, 0\n"
-  "  %mx1 = or i64 %mx0, 4503599627370496\n"
-  "  %my1 = or i64 %my0, 4503599627370496\n"
-  "  %mx = select i1 %xnormal, i64 %mx1, i64 %mx0\n"
-  "  %my = select i1 %ynormal, i64 %my1, i64 %my0\n"
-  "  %exa = select i1 %xnormal, i64 %ex, i64 1\n"
-  "  %eya = select i1 %ynormal, i64 %ey, i64 1\n"
-  "  %r0 = urem i64 %mx, %my\n"
-  "  %n0w = sub i64 %exa, %eya\n"
-  "  %n0i = trunc i64 %n0w to i32\n"
-  "  %eyi = trunc i64 %eya to i32\n"
-  "  br label %loop\n"
-  "loop:\n"
-  "  %r = phi i64 [ %r0, %divide ], [ %rn, %step ]\n"
-  "  %left = phi i32 [ %n0i, %divide ], [ %nn, %step ]\n"
-  "  %more = icmp sgt i32 %left, 0\n"
-  "  br i1 %more, label %step, label %done\n"
-  "step:\n"
-  "  %wide = icmp ugt i32 %left, 10\n"
-  "  %s = select i1 %wide, i32 10, i32 %left\n"
-  "  %sw = zext i32 %s to i64\n"
-  "  %shifted = shl i64 %r, %sw\n"
-  "  %rn = urem i64 %shifted, %my\n"
-  "  %nn = sub i32 %left, %s\n"
-  "  br label %loop\n"
-  "done:\n"
-  "  %rd = uitofp i64 %r to double\n"
-  "  %t = sub i32 %eyi, 1075\n"
-  FMOD_RESCALE_TEXT
-  "  %res = call double @llvm.copysign.f64(double %v, double %x)\n"
-  "  ret double %res\n"
-  "}\n"
-  "\n";
+  ;
 
 #define C_MATH_INSTRUCTION_TEXT_1(name, type, suffix, operation)               \
   "define linkonce_odr hidden " type " @__ada_" name "(" type " %x)"          \
@@ -28450,19 +29819,87 @@ static const char C_Math_Fmod_Text[] =
   "  ret " type " %r\n"                                                        \
   "}\n\n"
 
-#define C_MATH_TYPE_F32   "float"
-#define C_MATH_TYPE_F64   "double"
-#define C_MATH_SUFFIX_F32 "f32"
-#define C_MATH_SUFFIX_F64 "f64"
-#define C_MATH_BITS_F32   32
-#define C_MATH_BITS_F64   64
+#define C_MATH_FMOD_BITS_F32                                                 \
+  "  %xn = bitcast float %ax to i32\n"                                        \
+  "  %yn = bitcast float %ay to i32\n"                                        \
+  "  %xb = zext i32 %xn to i64\n"                                             \
+  "  %yb = zext i32 %yn to i64\n"
+#define C_MATH_FMOD_BITS_F64                                                 \
+  "  %xb = bitcast double %ax to i64\n"                                       \
+  "  %yb = bitcast double %ay to i64\n"
+#define C_MATH_FMOD_SIGN_F32                                                 \
+  "  %m = fptrunc double %v to float\n"                                       \
+  "  %res = call float @llvm.copysign.f32(float %m, float %x)\n"
+#define C_MATH_FMOD_SIGN_F64                                                 \
+  "  %res = call double @llvm.copysign.f64(double %v, double %x)\n"
+
+#define C_MATH_FMOD_TEXT(name, width, infinite, mantissa, implicit, exponent, \
+                         bias, chunk)                                         \
+  "define linkonce_odr hidden " C_MATH_TYPE_ ## width " @__ada_" name "("      \
+    C_MATH_TYPE_ ## width " %x, " C_MATH_TYPE_ ## width " %y) nounwind"         \
+    " willreturn memory(none) {\n"                                            \
+  "entry:\n"                                                                  \
+  "  %ax = call " C_MATH_TYPE_ ## width " @llvm.fabs." C_MATH_SUFFIX_ ## width  \
+    "(" C_MATH_TYPE_ ## width " %x)\n"                                         \
+  "  %ay = call " C_MATH_TYPE_ ## width " @llvm.fabs." C_MATH_SUFFIX_ ## width  \
+    "(" C_MATH_TYPE_ ## width " %y)\n"                                         \
+  C_MATH_FMOD_BITS_ ## width                                                  \
+  "  %xbad = icmp uge i64 %xb, " infinite "\n"                                \
+  "  %ynan = icmp ugt i64 %yb, " infinite "\n"                                \
+  "  %yzero = icmp eq i64 %yb, 0\n"                                           \
+  "  %bad0 = or i1 %xbad, %ynan\n"                                            \
+  "  %bad = or i1 %bad0, %yzero\n"                                            \
+  "  br i1 %bad, label %nan, label %finite\n"                                 \
+  "nan:\n"                                                                    \
+  "  %n0 = fmul " C_MATH_TYPE_ ## width " %x, %y\n"                            \
+  "  %n = fdiv " C_MATH_TYPE_ ## width " %n0, %n0\n"                           \
+  "  ret " C_MATH_TYPE_ ## width " %n\n"                                       \
+  "finite:\n"                                                                 \
+  "  %smaller = icmp ult i64 %xb, %yb\n"                                      \
+  "  br i1 %smaller, label %keep, label %divide\n"                            \
+  "keep:\n"                                                                   \
+  "  ret " C_MATH_TYPE_ ## width " %x\n"                                       \
+  "divide:\n"                                                                 \
+  "  %ex = lshr i64 %xb, " exponent "\n"                                      \
+  "  %ey = lshr i64 %yb, " exponent "\n"                                      \
+  "  %mx0 = and i64 %xb, " mantissa "\n"                                      \
+  "  %my0 = and i64 %yb, " mantissa "\n"                                      \
+  "  %xnormal = icmp ne i64 %ex, 0\n"                                         \
+  "  %ynormal = icmp ne i64 %ey, 0\n"                                         \
+  "  %mx1 = or i64 %mx0, " implicit "\n"                                      \
+  "  %my1 = or i64 %my0, " implicit "\n"                                      \
+  "  %mx = select i1 %xnormal, i64 %mx1, i64 %mx0\n"                          \
+  "  %my = select i1 %ynormal, i64 %my1, i64 %my0\n"                          \
+  "  %exa = select i1 %xnormal, i64 %ex, i64 1\n"                             \
+  "  %eya = select i1 %ynormal, i64 %ey, i64 1\n"                             \
+  "  %distance64 = sub i64 %exa, %eya\n"                                      \
+  "  %distance = trunc i64 %distance64 to i32\n"                              \
+  "  %r = call i64 @__ada_math_modular_shift(i64 %mx, i64 %my, i32 %distance," \
+    " i32 " chunk ")\n"                                                       \
+  "  %rd = uitofp i64 %r to double\n"                                         \
+  "  %eyi = trunc i64 %eya to i32\n"                                          \
+  "  %t = sub i32 %eyi, " bias "\n"                                           \
+  "  %v = call double @__ada_math_scale(double %rd, i32 %t)\n"                \
+  C_MATH_FMOD_SIGN_ ## width                                                  \
+  "  ret " C_MATH_TYPE_ ## width " %res\n"                                     \
+  "}\n\n"
+
+static const char C_Math_Fmodf_Text[] =
+  C_MATH_FMOD_TEXT ("fmodf", F32, "2139095040", "8388607", "8388608", "23",
+                    "150", "39");
+static const char C_Math_Fmod_Text[] =
+  C_MATH_FMOD_TEXT ("fmod", F64, "9218868437227405312", "4503599627370495",
+                    "4503599627370496", "52", "1075", "10");
+
 
 #define C_MATH_CORE_LIST(_)                                                    \
   _ (REDUCE,      C_Math_Reduce_Text)                                          \
   _ (CIRCLE,      C_Math_Circle_Text)                                          \
   _ (ARC,         C_Math_Arc_Text)                                             \
   _ (EXPONENTIAL, C_Math_Exponential_Text)                                     \
-  _ (LOGARITHM,   C_Math_Logarithm_Text)
+  _ (LOGARITHM,   C_Math_Logarithm_Text)                                       \
+  _ (SCALE,       C_Math_Scale_Text)                                           \
+  _ (MODULAR,     C_Math_Modular_Text)
 
 enum {
 #define C_MATH_CORE_INDEX(core, text) C_MATH_CORE_ ## core ## _INDEX,
@@ -28485,6 +29922,8 @@ static const char *const C_Math_Cores[] = {
 _Static_assert (Count_Of (C_Math_Cores) == C_MATH_CORE_COUNT and
                 C_MATH_CORE_COUNT <= 32,
                 "C_MATH_CORE_LIST row count");
+#define C_MATH_CORES_EXP (C_MATH_CORE_EXPONENTIAL | C_MATH_CORE_SCALE)
+#define C_MATH_CORES_MOD (C_MATH_CORE_SCALE | C_MATH_CORE_MODULAR)
 
 #define C_MATH_INSTRUCTION_LIST(_)                                             \
   _ ("sqrtf",      F32, 1, "sqrt")      _ ("sqrt",      F64, 1, "sqrt")      \
@@ -28516,21 +29955,21 @@ _Static_assert (Count_Of (C_Math_Cores) == C_MATH_CORE_COUNT and
   _ ("acosf",  F32, 1, C_MATH_CORE_ARC,         C_Math_Acosf_Text)             \
   _ ("atanf",  F32, 1, C_MATH_CORE_ARC,         C_Math_Atanf_Text)             \
   _ ("atan2f", F32, 2, C_MATH_CORE_ARC,         C_Math_Atan2f_Text)            \
-  _ ("expf",   F32, 1, C_MATH_CORE_EXPONENTIAL, C_Math_Expf_Text)              \
-  _ ("exp2f",  F32, 1, C_MATH_CORE_EXPONENTIAL, C_Math_Exp2f_Text)             \
-  _ ("sinhf",  F32, 1, C_MATH_CORE_EXPONENTIAL, C_Math_Sinhf_Text)             \
-  _ ("coshf",  F32, 1, C_MATH_CORE_EXPONENTIAL, C_Math_Coshf_Text)             \
-  _ ("tanhf",  F32, 1, C_MATH_CORE_EXPONENTIAL, C_Math_Tanhf_Text)             \
+  _ ("expf",   F32, 1, C_MATH_CORES_EXP,        C_Math_Expf_Text)              \
+  _ ("exp2f",  F32, 1, C_MATH_CORES_EXP,        C_Math_Exp2f_Text)             \
+  _ ("sinhf",  F32, 1, C_MATH_CORES_EXP,        C_Math_Sinhf_Text)             \
+  _ ("coshf",  F32, 1, C_MATH_CORES_EXP,        C_Math_Coshf_Text)             \
+  _ ("tanhf",  F32, 1, C_MATH_CORES_EXP,        C_Math_Tanhf_Text)             \
   _ ("logf",   F32, 1, C_MATH_CORE_LOGARITHM,   C_Math_Logf_Text)              \
   _ ("log2f",  F32, 1, C_MATH_CORE_LOGARITHM,   C_Math_Log2f_Text)             \
   _ ("log10f", F32, 1, C_MATH_CORE_LOGARITHM,   C_Math_Log10f_Text)            \
-  _ ("powf",   F32, 2, C_MATH_CORE_LOGARITHM | C_MATH_CORE_EXPONENTIAL,        \
+  _ ("powf",   F32, 2, C_MATH_CORE_LOGARITHM | C_MATH_CORES_EXP,               \
      C_Math_Powf_Text)                                                         \
-  _ ("cbrtf",  F32, 1, C_MATH_CORE_LOGARITHM | C_MATH_CORE_EXPONENTIAL,        \
+  _ ("cbrtf",  F32, 1, C_MATH_CORE_LOGARITHM | C_MATH_CORES_EXP,               \
      C_Math_Cbrtf_Text)                                                        \
   _ ("hypotf", F32, 2, 0,                       C_Math_Hypotf_Text)            \
-  _ ("fmodf",  F32, 2, 0,                       C_Math_Fmodf_Text)             \
-  _ ("fmod",   F64, 2, 0,                       C_Math_Fmod_Text)
+  _ ("fmodf",  F32, 2, C_MATH_CORES_MOD,        C_Math_Fmodf_Text)             \
+  _ ("fmod",   F64, 2, C_MATH_CORES_MOD,        C_Math_Fmod_Text)
 
 static const C_Math_Function C_Math_Functions[] = {
 #define C_MATH_INSTRUCTION_ROW(row_name, width, row_arity, operation)          \
@@ -29034,7 +30473,7 @@ static const char Pure_Heap_Text[] =
   "  ret ptr %d\n"
   "lt8:\n"
   "  %ge4 = icmp uge i64 %n, 4\n"
-  "  br i1 %ge4, label %s4, label %lt4\n"
+  "  br i1 %ge4, label %s4, label %bytes\n"
   "s4:\n"
   "  %w32 = trunc i64 %w64 to i32\n"
   "  store i32 %w32, ptr %d, align 1\n"
@@ -29042,10 +30481,8 @@ static const char Pure_Heap_Text[] =
   "  %d4 = getelementptr i8, ptr %d, i64 %o4\n"
   "  store i32 %w32, ptr %d4, align 1\n"
   "  ret ptr %d\n"
-  "lt4:\n"
-  "  br label %bytes\n"
   "bytes:\n"
-  "  %i = phi i64 [ 0, %lt4 ], [ %i1, %byte_step ]\n"
+  "  %i = phi i64 [ 0, %lt8 ], [ %i1, %byte_step ]\n"
   "  %done = icmp uge i64 %i, %n\n"
   "  br i1 %done, label %out, label %byte_step\n"
   "byte_step:\n"
@@ -29092,7 +30529,7 @@ static const char Pure_Heap_Text[] =
   "entry:\n"
   "  br label %blocks\n"
   "blocks:\n"
-  "  %i = phi i64 [ 0, %entry ], [ %i16, %same_block ]\n"
+  "  %i = phi i64 [ 0, %entry ], [ %i16, %block ]\n"
   "  %i16 = add i64 %i, 16\n"
   "  %fits = icmp ule i64 %i16, %n\n"
   "  br i1 %fits, label %block, label %bytes\n"
@@ -29102,9 +30539,7 @@ static const char Pure_Heap_Text[] =
   "  %wa = load i128, ptr %pa, align 1\n"
   "  %wb = load i128, ptr %pb, align 1\n"
   "  %eq = icmp eq i128 %wa, %wb\n"
-  "  br i1 %eq, label %same_block, label %bytes\n"
-  "same_block:\n"
-  "  br label %blocks\n"
+  "  br i1 %eq, label %blocks, label %bytes\n"
   "bytes:\n"
   "  %j = phi i64 [ %i, %blocks ], [ %i, %block ], [ %j1, %same_byte ]\n"
   "  %end = icmp uge i64 %j, %n\n"
@@ -29183,6 +30618,7 @@ static const char Pure_Platform_Text[] =
   "@__ada_tls_offset = internal global i64 0, align 8\n"
   "@__ada_frame_table = internal global ptr null, align 8\n"
   "@__ada_default_stack = internal global i64 0, align 8\n"
+  "@__ada_environment = internal global ptr null, align 8\n"
   "\n"
   "@llvm.used = appending global [1 x ptr] [ptr @__ada_start], section \"llvm.metadata\"\n"
   "\n"
@@ -29191,11 +30627,47 @@ static const char Pure_Platform_Text[] =
   "  unreachable\n"
   "}\n"
   "\n"
+  "; the environment the kernel left above the arguments, searched the\n"
+  "; way the C library would: a name, then the sign, then the value\n"
+  "define ptr @getenv(ptr %name) nounwind \"no-builtins\" {\n"
+  "entry:\n"
+  "  %length = call i64 @strlen(ptr %name)\n"
+  "  %table = load ptr, ptr @__ada_environment\n"
+  "  %absent = icmp eq ptr %table, null\n"
+  "  br i1 %absent, label %none, label %walk\n"
+  "walk:\n"
+  "  %i = phi i64 [ 0, %entry ], [ %i1, %next ]\n"
+  "  %slot = getelementptr ptr, ptr %table, i64 %i\n"
+  "  %binding = load ptr, ptr %slot\n"
+  "  %end = icmp eq ptr %binding, null\n"
+  "  br i1 %end, label %none, label %compare\n"
+  "compare:\n"
+  "  %same = call i32 @memcmp(ptr %binding, ptr %name, i64 %length)\n"
+  "  %prefix = icmp eq i32 %same, 0\n"
+  "  br i1 %prefix, label %sign, label %next\n"
+  "sign:\n"
+  "  %at = getelementptr i8, ptr %binding, i64 %length\n"
+  "  %c = load i8, ptr %at\n"
+  "  %equal = icmp eq i8 %c, 61\n"
+  "  br i1 %equal, label %found, label %next\n"
+  "next:\n"
+  "  %i1 = add i64 %i, 1\n"
+  "  br label %walk\n"
+  "found:\n"
+  "  %value = getelementptr i8, ptr %at, i64 1\n"
+  "  ret ptr %value\n"
+  "none:\n"
+  "  ret ptr null\n"
+  "}\n"
+  "\n"
   "define void @__ada_start(ptr %sp) noreturn nounwind {\n"
   "entry:\n"
   "  %argc64 = load i64, ptr %sp\n"
   "  %argc = trunc i64 %argc64 to i32\n"
   "  %argv = getelementptr i8, ptr %sp, i64 8\n"
+  "  %strings = add i64 %argc64, 1\n"
+  "  %environment = getelementptr ptr, ptr %argv, i64 %strings\n"
+  "  store ptr %environment, ptr @__ada_environment\n"
   "  call void @__ada_read_program_headers()\n"
   "  %tp = call ptr @__ada_tls_block(ptr null)\n"
   "  %tpi = ptrtoint ptr %tp to i64\n"
@@ -29504,95 +30976,8 @@ static const char Pure_Platform_Text[] =
   "\n"
   "; a value in one of DWARF's pointer encodings at *%cursor, which it\n"
   "; advances; %base serves the data-relative form\n"
-  "define internal i64 @__ada_unwind_read(ptr %cursor, i64 %encoding, i64 %base) nounwind {\n"
-  "entry:\n"
-  "  %p = load ptr, ptr %cursor\n"
-  "  %pi = ptrtoint ptr %p to i64\n"
-  "  %omit = icmp eq i64 %encoding, 255\n"
-  "  br i1 %omit, label %nothing, label %form\n"
-  "nothing:\n"
-  "  ret i64 0\n"
-  "form:\n"
-  "  %low = and i64 %encoding, 15\n"
-  "  switch i64 %low, label %w8 [\n"
-  "    i64 1, label %uleb\n"
-  "    i64 9, label %sleb\n"
-  "    i64 2, label %u2\n"
-  "    i64 10, label %s2\n"
-  "    i64 3, label %u4\n"
-  "    i64 11, label %s4\n"
-  "  ]\n"
-  "uleb:\n"
-  "  %ul = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  br label %applied\n"
-  "sleb:\n"
-  "  %sl = call i64 @__ada_unwind_sleb(ptr %cursor)\n"
-  "  br label %applied\n"
-  "u2:\n"
-  "  %v2 = load i16, ptr %p, align 1\n"
-  "  %z2 = zext i16 %v2 to i64\n"
-  "  br label %fixed2\n"
-  "s2:\n"
-  "  %w2 = load i16, ptr %p, align 1\n"
-  "  %x2 = sext i16 %w2 to i64\n"
-  "  br label %fixed2\n"
-  "fixed2:\n"
-  "  %f2 = phi i64 [ %z2, %u2 ], [ %x2, %s2 ]\n"
-  "  %p2 = getelementptr i8, ptr %p, i64 2\n"
-  "  store ptr %p2, ptr %cursor\n"
-  "  br label %applied\n"
-  "u4:\n"
-  "  %v4 = load i32, ptr %p, align 1\n"
-  "  %z4 = zext i32 %v4 to i64\n"
-  "  br label %fixed4\n"
-  "s4:\n"
-  "  %w4 = load i32, ptr %p, align 1\n"
-  "  %x4 = sext i32 %w4 to i64\n"
-  "  br label %fixed4\n"
-  "fixed4:\n"
-  "  %f4 = phi i64 [ %z4, %u4 ], [ %x4, %s4 ]\n"
-  "  %p4 = getelementptr i8, ptr %p, i64 4\n"
-  "  store ptr %p4, ptr %cursor\n"
-  "  br label %applied\n"
-  "w8:\n"
-  "  %v8 = load i64, ptr %p, align 1\n"
-  "  %p8 = getelementptr i8, ptr %p, i64 8\n"
-  "  store ptr %p8, ptr %cursor\n"
-  "  br label %applied\n"
-  "applied:\n"
-  "  %raw = phi i64 [ %ul, %uleb ], [ %sl, %sleb ], [ %f2, %fixed2 ], [ %f4, %fixed4 ], [ %v8, %w8 ]\n"
-  "  %zero = icmp eq i64 %raw, 0\n"
-  "  br i1 %zero, label %done_zero, label %apply\n"
-  "done_zero:\n"
-  "  ret i64 0\n"
-  "apply:\n"
-  "  %app = and i64 %encoding, 112\n"
-  "  %is_pc = icmp eq i64 %app, 16\n"
-  "  %is_data = icmp eq i64 %app, 48\n"
-  "  %b0 = select i1 %is_pc, i64 %pi, i64 0\n"
-  "  %b1 = select i1 %is_data, i64 %base, i64 %b0\n"
-  "  %value = add i64 %raw, %b1\n"
-  "  %indirectb = and i64 %encoding, 128\n"
-  "  %indirect = icmp ne i64 %indirectb, 0\n"
-  "  br i1 %indirect, label %deref, label %direct\n"
-  "deref:\n"
-  "  %vp = inttoptr i64 %value to ptr\n"
-  "  %dv = load i64, ptr %vp\n"
-  "  ret i64 %dv\n"
-  "direct:\n"
-  "  ret i64 %value\n"
-  "}\n"
-  "\n"
-  "define internal i64 @__ada_unwind_uleb(ptr %cur) nounwind {\n"
-  LEB128_LOOP_TEXT
-  "  ret i64 %val2\n"
-  "}\n"
-  "\n"
-  "define internal i64 @__ada_unwind_sleb(ptr %cur) nounwind {\n"
-  LEB128_LOOP_TEXT
-  LEB128_SIGN_TAIL_TEXT
-  "}\n"
-  "\n"
+  UNWIND_READ_TEXT ("internal", "__ada_unwind")
+  UNWIND_LEB_TEXT ("internal", "__ada_unwind")
   "; the frame description covering %pc from the linker's sorted table, or\n"
   "; null; %bases receives { text base, data base, function start }\n"
   "define ptr @_Unwind_Find_FDE(ptr %pc, ptr %bases) nounwind {\n"
@@ -29627,8 +31012,8 @@ static const char Pure_Platform_Text[] =
   "  %empty = icmp eq i64 %count, 0\n"
   "  br i1 %empty, label %missing, label %search\n"
   "search:\n"
-  "  %lo = phi i64 [ 0, %read ], [ %lo1, %narrow ]\n"
-  "  %hi_ix = phi i64 [ %count, %read ], [ %hi1, %narrow ]\n"
+  "  %lo = phi i64 [ 0, %read ], [ %lo1, %probe ]\n"
+  "  %hi_ix = phi i64 [ %count, %read ], [ %hi1, %probe ]\n"
   "  %span = sub i64 %hi_ix, %lo\n"
   "  %one = icmp ule i64 %span, 1\n"
   "  br i1 %one, label %found, label %probe\n"
@@ -29643,8 +31028,6 @@ static const char Pure_Platform_Text[] =
   "  %below = icmp ule i64 %mloc, %target\n"
   "  %lo1 = select i1 %below, i64 %mid, i64 %lo\n"
   "  %hi1 = select i1 %below, i64 %hi_ix, i64 %mid\n"
-  "  br label %narrow\n"
-  "narrow:\n"
   "  br label %search\n"
   "found:\n"
   "  %fo = mul i64 %lo, 8\n"
@@ -29685,425 +31068,17 @@ static const char Pure_Platform_Text[] =
   "; a frame description, parsed with its common information entry into\n"
   "; [12 x i64]: 0 function start, 1 length, 2 code alignment, 3 data\n"
   "; alignment, 4 return address column, 5 personality, 6 language data,\n"
-  "; 7 CIE instructions, 8 CIE end, 9 FDE instructions, 10 FDE end\n"
-  "define internal i1 @__ada_unwind_describe(ptr %fde, ptr %out) nounwind {\n"
-  "entry:\n"
-  "  %cursor = alloca ptr, align 8\n"
-  "  %flen32 = load i32, ptr %fde, align 1\n"
-  "  %long_form = icmp eq i32 %flen32, -1\n"
-  "  br i1 %long_form, label %refuse, label %fde_len\n"
-  "fde_len:\n"
-  "  %flen = zext i32 %flen32 to i64\n"
-  "  %fde_i = ptrtoint ptr %fde to i64\n"
-  "  %fbody = add i64 %fde_i, 4\n"
-  "  %fend = add i64 %fbody, %flen\n"
-  "  %idp = getelementptr i8, ptr %fde, i64 4\n"
-  "  %delta32 = load i32, ptr %idp, align 1\n"
-  "  %is_cie = icmp eq i32 %delta32, 0\n"
-  "  br i1 %is_cie, label %refuse, label %common\n"
-  "common:\n"
-  "  %delta = zext i32 %delta32 to i64\n"
-  "  %cie_i = sub i64 %fbody, %delta\n"
-  "  %cie = inttoptr i64 %cie_i to ptr\n"
-  "  %clen32 = load i32, ptr %cie, align 1\n"
-  "  %clen = zext i32 %clen32 to i64\n"
-  "  %cend = add i64 %cie_i, 4\n"
-  "  %cend2 = add i64 %cend, %clen\n"
-  "  %augp = getelementptr i8, ptr %cie, i64 9\n"
-  "  br label %aug_end\n"
-  "aug_end:\n"
-  "  %ap = phi ptr [ %augp, %common ], [ %apn, %aug_more ]\n"
-  "  %ac = load i8, ptr %ap\n"
-  "  %at_nul = icmp eq i8 %ac, 0\n"
-  "  br i1 %at_nul, label %cie_fields, label %aug_more\n"
-  "aug_more:\n"
-  "  %apn = getelementptr i8, ptr %ap, i64 1\n"
-  "  br label %aug_end\n"
-  "cie_fields:\n"
-  "  %after = getelementptr i8, ptr %ap, i64 1\n"
-  "  store ptr %after, ptr %cursor\n"
-  "  %code = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %data = call i64 @__ada_unwind_sleb(ptr %cursor)\n"
-  "  %ra = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %o2 = getelementptr [12 x i64], ptr %out, i64 0, i64 2\n"
-  "  store i64 %code, ptr %o2\n"
-  "  %o3 = getelementptr [12 x i64], ptr %out, i64 0, i64 3\n"
-  "  store i64 %data, ptr %o3\n"
-  "  %o4 = getelementptr [12 x i64], ptr %out, i64 0, i64 4\n"
-  "  store i64 %ra, ptr %o4\n"
-  "  %o5 = getelementptr [12 x i64], ptr %out, i64 0, i64 5\n"
-  "  store i64 0, ptr %o5\n"
-  "  %o6 = getelementptr [12 x i64], ptr %out, i64 0, i64 6\n"
-  "  store i64 0, ptr %o6\n"
-  "  %o8 = getelementptr [12 x i64], ptr %out, i64 0, i64 8\n"
-  "  store i64 %cend2, ptr %o8\n"
-  "  %first_aug = load i8, ptr %augp\n"
-  "  %has_z = icmp eq i8 %first_aug, 122\n"
-  "  br i1 %has_z, label %z, label %plain\n"
-  "plain:\n"
-  "  %ins_plain = load ptr, ptr %cursor\n"
-  "  %ipi = ptrtoint ptr %ins_plain to i64\n"
-  "  br label %cie_done\n"
-  "z:\n"
-  "  %alen = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %adata = load ptr, ptr %cursor\n"
-  "  %adi = ptrtoint ptr %adata to i64\n"
-  "  %ins_z = add i64 %adi, %alen\n"
-  "  %aug1 = getelementptr i8, ptr %augp, i64 1\n"
-  "  br label %letters\n"
-  "letters:\n"
-  "  %lp = phi ptr [ %aug1, %z ], [ %lpn, %letter_next ]\n"
-  "  %fenc = phi i64 [ 0, %z ], [ %fenc_n, %letter_next ]\n"
-  "  %lenc = phi i64 [ 255, %z ], [ %lenc_n, %letter_next ]\n"
-  "  %lc = load i8, ptr %lp\n"
-  "  switch i8 %lc, label %letters_done [\n"
-  "    i8 80, label %pers\n"
-  "    i8 76, label %lsda\n"
-  "    i8 82, label %renc\n"
-  "    i8 83, label %sig\n"
-  "    i8 66, label %sig\n"
-  "  ]\n"
-  "pers:\n"
-  "  %pp = load ptr, ptr %cursor\n"
-  "  %pe8 = load i8, ptr %pp\n"
-  "  %pe = zext i8 %pe8 to i64\n"
-  "  %ppn = getelementptr i8, ptr %pp, i64 1\n"
-  "  store ptr %ppn, ptr %cursor\n"
-  "  %pv = call i64 @__ada_unwind_read(ptr %cursor, i64 %pe, i64 0)\n"
-  "  store i64 %pv, ptr %o5\n"
-  "  br label %letter_next\n"
-  "lsda:\n"
-  "  %lpp = load ptr, ptr %cursor\n"
-  "  %le8 = load i8, ptr %lpp\n"
-  "  %le = zext i8 %le8 to i64\n"
-  "  %lppn = getelementptr i8, ptr %lpp, i64 1\n"
-  "  store ptr %lppn, ptr %cursor\n"
-  "  br label %letter_next\n"
-  "renc:\n"
-  "  %rp = load ptr, ptr %cursor\n"
-  "  %re8 = load i8, ptr %rp\n"
-  "  %re = zext i8 %re8 to i64\n"
-  "  %rpn = getelementptr i8, ptr %rp, i64 1\n"
-  "  store ptr %rpn, ptr %cursor\n"
-  "  br label %letter_next\n"
-  "sig:\n"
-  "  br label %letter_next\n"
-  "letter_next:\n"
-  "  %fenc_n = phi i64 [ %fenc, %pers ], [ %fenc, %lsda ], [ %re, %renc ], [ %fenc, %sig ]\n"
-  "  %lenc_n = phi i64 [ %lenc, %pers ], [ %le, %lsda ], [ %lenc, %renc ], [ %lenc, %sig ]\n"
-  "  %lpn = getelementptr i8, ptr %lp, i64 1\n"
-  "  br label %letters\n"
-  "letters_done:\n"
-  "  br label %cie_done\n"
-  "cie_done:\n"
-  "  %ins = phi i64 [ %ipi, %plain ], [ %ins_z, %letters_done ]\n"
-  "  %enc = phi i64 [ 0, %plain ], [ %fenc, %letters_done ]\n"
-  "  %lsda_enc = phi i64 [ 255, %plain ], [ %lenc, %letters_done ]\n"
-  "  %augmented = phi i1 [ false, %plain ], [ true, %letters_done ]\n"
-  "  %o7 = getelementptr [12 x i64], ptr %out, i64 0, i64 7\n"
-  "  store i64 %ins, ptr %o7\n"
-  "  %fields = getelementptr i8, ptr %fde, i64 8\n"
-  "  store ptr %fields, ptr %cursor\n"
-  "  %begin = call i64 @__ada_unwind_read(ptr %cursor, i64 %enc, i64 0)\n"
-  "  %range_enc = and i64 %enc, 15\n"
-  "  %length = call i64 @__ada_unwind_read(ptr %cursor, i64 %range_enc, i64 0)\n"
-  "  %o0 = getelementptr [12 x i64], ptr %out, i64 0, i64 0\n"
-  "  store i64 %begin, ptr %o0\n"
-  "  %o1 = getelementptr [12 x i64], ptr %out, i64 0, i64 1\n"
-  "  store i64 %length, ptr %o1\n"
-  "  br i1 %augmented, label %fde_aug, label %fde_ins\n"
-  "fde_aug:\n"
-  "  %falen = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %fadata = load ptr, ptr %cursor\n"
-  "  %fadi = ptrtoint ptr %fadata to i64\n"
-  "  %fins_a = add i64 %fadi, %falen\n"
-  "  %has_lsda = icmp ne i64 %lsda_enc, 255\n"
-  "  br i1 %has_lsda, label %read_lsda, label %fde_aug_done\n"
-  "read_lsda:\n"
-  "  %lv = call i64 @__ada_unwind_read(ptr %cursor, i64 %lsda_enc, i64 0)\n"
-  "  store i64 %lv, ptr %o6\n"
-  "  br label %fde_aug_done\n"
-  "fde_aug_done:\n"
-  "  br label %fde_out\n"
-  "fde_ins:\n"
-  "  %fpl = load ptr, ptr %cursor\n"
-  "  %fins_p = ptrtoint ptr %fpl to i64\n"
-  "  br label %fde_out\n"
-  "fde_out:\n"
-  "  %fins = phi i64 [ %fins_a, %fde_aug_done ], [ %fins_p, %fde_ins ]\n"
-  "  %o9 = getelementptr [12 x i64], ptr %out, i64 0, i64 9\n"
-  "  store i64 %fins, ptr %o9\n"
-  "  %o10 = getelementptr [12 x i64], ptr %out, i64 0, i64 10\n"
-  "  store i64 %fend, ptr %o10\n"
-  "  ret i1 true\n"
-  "refuse:\n"
-  "  ret i1 false\n"
-  "}\n"
-  "\n"
+  "; 7 CIE instructions, 8 CIE end, 9 FDE instructions, 10 FDE end,\n"
+  "; 11 flags: 1 a z augmentation, 2 an augmentation that is not plain\n"
+  UNWIND_DESCRIBE_TEXT ("internal", "__ada_unwind")
   "; the rules in force at %target: the CIE's instructions, then the\n"
-  "; FDE's up to the first location past %target, into %state:\n"
-  "; 0 CFA register, 1 CFA offset, 2+r rule of register r (0 unchanged,\n"
-  "; 1 saved at CFA+n, 2 is CFA+n, 3 in register n, 4 undefined), 19+r its\n"
-  "; n; false for an instruction this unwinder does not follow\n"
-  "define internal i1 @__ada_unwind_rules(ptr %frame, i64 %target, ptr %state) nounwind {\n"
-  "entry:\n"
-  "  %cursor = alloca ptr, align 8\n"
-  "  %initial = alloca [36 x i64], align 8\n"
-  "  %saved = alloca [288 x i64], align 8\n"
-  "  %depth = alloca i64, align 8\n"
-  "  %loc = alloca i64, align 8\n"
-  "  %fde_phase = alloca i1, align 1\n"
-  "  call ptr @memset(ptr %state, i32 0, i64 288)\n"
-  "  store i64 0, ptr %depth\n"
-  "  %f0 = getelementptr [12 x i64], ptr %frame, i64 0, i64 0\n"
-  "  %begin = load i64, ptr %f0\n"
-  "  store i64 %begin, ptr %loc\n"
-  "  %f2 = getelementptr [12 x i64], ptr %frame, i64 0, i64 2\n"
-  "  %code_align = load i64, ptr %f2\n"
-  "  %f3 = getelementptr [12 x i64], ptr %frame, i64 0, i64 3\n"
-  "  %data_align = load i64, ptr %f3\n"
-  "  %f7 = getelementptr [12 x i64], ptr %frame, i64 0, i64 7\n"
-  "  %cie_ins = load i64, ptr %f7\n"
-  "  %f8 = getelementptr [12 x i64], ptr %frame, i64 0, i64 8\n"
-  "  %cie_end = load i64, ptr %f8\n"
-  "  %f9 = getelementptr [12 x i64], ptr %frame, i64 0, i64 9\n"
-  "  %fde_ins = load i64, ptr %f9\n"
-  "  %f10 = getelementptr [12 x i64], ptr %frame, i64 0, i64 10\n"
-  "  %fde_end = load i64, ptr %f10\n"
-  "  %cie_p = inttoptr i64 %cie_ins to ptr\n"
-  "  store ptr %cie_p, ptr %cursor\n"
-  "  store i1 false, ptr %fde_phase\n"
-  "  br label %step\n"
-  "step:\n"
-  "  %p = load ptr, ptr %cursor\n"
-  "  %pi = ptrtoint ptr %p to i64\n"
-  "  %in_fde = load i1, ptr %fde_phase\n"
-  "  %end = select i1 %in_fde, i64 %fde_end, i64 %cie_end\n"
-  "  %more = icmp ult i64 %pi, %end\n"
-  "  br i1 %more, label %fetch, label %phase_end\n"
-  "phase_end:\n"
-  "  br i1 %in_fde, label %done, label %to_fde\n"
-  "to_fde:\n"
-  "  call ptr @memcpy(ptr %initial, ptr %state, i64 288)\n"
-  "  %fde_p = inttoptr i64 %fde_ins to ptr\n"
-  "  store ptr %fde_p, ptr %cursor\n"
-  "  store i1 true, ptr %fde_phase\n"
-  "  br label %step\n"
-  "fetch:\n"
-  "  %op8 = load i8, ptr %p\n"
-  "  %pn = getelementptr i8, ptr %p, i64 1\n"
-  "  store ptr %pn, ptr %cursor\n"
-  "  %op = zext i8 %op8 to i64\n"
-  "  %high = lshr i64 %op, 6\n"
-  "  %low = and i64 %op, 63\n"
-  "  switch i64 %high, label %extended [\n"
-  "    i64 1, label %advance_small\n"
-  "    i64 2, label %offset_small\n"
-  "    i64 3, label %restore_small\n"
-  "  ]\n"
-  "advance_small:\n"
-  "  br label %advance\n"
-  "advance1:\n"
-  "  %a1p = load ptr, ptr %cursor\n"
-  "  %a1 = load i8, ptr %a1p\n"
-  "  %a1n = getelementptr i8, ptr %a1p, i64 1\n"
-  "  store ptr %a1n, ptr %cursor\n"
-  "  %a1w = zext i8 %a1 to i64\n"
-  "  br label %advance\n"
-  "advance2:\n"
-  "  %a2p = load ptr, ptr %cursor\n"
-  "  %a2 = load i16, ptr %a2p, align 1\n"
-  "  %a2n = getelementptr i8, ptr %a2p, i64 2\n"
-  "  store ptr %a2n, ptr %cursor\n"
-  "  %a2w = zext i16 %a2 to i64\n"
-  "  br label %advance\n"
-  "advance4:\n"
-  "  %a4p = load ptr, ptr %cursor\n"
-  "  %a4 = load i32, ptr %a4p, align 1\n"
-  "  %a4n = getelementptr i8, ptr %a4p, i64 4\n"
-  "  store ptr %a4n, ptr %cursor\n"
-  "  %a4w = zext i32 %a4 to i64\n"
-  "  br label %advance\n"
-  "advance:\n"
-  "  %delta = phi i64 [ %low, %advance_small ], [ %a1w, %advance1 ], [ %a2w, %advance2 ], [ %a4w, %advance4 ]\n"
-  "  %scaled = mul i64 %delta, %code_align\n"
-  "  %l0 = load i64, ptr %loc\n"
-  "  %l1 = add i64 %l0, %scaled\n"
-  "  store i64 %l1, ptr %loc\n"
-  "  %past = icmp ugt i64 %l1, %target\n"
-  "  %stop = and i1 %past, %in_fde\n"
-  "  br i1 %stop, label %done, label %step\n"
-  "offset_small:\n"
-  "  %os = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %osv = mul i64 %os, %data_align\n"
-  "  br label %set_rule\n"
-  "offset_extended:\n"
-  "  %oer = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %oe = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %oev = mul i64 %oe, %data_align\n"
-  "  br label %set_rule\n"
-  "offset_sf:\n"
-  "  %osr = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %osf = call i64 @__ada_unwind_sleb(ptr %cursor)\n"
-  "  %osfv = mul i64 %osf, %data_align\n"
-  "  br label %set_rule\n"
-  "val_offset:\n"
-  "  %vor = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %vo = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %vov = mul i64 %vo, %data_align\n"
-  "  br label %set_rule\n"
-  "val_offset_sf:\n"
-  "  %vsr = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %vsf = call i64 @__ada_unwind_sleb(ptr %cursor)\n"
-  "  %vsfv = mul i64 %vsf, %data_align\n"
-  "  br label %set_rule\n"
-  "register_op:\n"
-  "  %rgr = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %rgv = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  br label %set_rule\n"
-  "undefined_op:\n"
-  "  %ur = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  br label %set_rule\n"
-  "same_op:\n"
-  "  %sr = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  br label %set_rule\n"
-  "set_rule:\n"
-  "  %reg = phi i64 [ %low, %offset_small ], [ %oer, %offset_extended ], [ %osr, %offset_sf ], [ %vor, %val_offset ], [ %vsr, %val_offset_sf ], [ %rgr, %register_op ], [ %ur, %undefined_op ], [ %sr, %same_op ]\n"
-  "  %kind = phi i64 [ 1, %offset_small ], [ 1, %offset_extended ], [ 1, %offset_sf ], [ 2, %val_offset ], [ 2, %val_offset_sf ], [ 3, %register_op ], [ 4, %undefined_op ], [ 0, %same_op ]\n"
-  "  %value = phi i64 [ %osv, %offset_small ], [ %oev, %offset_extended ], [ %osfv, %offset_sf ], [ %vov, %val_offset ], [ %vsfv, %val_offset_sf ], [ %rgv, %register_op ], [ 0, %undefined_op ], [ 0, %same_op ]\n"
-  "  %tracked = icmp ult i64 %reg, 17\n"
-  "  br i1 %tracked, label %store_rule, label %step\n"
-  "store_rule:\n"
-  "  %kix = add i64 %reg, 2\n"
-  "  %kp = getelementptr i64, ptr %state, i64 %kix\n"
-  "  store i64 %kind, ptr %kp\n"
-  "  %vix = add i64 %reg, 19\n"
-  "  %vp = getelementptr i64, ptr %state, i64 %vix\n"
-  "  store i64 %value, ptr %vp\n"
-  "  br label %step\n"
-  "restore_small:\n"
-  "  br label %restore\n"
-  "restore_extended:\n"
-  "  %rer = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  br label %restore\n"
-  "restore:\n"
-  "  %rreg = phi i64 [ %low, %restore_small ], [ %rer, %restore_extended ]\n"
-  "  %rtracked = icmp ult i64 %rreg, 17\n"
-  "  br i1 %rtracked, label %restore_copy, label %step\n"
-  "restore_copy:\n"
-  "  %rk = add i64 %rreg, 2\n"
-  "  %rks = getelementptr i64, ptr %initial, i64 %rk\n"
-  "  %rkv = load i64, ptr %rks\n"
-  "  %rkd = getelementptr i64, ptr %state, i64 %rk\n"
-  "  store i64 %rkv, ptr %rkd\n"
-  "  %rv = add i64 %rreg, 19\n"
-  "  %rvs = getelementptr i64, ptr %initial, i64 %rv\n"
-  "  %rvv = load i64, ptr %rvs\n"
-  "  %rvd = getelementptr i64, ptr %state, i64 %rv\n"
-  "  store i64 %rvv, ptr %rvd\n"
-  "  br label %step\n"
-  "remember:\n"
-  "  %d = load i64, ptr %depth\n"
-  "  %full = icmp uge i64 %d, 8\n"
-  "  br i1 %full, label %refuse, label %push\n"
-  "push:\n"
-  "  %slot = mul i64 %d, 36\n"
-  "  %sp_ = getelementptr i64, ptr %saved, i64 %slot\n"
-  "  call ptr @memcpy(ptr %sp_, ptr %state, i64 288)\n"
-  "  %d1 = add i64 %d, 1\n"
-  "  store i64 %d1, ptr %depth\n"
-  "  br label %step\n"
-  "recall:\n"
-  "  %e = load i64, ptr %depth\n"
-  "  %empty = icmp eq i64 %e, 0\n"
-  "  br i1 %empty, label %refuse, label %pop\n"
-  "pop:\n"
-  "  %e1 = sub i64 %e, 1\n"
-  "  store i64 %e1, ptr %depth\n"
-  "  %pslot = mul i64 %e1, 36\n"
-  "  %pp = getelementptr i64, ptr %saved, i64 %pslot\n"
-  "  call ptr @memcpy(ptr %state, ptr %pp, i64 288)\n"
-  "  br label %step\n"
-  "def_cfa:\n"
-  "  %dcr = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %dco = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  br label %set_cfa\n"
-  "def_cfa_sf:\n"
-  "  %dsr = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %dso = call i64 @__ada_unwind_sleb(ptr %cursor)\n"
-  "  %dsov = mul i64 %dso, %data_align\n"
-  "  br label %set_cfa\n"
-  "set_cfa:\n"
-  "  %creg = phi i64 [ %dcr, %def_cfa ], [ %dsr, %def_cfa_sf ]\n"
-  "  %coff = phi i64 [ %dco, %def_cfa ], [ %dsov, %def_cfa_sf ]\n"
-  "  store i64 %creg, ptr %state\n"
-  "  %co_p = getelementptr i64, ptr %state, i64 1\n"
-  "  store i64 %coff, ptr %co_p\n"
-  "  br label %step\n"
-  "def_cfa_register:\n"
-  "  %drr = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  store i64 %drr, ptr %state\n"
-  "  br label %step\n"
-  "def_cfa_offset:\n"
-  "  %doo = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  br label %set_offset\n"
-  "def_cfa_offset_sf:\n"
-  "  %dos = call i64 @__ada_unwind_sleb(ptr %cursor)\n"
-  "  %dosv = mul i64 %dos, %data_align\n"
-  "  br label %set_offset\n"
-  "set_offset:\n"
-  "  %noff = phi i64 [ %doo, %def_cfa_offset ], [ %dosv, %def_cfa_offset_sf ]\n"
-  "  %no_p = getelementptr i64, ptr %state, i64 1\n"
-  "  store i64 %noff, ptr %no_p\n"
-  "  br label %step\n"
-  "args_size:\n"
-  "  %_as = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  br label %step\n"
-  "negative_offset:\n"
-  "  %nor = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %no = call i64 @__ada_unwind_uleb(ptr %cursor)\n"
-  "  %nov0 = mul i64 %no, %data_align\n"
-  "  %nov = sub i64 0, %nov0\n"
-  "  %ntracked = icmp ult i64 %nor, 17\n"
-  "  br i1 %ntracked, label %negative_store, label %step\n"
-  "negative_store:\n"
-  "  %nk = add i64 %nor, 2\n"
-  "  %nkp = getelementptr i64, ptr %state, i64 %nk\n"
-  "  store i64 1, ptr %nkp\n"
-  "  %nv = add i64 %nor, 19\n"
-  "  %nvp = getelementptr i64, ptr %state, i64 %nv\n"
-  "  store i64 %nov, ptr %nvp\n"
-  "  br label %step\n"
-  "extended:\n"
-  "  switch i64 %op, label %refuse [\n"
-  "    i64 0, label %step\n"
-  "    i64 2, label %advance1\n"
-  "    i64 3, label %advance2\n"
-  "    i64 4, label %advance4\n"
-  "    i64 5, label %offset_extended\n"
-  "    i64 6, label %restore_extended\n"
-  "    i64 7, label %undefined_op\n"
-  "    i64 8, label %same_op\n"
-  "    i64 9, label %register_op\n"
-  "    i64 10, label %remember\n"
-  "    i64 11, label %recall\n"
-  "    i64 12, label %def_cfa\n"
-  "    i64 13, label %def_cfa_register\n"
-  "    i64 14, label %def_cfa_offset\n"
-  "    i64 17, label %offset_sf\n"
-  "    i64 18, label %def_cfa_sf\n"
-  "    i64 19, label %def_cfa_offset_sf\n"
-  "    i64 20, label %val_offset\n"
-  "    i64 21, label %val_offset_sf\n"
-  "    i64 46, label %args_size\n"
-  "    i64 47, label %negative_offset\n"
-  "  ]\n"
-  "done:\n"
-  "  ret i1 true\n"
-  "refuse:\n"
-  "  ret i1 false\n"
-  "}\n"
-  "\n"
+  "; FDE's up to the first location past %target when %halting, into\n"
+  "; %state: 0 CFA register (-1 for an expression), 1 CFA offset, 2+r rule\n"
+  "; of register r (0 unchanged, 1 saved at CFA+n, 2 is CFA+n, 3 in\n"
+  "; register n, 4 undefined, 5 an expression), 19+r its n; %fast keeps\n"
+  "; expressions as rules and refuses a nonzero argument size, otherwise\n"
+  "; an expression is an instruction this unwinder does not follow\n"
+  CFI_RULES_TEXT ("internal", "__ada_unwind")
   "; the frame %context describes, located and characterised: its function\n"
   "; start, language data and personality go into the context and its rules\n"
   "; into %state; 0, 1 when no frame covers the address (the stack has\n"
@@ -30123,12 +31098,7 @@ static const char Pure_Platform_Text[] =
   "  ret i32 1\n"
   "describe:\n"
   "  %ok = call i1 @__ada_unwind_describe(ptr %fde, ptr %frame)\n"
-  "  br i1 %ok, label %rules, label %broken\n"
-  "rules:\n"
-  "  %ra_p = getelementptr [12 x i64], ptr %frame, i64 0, i64 4\n"
-  "  %ra = load i64, ptr %ra_p\n"
-  "  %ra_ok = icmp eq i64 %ra, 16\n"
-  "  br i1 %ra_ok, label %fill, label %broken\n"
+  "  br i1 %ok, label %fill, label %broken\n"
   "fill:\n"
   "  %f0 = getelementptr [12 x i64], ptr %frame, i64 0, i64 0\n"
   "  %begin = load i64, ptr %f0\n"
@@ -30142,7 +31112,7 @@ static const char Pure_Platform_Text[] =
   "  store i64 %begin, ptr %c20\n"
   "  %c21 = getelementptr i64, ptr %context, i64 21\n"
   "  store i64 %pers, ptr %c21\n"
-  "  %followed = call i1 @__ada_unwind_rules(ptr %frame, i64 %site, ptr %state)\n"
+  "  %followed = call i1 @__ada_unwind_rules(ptr %frame, i64 %site, i1 true, i1 false, ptr %state)\n"
   "  br i1 %followed, label %found, label %broken\n"
   "found:\n"
   "  ret i32 0\n"
@@ -31189,8 +32159,8 @@ static const char Runtime_Delay_Text[] =
 #ifdef _WIN32
 static const char Runtime_Memory_Pages_Text[] =
     "; the program's memory footprint in pages: the commit charge on\n"
-    "; Windows, the first field of /proc/self/statm elsewhere, -1 where\n"
-    "; neither answers\n"
+    "; Windows, the resident field of /proc/self/statm elsewhere, -1\n"
+    "; where neither answers\n"
     "define linkonce_odr i64 @__ada_memory_pages() nounwind {\n"
     "entry:\n"
     "  %_trim = call i32 @_heapmin()\n"
@@ -31212,8 +32182,8 @@ static const char Runtime_Memory_Pages_Text[] =
 #else
 static const char Runtime_Memory_Pages_Text[] =
     "; the program's memory footprint in pages: the commit charge on\n"
-    "; Windows, the first field of /proc/self/statm elsewhere, -1 where\n"
-    "; neither answers\n"
+    "; Windows, the resident field of /proc/self/statm elsewhere, -1\n"
+    "; where neither answers\n"
     "@.statm_path = linkonce_odr constant [17 x i8]"
       " c\"/proc/self/statm\\00\", align 2\n"
     "@.statm_mode = linkonce_odr constant [3 x i8] c\"rb\\00\", align 2\n"
@@ -31236,8 +32206,9 @@ static const char Runtime_Memory_Pages_Text[] =
     "digits:\n"
     "  br label %loop\n"
     "loop:\n"
-    "  %at = phi i64 [ 0, %digits ], [ %ahead, %more ]\n"
-    "  %sum = phi i64 [ 0, %digits ], [ %grown, %more ]\n"
+    "  %at = phi i64 [ 0, %digits ], [ %ahead, %more ], [ %past, %skip ]\n"
+    "  %sum = phi i64 [ 0, %digits ], [ %grown, %more ], [ 0, %skip ]\n"
+    "  %field = phi i64 [ 0, %digits ], [ %field, %more ], [ 1, %skip ]\n"
     "  %inside = icmp ult i64 %at, %got\n"
     "  br i1 %inside, label %look, label %done\n"
     "look:\n"
@@ -31246,15 +32217,22 @@ static const char Runtime_Memory_Pages_Text[] =
     "  %wide = zext i8 %byte to i64\n"
     "  %value = sub i64 %wide, 48\n"
     "  %digit = icmp ult i64 %value, 10\n"
-    "  br i1 %digit, label %more, label %done\n"
+    "  br i1 %digit, label %more, label %between\n"
     "more:\n"
     "  %tens = mul i64 %sum, 10\n"
     "  %grown = add i64 %tens, %value\n"
     "  %ahead = add i64 %at, 1\n"
     "  br label %loop\n"
+    "between:\n"
+    "  %resident = icmp eq i64 %field, 1\n"
+    "  br i1 %resident, label %done, label %skip\n"
+    "skip:\n"
+    "  %past = add i64 %at, 1\n"
+    "  br label %loop\n"
     "done:\n"
-    "  %none = icmp eq i64 %at, 0\n"
-    "  %pages = select i1 %none, i64 -1, i64 %sum\n"
+    "  %fields = phi i64 [ %field, %loop ], [ %field, %between ]\n"
+    "  %second = icmp eq i64 %fields, 1\n"
+    "  %pages = select i1 %second, i64 %sum, i64 -1\n"
     "  ret i64 %pages\n"
     "}\n\n";
 #endif
@@ -32587,7 +33565,7 @@ static const char Runtime_Entry_Call_Text[] =
     ";      lock and the server never wakes\n"
     "monchk:\n"
     "  %retry = phi i1 [ 0, %readychk ], [ 0, %polled ], [ 0, %openchk ],"
-      " [ 1, %pslocked ]\n"
+      " [ 1, %pslock ]\n"
     "  %mbp = " TASK_FIELD ("%task", MONITOR_BODY) "\n"
     "  %mon = load ptr, ptr %mbp\n"
     "  %nomon = icmp eq ptr %mon, null\n"
@@ -32634,9 +33612,7 @@ static const char Runtime_Entry_Call_Text[] =
     "pslock:\n"
     "  call void @__ada_task_lock(ptr %task)\n"
     "  %pdead = call i1 @__ada_task_dead(ptr %task)\n"
-    "  br i1 %pdead, label %raise_te_locked, label %pslocked\n"
-    "pslocked:\n"
-    "  br label %monchk\n"
+    "  br i1 %pdead, label %raise_te_locked, label %monchk\n"
 
     "fastgo:\n"
     "  %pfp = " TASK_FIELD ("%task", PARENT_FRAME) "\n"
@@ -33119,7 +34095,7 @@ static const char Runtime_Protected_Text[] =
     "  store i64 0, ptr %err\n"
     "  br label %walk\n"
     "walk:\n"
-    "  %linkp = phi ptr [ %qp, %restart ], [ %nxp, %skip ]\n"
+    "  %linkp = phi ptr [ %qp, %restart ], [ %nxp, %chosen ]\n"
     "  %cur = load ptr, ptr %linkp\n"
     "  %end = icmp eq ptr %cur, null\n"
     "  br i1 %end, label %release, label %test\n"
@@ -33136,9 +34112,7 @@ static const char Runtime_Protected_Text[] =
     "  %raised = icmp ne i64 %eid, 0\n"
     "  br i1 %raised, label %barrier_raised, label %chosen\n"
     "chosen:\n"
-    "  br i1 %open, label %serve, label %skip\n"
-    "skip:\n"
-    "  br label %walk\n"
+    "  br i1 %open, label %serve, label %walk\n"
     "serve:\n"
     "  %nx = load ptr, ptr %nxp\n"
     "  store ptr %nx, ptr %linkp\n"
@@ -33317,16 +34291,14 @@ static const char Runtime_Accept_Complete_Text[] =
     "  call void @__ada_task_lock(ptr %tgt)\n"
     "  br label %wl\n"
     "wl:\n"
-    "  %linkp = phi ptr [ %svp, %entry ], [ %nxp, %adv ]\n"
+    "  %linkp = phi ptr [ %svp, %entry ], [ %nxp, %chk ]\n"
     "  %cur = load ptr, ptr %linkp\n"
     "  %isnull = icmp eq ptr %cur, null\n"
     "  br i1 %isnull, label %pub, label %chk\n"
     "chk:\n"
     "  %nxp = " RENDEZVOUS_RECORD_FIELD ("%cur", NEXT) "\n"
     "  %ism = icmp eq ptr %cur, %rv\n"
-    "  br i1 %ism, label %unlink, label %adv\n"
-    "adv:\n"
-    "  br label %wl\n"
+    "  br i1 %ism, label %unlink, label %wl\n"
     "unlink:\n"
     "  %nx = load ptr, ptr %nxp\n"
     "  store ptr %nx, ptr %linkp\n"
@@ -33862,7 +34834,7 @@ static const char Runtime_Dynamic_Library_Text[] =
     "  store i8 0, ptr %end\n"
     "  br label %back\n"
     "back:\n"
-    "  %at = phi i64 [ %length, %ended ], [ %before, %next ]\n"
+    "  %at = phi i64 [ %length, %ended ], [ %before, %test ]\n"
     "  %exhausted = icmp eq i64 %at, 0\n"
     "  br i1 %exhausted, label %none, label %test\n"
     "test:\n"
@@ -33870,9 +34842,7 @@ static const char Runtime_Dynamic_Library_Text[] =
     "  %byte_at = getelementptr i8, ptr %buffer, i64 %before\n"
     "  %byte = load i8, ptr %byte_at\n"
     DYNAMIC_SEPARATOR ("separates", "%byte")
-    "  br i1 %separates, label %cut, label %next\n"
-    "next:\n"
-    "  br label %back\n"
+    "  br i1 %separates, label %cut, label %back\n"
     "cut:\n"
     "  %after = getelementptr i8, ptr %buffer, i64 %at\n"
     "  store i8 0, ptr %after\n"
@@ -33941,7 +34911,7 @@ static const char Runtime_Dynamic_Library_Text[] =
     "plain:\n"
     "  %i = phi i64 [ 0, %entry ], [ %i_next, %plain_next ]\n"
     "  %more = icmp slt i64 %i, %count\n"
-    "  br i1 %more, label %plain_one, label %resolve\n"
+    "  br i1 %more, label %plain_one, label %resolver\n"
     "plain_one:\n"
     "  %handle_at = getelementptr ptr, ptr %handles, i64 %i\n"
     "  %handle = load atomic ptr, ptr %handle_at monotonic, align 8\n"
@@ -33956,10 +34926,8 @@ static const char Runtime_Dynamic_Library_Text[] =
     "  br label %plain\n"
     "plain_done:\n"
     "  ret ptr %plain_found\n"
-    "resolve:\n"
-    "  br label %resolver\n"
     "resolver:\n"
-    "  %j = phi i64 [ 0, %resolve ], [ %j_next, %resolver_next ]\n"
+    "  %j = phi i64 [ 0, %plain ], [ %j_next, %holder ]\n"
     "  %more_resolvers = icmp slt i64 %j, %resolver_count\n"
     "  br i1 %more_resolvers, label %resolver_one, label %missing\n"
     "resolver_one:\n"
@@ -33970,7 +34938,7 @@ static const char Runtime_Dynamic_Library_Text[] =
     "holder:\n"
     "  %k = phi i64 [ 0, %resolver_one ], [ %k_next, %holder_next ]\n"
     "  %more_holders = icmp slt i64 %k, %count\n"
-    "  br i1 %more_holders, label %holder_one, label %resolver_next\n"
+    "  br i1 %more_holders, label %holder_one, label %resolver\n"
     "holder_one:\n"
     "  %holder_at = getelementptr ptr, ptr %handles, i64 %k\n"
     "  %holding = load atomic ptr, ptr %holder_at monotonic, align 8\n"
@@ -33992,8 +34960,6 @@ static const char Runtime_Dynamic_Library_Text[] =
     "  ret ptr %resolved\n"
     "holder_next:\n"
     "  br label %holder\n"
-    "resolver_next:\n"
-    "  br label %resolver\n"
     "missing:\n"
     "  ret ptr null\n"
     "}\n\n"
@@ -41651,124 +42617,6 @@ Node *Parse_Compilation_Unit (Parser *p) {
   return node;
 }
 
-Type *Reread_Under_Context (Node *o, Type *ctx) {
-  o->type   = ctx;
-  o->symbol = NULL;
-  if (o->kind == NK_APPLY) o->apply.resolution = APPLY_UNRESOLVED;
-  return Resolve_Expression (o);
-}
-
-void Reread_Conditional_Under_Context (Node *conditional, Type *ctx) {
-  For_Each_Dependent_Expression (conditional, expression)
-    Resolve_Operand (expression, ctx);
-  Node_Interps_Reset (conditional);
-  conditional->type = ctx;
-  Resolve_Expression (conditional);
-}
-
-void Resolve_Operand (Node *o, Type *opnd_typ) {
-  if (not o or Interpret_As_User_Literal (o, opnd_typ)) return;
-  bool analyzed = o->interps and o->interps->count > 0;
-  switch (o->kind) {
-    case NK_BINARY_OP:
-    case NK_UNARY_OP:
-      if (analyzed) {
-        Resolve_In_Context (o, opnd_typ);
-        Take_Generalized_Reference (o, opnd_typ);
-        return;
-      }
-      break;
-    case NK_IDENTIFIER:
-      if (not opnd_typ) return;
-      if (not analyzed) Analyze_Identifier (o);
-      Resolve_In_Context (o, opnd_typ);
-      if (not Interpret_As_User_Literal (o, opnd_typ))
-        Take_Generalized_Reference (o, opnd_typ);
-      return;
-    case NK_APPLY:
-    case NK_SELECTED:
-      if (opnd_typ and o->type and
-          (o->kind == NK_APPLY
-             ? (o->apply.resolution == APPLY_CALL or
-                o->apply.resolution == APPLY_INDEX)
-             : (o->symbol and o->symbol->kind == SYMBOL_LITERAL)) and
-          not Type_Covers_Strict (opnd_typ, o->type)) {
-        Reread_Under_Context (o, opnd_typ);
-        return;
-      }
-      if (Take_Generalized_Reference (o, opnd_typ)) return;
-      break;
-    case NK_IF_EXPR:
-    case NK_CASE_EXPR:
-      if (opnd_typ and o->type and
-          (not Type_Covers_Strict (opnd_typ, o->type) or
-           (Is_Universal (o->type) and not Is_Universal (opnd_typ))) and
-          Count_Argument_Ways (o, opnd_typ) > 0) {
-        Reread_Conditional_Under_Context (o, opnd_typ);
-        return;
-      }
-      break;
-    case NK_ALLOCATOR:
-      if (o->type and not Is_Anonymous_Access (opnd_typ)) {
-        Type *settled = Allocator_Type_In (opnd_typ, Get_Written_Subtype (o));
-        if (settled) o->type = settled;
-      }
-      break;
-    case NK_CHARACTER:
-      if (opnd_typ and not Resolve_Char_As_Enum (o, opnd_typ) and
-          Is_Character_Type (opnd_typ))
-        o->type = opnd_typ;
-      return;
-    case NK_ATTRIBUTE:
-
-      if (opnd_typ and Is_Access (opnd_typ) and
-          Attribute_Yields_An_Access_Value (o->attribute.kind)) {
-        o->expected_type = opnd_typ;
-        o->type          = NULL;
-        Resolve_Expression (o);
-        return;
-      }
-      break;
-    default:
-      break;
-  }
-  if (opnd_typ and (not o->type or o->kind == NK_AGGREGATE or
-                    o->kind == NK_STRING)) {
-    if ((o->kind == NK_STRING or o->kind == NK_AGGREGATE) and
-        Is_Constrained_Array (opnd_typ)) {
-      bool positional = o->kind == NK_AGGREGATE;
-      for (u32 i = 0; positional and i < o->aggregate.items.count; i++)
-        positional = o->aggregate.items.items[i]->kind != NK_ASSOCIATION;
-      Type *base = Get_Base (opnd_typ);
-      if (positional and Is_Constrained_Array (base) and
-          base->kind != TYPE_STRING) {
-        if (not base->array.unconstrained_base) {
-          Type *anonymous = Type_New (TYPE_ARRAY, base->name);
-          Copy_Type_Size (anonymous, base);
-          anonymous->alignment = base->alignment;
-          anonymous->array     = base->array;
-          anonymous->array.is_constrained     = false;
-          anonymous->array.unconstrained_base = anonymous;
-          anonymous->array.indices =
-            Arena_Allocate (base->array.index_count * sizeof (Index_Info));
-          for (u32 i = 0; i < base->array.index_count; i++)
-            anonymous->array.indices[i] = base->array.indices[i];
-          base->array.unconstrained_base = anonymous;
-        }
-        opnd_typ = base->array.unconstrained_base;
-      } else {
-        opnd_typ = base;
-      }
-    }
-    if (o->kind == NK_AGGREGATE and Is_Record (opnd_typ) and
-        opnd_typ->record.has_discriminants)
-      opnd_typ = Get_Base (opnd_typ);
-    o->expected_type = opnd_typ;
-    o->type = opnd_typ;
-    Resolve_Expression (o);
-  }
-}
-
 Type *Type_New (Type_Kind kind, Slice name) {
   Type *type_info  = Arena_Allocate (sizeof (Type));
   type_info->kind       = kind;
@@ -45131,6 +45979,7 @@ void Symbol_Assign_Frame_Slot (Symbol *sym, Scope *scope) {
   if (Symbol_Cell_Holds_A_View_Start (sym)) {
     var_size = VIEW_CELL_ALLOC_SIZE;
   }
+  if (sym->is_collection_head) var_size = COLLECTION_HEAD_CELL_BYTES;
   if (sym->kind == SYMBOL_PARAMETER and var_size < POINTER_ALLOC_SIZE) {
     var_size = POINTER_ALLOC_SIZE;
   }
@@ -45614,7 +46463,8 @@ bool Collect_Actual_Readings (Node *actual, Interp_List *readings) {
     return memo->collected;
   }
   Actual_Readings_Depth++;
-  bool collected = Collect_Actual_Readings_Afresh (actual, readings);
+  *readings = Discover (actual, Context_Free ());
+  bool collected = readings->count > 0 or not readings->unknown;
   Actual_Readings_Depth--;
   *memo = (Actual_Readings_Memo){
     .actual    = actual,
@@ -45644,60 +46494,6 @@ void Retype_Predefined_Operator_Readings (Interp_List *readings, Type *left,
         Get_Base (formal) != Get_Base (operand) and takes)
       reading->typ = operand;
   }
-}
-
-bool Collect_Actual_Readings_Afresh (Node *actual, Interp_List *readings) {
-  Interp_List interps;
-
-  if (actual->kind == NK_BINARY_OP) {
-    Slice op_name = Spell_Operator (actual->binary.op);
-    Type *left  = actual->binary.left  ? actual->binary.left->type  : NULL;
-    Type *right = actual->binary.right ? actual->binary.right->type : NULL;
-    if (op_name.length == 0 or not left or not right) return false;
-    Type   *operand_types[2] = { left, right };
-    Node *operand_nodes[2] = { actual->binary.left,
-                                      actual->binary.right };
-    Argument_Info operands = { .types = operand_types, .count = 2,
-                               .names = NULL, .actuals = operand_nodes };
-    Collect_Interpretations (op_name, &interps);
-    Filter_By_Arguments (&interps, &operands);
-    Retype_Predefined_Operator_Readings (&interps, left, right);
-
-  } else if (actual->kind == NK_APPLY and actual->apply.prefix and
-             actual->apply.prefix->kind == NK_IDENTIFIER) {
-    Symbol *innermost = Symbol_Find (actual->apply.prefix->string_val.text);
-    if (innermost and (innermost->kind == SYMBOL_VARIABLE or
-                       innermost->kind == SYMBOL_CONSTANT or
-                       innermost->kind == SYMBOL_PARAMETER) and
-        Is_Array_Like (innermost->type))
-      return false;
-    Argument_Info inner_actuals = Get_Apply_Profile (actual, false);
-    Collect_Interpretations (actual->apply.prefix->string_val.text, &interps);
-    Filter_By_Arguments (&interps, &inner_actuals);
-
-  } else if (actual->kind == NK_APPLY and actual->apply.prefix and
-             actual->apply.prefix->kind == NK_SELECTED and
-             Collect_Denoted_Region_Interpretations (actual->apply.prefix,
-                                                     &interps)) {
-    Argument_Info inner_actuals = Get_Apply_Profile (actual, false);
-    Filter_By_Arguments (&interps, &inner_actuals);
-
-  } else if (actual->kind == NK_IDENTIFIER and
-             actual->string_val.text.length > 0) {
-    Collect_Interpretations (actual->string_val.text, &interps);
-    Keep_Interpretations_Where (&interps, meaning, kept,
-      meaning->nam and (not Is_Subprogram (meaning->nam) or
-                        Subprogram_Callable_With_No_Arguments (meaning->nam)));
-    interps.count = kept;
-
-  } else if (actual->kind == NK_UNARY_OP) {
-    interps = User_Literal_Operator_Readings (actual);
-
-  } else {
-    return false;
-  }
-  *readings = interps;
-  return true;
 }
 
 bool Operator_Actual_Prefers_Its_Root_Reading (const Node *actual) {
@@ -45769,32 +46565,19 @@ bool Formal_Accepts_Some_Reading (
 
 bool Arguments_Match_Profile (Symbol *sym, Argument_Info *args) {
   if (not sym) return false;
-
-  bool *param_covered = Arena_Allocate (sym->parameter_count * sizeof (bool));
-  for (u32 i = 0; i < sym->parameter_count; i++) {
-    param_covered[i] = false;
-  }
+  Association_Formal *formals = Formals_Of_Profile (sym);
+  Association_Map     map     =
+    Map_Associations (formals, sym->parameters ? sym->parameter_count : 0,
+                      Associations_Of_Arguments (args), args->count,
+                      ASSOCIATIONS_OF_ACTUAL_PARAMETER_PART, NULL);
+  if (not map.legal) return false;
+  bool (*accepts) (Type *, Type *) =
+    sym->is_predefined ? Predefined_Operator_Accepts : Overload_Formal_Accepts;
 
   for (u32 i = 0; i < args->count; i++) {
-    Type *arg_type = args->types[i];
-    Type *param_type = NULL;
-    u32 param_idx = i;
-
-    if (args->names and args->names[i].data) {
-      i32 named = Find_Named_Formal (sym, args->names[i]);
-      if (named < 0) return false;
-      param_idx  = (u32) named;
-      param_type = sym->parameters[named].param_type;
-    } else {
-      if (i >= sym->parameter_count) return false;
-      param_type = sym->parameters[i].param_type;
-    }
-
-    if (param_idx < sym->parameter_count) {
-      if (param_covered[param_idx]) return false;
-      param_covered[param_idx] = true;
-    }
-    Node *actual = args->actuals ? args->actuals[i] : NULL;
+    Type *arg_type   = args->types[i];
+    Type *param_type = formals[map.formal_of[i]].type;
+    Node *actual     = args->actuals ? args->actuals[i] : NULL;
     if (actual and actual->kind == NK_ATTRIBUTE and
         Attribute_Yields_An_Access_Value (actual->attribute.kind)) {
       if (not Access_Attribute_Can_Denote (actual, param_type)) return false;
@@ -45808,21 +46591,13 @@ bool Arguments_Match_Profile (Symbol *sym, Argument_Info *args) {
          Is_Conditional_Expression (actual)) and
         not Flexible_Can_Denote (actual, Peel_Generic_Actual_View (param_type)))
       return false;
-    bool (*accepts) (Type *, Type *) =
-      sym->is_predefined ? Predefined_Operator_Accepts : Overload_Formal_Accepts;
     if (not accepts (param_type, arg_type) and
-        not Formal_Accepts_Some_Reading (
-              param_type, args->actuals ? args->actuals[i] : NULL, accepts))
+        not Formal_Accepts_Some_Reading (param_type, actual, accepts))
       return false;
-  }
-
-  for (u32 i = 0; i < sym->parameter_count; i++) {
-    if (not param_covered[i] and not sym->parameters[i].default_value) {
-      return false;
-    }
   }
   return true;
 }
+
 
 bool Interp_Overloadable (const Interpretation *in) {
   if (not in->nam) return true;
@@ -46134,11 +46909,16 @@ Symbol *Find_Selection_Only (Slice name) {
 }
 
 void Collect_Interpretations (Slice name, Interp_List *interps) {
+  Collect_Interpretations_From (sm->current_scope, name, interps);
+}
+
+void Collect_Interpretations_From (Scope *from, Slice name,
+                                   Interp_List *interps) {
   *interps = Empty_Interp_List;
   u32 hash = Symbol_Hash_Name (name);
   u64 pass = ++Stamp_Generation;
 
-  for (Scope *scope = sm->current_scope; scope; scope = scope->parent) {
+  for (Scope *scope = from; scope; scope = scope->parent) {
     u32 inner_count = interps->count;
     for (Symbol *entry = Scope_Bucket (scope, hash); entry;
          entry = entry->next_in_bucket) {
@@ -46491,31 +47271,49 @@ bool First_Same_Result_Pair (Type **results, u32 count, u32 *first,
   return false;
 }
 
-Symbol *Disambiguate(Interp_List *interps, Type *context_type,
-                     Argument_Info *args, Location construct) {
-  if (interps->count == 0) return NULL;
-  if (interps->count == 1) return interps->items[0].nam;
+Interpretation *Choose_Call_Reading (Interp_List *interps,
+                                     Resolution_Context context) {
+  Argument_Info *args         = context.arguments;
+  Type          *context_type = context.expected;
+  Location       construct    = context.at;
+  if (args and args->count > 0) {
+    Filter_By_Arguments (interps, args);
+    if (interps->count == 0) return NULL;
+  }
+  if (context_type and interps->count > 1) {
+    Type *wanted = Get_Base (context_type);
+    Keep_Interpretations_Where (interps, meaning, exactly,
+      meaning->typ == context_type or
+      (Get_Base (meaning->typ) and Get_Base (meaning->typ) == wanted));
+    if (exactly) interps->count = exactly;
+    else {
+      Keep_Interpretations_Where (interps, meaning, covered,
+                                  Type_Covers (context_type, meaning->typ));
+      if (covered) interps->count = covered;
+    }
+  }
+  if (interps->count == 1) return &interps->items[0];
 
-  i32 best_score = INT32_MIN;
-  Symbol *best = NULL;
-  int unranked_count = 0;
+  i32             best_score     = INT32_MIN;
+  Interpretation *best           = NULL;
+  int             unranked_count = 0;
   for (u32 i = 0; i < interps->count; i++) {
     i32 score = Score_Interpretation (&interps->items[i], context_type, args);
     if (score > best_score) {
       best_score = score;
-      best = interps->items[i].nam;
+      best = &interps->items[i];
       unranked_count = 1;
 
     } else if (score == best_score) {
-      if (Symbol_Hides (interps->items[i].nam, best)) {
-        best = interps->items[i].nam;
-      } else if (not Symbol_Hides (best, interps->items[i].nam)) {
+      if (Symbol_Hides (interps->items[i].nam, best->nam)) {
+        best = &interps->items[i];
+      } else if (not Symbol_Hides (best->nam, interps->items[i].nam)) {
         unranked_count++;
       }
     }
   }
 
-  Check_Aggregate_Type_Is_Determined (interps, args, best);
+  Check_Aggregate_Type_Is_Determined (interps, args, best->nam);
   Check_Name_Is_Unambiguous (interps, args, construct);
 
   if (unranked_count > 1 and construct.filename and
@@ -46588,20 +47386,14 @@ Symbol *Disambiguate(Interp_List *interps, Type *context_type,
   }
 
   if (unranked_count > 1 and context_type) {
-    for (u32 i = 0; i < interps->count; i++) {
-      if (interps->items[i].typ == context_type) {
-        return interps->items[i].nam;
-      }
-    }
-
-    for (u32 i = 0; i < interps->count; i++) {
-      if (not Is_Universal (interps->items[i].typ)) {
-        return interps->items[i].nam;
-      }
-    }
+    for (u32 i = 0; i < interps->count; i++)
+      if (interps->items[i].typ == context_type) return &interps->items[i];
+    for (u32 i = 0; i < interps->count; i++)
+      if (not Is_Universal (interps->items[i].typ)) return &interps->items[i];
   }
   return best;
 }
+
 
 Symbol *Resolve_Overloaded_Call (Slice name,
                                  Argument_Info *args,
@@ -46609,35 +47401,9 @@ Symbol *Resolve_Overloaded_Call (Slice name,
                                  Location construct) {
   Interp_List interps;
   Collect_Interpretations (name, &interps);
-  return Choose_Interpretation_Of_Call (&interps, args, context_type,
-                                        construct);
-}
-
-Symbol *Choose_Interpretation_Of_Call (Interp_List *interps,
-                                       Argument_Info *args,
-                                       Type *context_type,
-                                       Location construct) {
-  if (interps->count == 0) return NULL;
-
-  if (args and args->count > 0) {
-    Filter_By_Arguments (interps, args);
-    if (interps->count == 0) return NULL;
-  }
-
-  if (context_type and interps->count > 1) {
-    Type *wanted = Get_Base (context_type);
-    Keep_Interpretations_Where (interps, meaning, exactly,
-      meaning->typ == context_type or
-      (Get_Base (meaning->typ) and Get_Base (meaning->typ) == wanted));
-    if (exactly) interps->count = exactly;
-    else {
-      Keep_Interpretations_Where (interps, meaning, covered,
-                                  Type_Covers (context_type, meaning->typ));
-      if (covered) interps->count = covered;
-    }
-  }
-
-  return Disambiguate (interps, context_type, args, construct);
+  Interpretation *chosen = Choose (&interps, Calling (args, context_type,
+                                                     construct));
+  return chosen ? chosen->nam : NULL;
 }
 
 Symbol *Declare_Predefined_Type (Slice name, Type *type) {
@@ -46972,7 +47738,7 @@ void Count_Call_Ways (Node_List *actuals, Interp_List *callees,
       wanted = arrays->items[i].ways != 0;
     if (not wanted) return;
     Node        *actual   = actuals->items[a];
-    Interp_List  readings = Interpret_Expression (actual);
+    Interp_List  readings = Discover (actual, Counting_Ways ());
     for (u32 i = 0; i < callees->count; i++)
       if (callees->items[i].ways)
         callees->items[i].ways *= Count_Argument_Ways_From (
@@ -46990,7 +47756,7 @@ void Count_Call_Ways (Node_List *actuals, Interp_List *callees,
 }
 
 u32 Count_Argument_Ways (Node *actual, Type *expected_type) {
-  Interp_List readings = Interpret_Expression (actual);
+  Interp_List readings = Discover (actual, Counting_Ways ());
   return Count_Argument_Ways_From (actual, expected_type, &readings);
 }
 
@@ -47048,11 +47814,6 @@ Distinct_Meaning_Slot *Distinct_Meaning_Slots_For (u32 count) {
   return Distinct_Meaning_Slots;
 }
 
-void Collect_Distinct_Meanings (Slice name, Interp_List *meanings) {
-  Collect_Interpretations (name, meanings);
-  Keep_Distinct_Meanings (meanings);
-}
-
 void Keep_Distinct_Meanings (Interp_List *meanings) {
   Distinct_Meaning_Slot *slots    =
     Distinct_Meaning_Slots_For (meanings->count);
@@ -47092,15 +47853,26 @@ bool Meaning_Is_Selectable_Here (const Symbol *sym, const Symbol *region) {
   if (Inside_Region_Of (region))
     return not sym->declared_in_private_part or sym->declared_in_visible_part or
            Ancestor_Private_Part_Reaches (sym->defining_scope);
-  for (u32 i = 0; i < region->exported_count; i++)
-    if (region->exported[i] == sym) return true;
+  Symbol            *package = (Symbol *) region;
+  Export_Name_Index *index   = Export_Names_Of (package);
+  for (u32 i = First_Export_Named (package, index, sym->name);
+       i < package->exported_count;
+       i = Next_Export_Named (package, index, sym->name, i))
+    for (Symbol *s = package->exported[i]; s; s = s->next_overload)
+      if (s == sym and
+          (s == package->exported[i] or
+           (Declaration_Is_Implicit (s) and
+            (s->declared_in_visible_part or
+             not s->declared_in_private_part))))
+        return true;
   return false;
 }
 
-void Collect_Name_Meanings (Node *name, Interp_List *meanings) {
+void Collect_Name_Meanings (Scope *from, Node *name, Interp_List *meanings) {
   *meanings = Empty_Interp_List;
   if (name->kind == NK_IDENTIFIER) {
-    Collect_Distinct_Meanings (name->string_val.text, meanings);
+    Collect_Interpretations_From (from, name->string_val.text, meanings);
+    Keep_Distinct_Meanings (meanings);
     return;
   }
   if (name->kind != NK_SELECTED or not name->selected.prefix) return;
@@ -47110,31 +47882,6 @@ void Collect_Name_Meanings (Node *name, Interp_List *meanings) {
     Meaning_Is_Selectable_Here (meaning->nam, region));
   meanings->count = selectable;
   Keep_Distinct_Meanings (meanings);
-}
-
-Interp_List Interpret_Name (Node *expression) {
-  Interp_List meanings;
-  Collect_Name_Meanings (expression, &meanings);
-  if (meanings.count == 0) return One_Reading (expression->type, 1);
-  Interp_List result = Empty_Interp_List;
-  for (u32 i = 0; i < meanings.count; i++) {
-    Symbol *candidate = meanings.items[i].nam;
-
-    if (Symbol_In_Any_Class (candidate, SYMBOL_CLASS_FUNCTION)) {
-      if (candidate->return_type and
-          Subprogram_Callable_With_No_Arguments (candidate))
-        Interp_Add_Ways (&result, candidate->return_type, 1);
-    } else if (Symbol_In_Any_Class (candidate, SYMBOL_CLASS_OBJECT |
-                                               SYMBOL_CLASS_LITERAL)) {
-      Type *denoted = Get_Denoted_Type (candidate);
-      if (not denoted) return Unknown_Readings;
-      Interp_Add_Ways (&result, denoted, 1);
-    } else if (not Symbol_In_Any_Class (candidate,
-                                        SYMBOL_CLASS_NAMES_NO_VALUE)) {
-      return Unknown_Readings;
-    }
-  }
-  return result;
 }
 
 Walk_Verdict Local_Name_Visit (Node *node, void *context) {
@@ -47153,141 +47900,6 @@ Walk_Verdict Local_Name_Visit (Node *node, void *context) {
   return WALK_INTO;
 }
 
-Interp_List Interpret_Conditional (Node *expression) {
-  Interp_List common = Empty_Interp_List;
-  bool        first  = true;
-  For_Each_Dependent_Expression (expression, dependent) {
-    if (dependent->kind == NK_RAISE_EXPR or Dependent_Is_Contextual (dependent))
-      continue;
-    Interp_List readings = Interpret_Expression (dependent);
-    if (readings.unknown) return One_Reading (expression->type, 1);
-    if (first) {
-      common = readings;
-      first  = false;
-      continue;
-    }
-    Interp_List kept = Empty_Interp_List;
-    for (u32 i = 0; i < common.count; i++) {
-      u32 ways = Count_Covered_Ways (&readings, common.items[i].typ);
-      if (ways) Interp_Add_Ways (&kept, common.items[i].typ,
-                                 common.items[i].ways * ways);
-    }
-    common = kept;
-  }
-  if (first) return One_Reading (expression->type, 1);
-  For_Each_Dependent_Expression (expression, dependent)
-    if (Dependent_Is_Contextual (dependent))
-      for (u32 i = 0; i < common.count; i++)
-        if (not Dependent_Admits_Reading (dependent, common.items[i].typ))
-          common.items[i].ways = 0;
-  return common;
-}
-
-Interp_List Interpret_Apply (Node *expression) {
-  if (expression->apply.generalized_indexing != ASPECT_NONE)
-    return Interpret_Indexing (expression);
-  Node_List *arguments = &expression->apply.arguments;
-  if (not Actuals_Are_Plain_Positional (arguments))
-    return Unknown_Readings;
-  Node *prefix = expression->apply.prefix;
-  if (not prefix) return Unknown_Readings;
-
-  Interp_List candidates;
-  Collect_Name_Meanings (prefix, &candidates);
-  Interp_List prefix_values = Interpret_Expression (prefix);
-  if (prefix_values.unknown) return Unknown_Readings;
-
-  for (u32 i = 0; i < candidates.count; i++) {
-    Symbol *candidate = candidates.items[i].nam;
-    candidates.items[i].ways =
-      Symbol_In_Any_Class (candidate, SYMBOL_CLASS_FUNCTION) and
-      candidate->return_type and arguments->count > 0 ? 1 : 0;
-  }
-  for (u32 i = 0; i < prefix_values.count; i++) {
-    Type *array_type = prefix_values.items[i].typ;
-    if (not Is_Array_Like (array_type) or
-        array_type->array.index_count != arguments->count or
-        not array_type->array.element_type)
-      prefix_values.items[i].ways = 0;
-  }
-  Count_Call_Ways (arguments, &candidates, &prefix_values);
-
-  Interp_List result = Empty_Interp_List;
-  for (u32 i = 0; i < candidates.count; i++) {
-    Symbol *candidate = candidates.items[i].nam;
-    Interp_Add_Ways (&result, candidate->return_type,
-                     candidates.items[i].ways);
-    if (Symbol_Denotes_A_Type_Mark (candidate) and arguments->count == 1)
-      Interp_Add_Ways (&result, Get_Denoted_Type (candidate), 1);
-  }
-  for (u32 i = 0; i < prefix_values.count; i++)
-    if (prefix_values.items[i].ways)
-      Interp_Add_Ways (&result,
-                       prefix_values.items[i].typ->array.element_type,
-                       prefix_values.items[i].ways);
-  return result;
-}
-
-Interp_List Interpret_Indexing (Node *expression) {
-  Interp_List readings = Indexing_Readings (expression);
-  Interp_List result   = Empty_Interp_List;
-  if (readings.count == 0) return Unknown_Readings;
-  for (u32 i = 0; i < readings.count; i++)
-    Interp_Add_Ways (&result, readings.items[i].typ, 1);
-  return result;
-}
-
-Interp_List Interpret_Operator (Node *expression) {
-  bool unary = expression->kind == NK_UNARY_OP;
-  Node *operands[2] = {
-    unary ? expression->unary.operand : expression->binary.left,
-    unary or Token_In_Any_Class (expression->binary.op,
-                                 TOKEN_CLASS_MEMBERSHIP)
-          ? NULL : expression->binary.right };
-  if (not expression->type) return Unknown_Readings;
-
-  u32 ways = 1;
-  for (u32 k = 0; k < 2 and ways; k++) {
-    if (not operands[k]) continue;
-    if (not operands[k]->type) return Unknown_Readings;
-    ways *= Count_Argument_Ways (operands[k], operands[k]->type);
-  }
-  return One_Reading (expression->type, ways);
-}
-
-Interp_List Interpret_Expression (Node *expression) {
-  if (not expression) return Unknown_Readings;
-  switch (expression->kind) {
-    case NK_IDENTIFIER:
-    case NK_SELECTED:
-      return Interpret_Name (expression);
-    case NK_IF_EXPR:
-    case NK_CASE_EXPR:
-      return Interpret_Conditional (expression);
-    case NK_DECLARE_EXPR:
-      return Walk_Tree (expression->declare_expr.expression, Local_Name_Visit,
-                        &expression->declare_expr.declarations)
-               ? One_Reading (expression->type, 1)
-               : Interpret_Expression (expression->declare_expr.expression);
-    case NK_APPLY:
-      return Literal_As_Written (expression) != expression
-               ? One_Reading (expression->type, 1)
-               : Interpret_Apply (expression);
-    case NK_BINARY_OP:
-    case NK_UNARY_OP:
-      return Interpret_Operator (expression);
-    case NK_QUALIFIED: {
-      Node *mark = expression->qualified.subtype_mark;
-      Type *mark_type = mark ? mark->type : NULL;
-      if (not mark_type) return Unknown_Readings;
-      u32 ways = Count_Argument_Ways (expression->qualified.expression,
-                                      mark_type);
-      return One_Reading (mark_type, ways);
-    }
-    default:
-      return One_Reading (expression->type, 1);
-  }
-}
 
 void Reject_Ambiguous_Expression (Node *expression) {
   Reject (expression,
@@ -47313,7 +47925,7 @@ void Require_One_Call_Reading (Node *call, int errors_before) {
   Node_List *arguments = &call->apply.arguments;
   if (not Actuals_Are_Plain_Positional (arguments)) return;
   Interp_List meanings;
-  Collect_Name_Meanings (prefix, &meanings);
+  Collect_Name_Meanings (sm->current_scope, prefix, &meanings);
   for (u32 i = 0; i < meanings.count; i++) {
     Symbol *candidate = meanings.items[i].nam;
     meanings.items[i].ways = candidate and
@@ -47388,29 +48000,18 @@ bool Repick_Nested_Call (Node *call, Type *ctx,
   }
   if (not best or best == call->symbol) return false;
 
-  callee_name->symbol = best; callee_name->type = best->return_type;
+  Commit (callee_name, &(Interpretation){ .nam = best,
+                                          .typ = best->return_type });
   Bind_Call_To (call, best);
   return true;
 }
 
 bool Profiles_Are_Type_Conformant (Symbol *left, Symbol *right) {
-  if (not left or not right) return false;
-  if (left->parameter_count != right->parameter_count) return false;
-  Type *left_result  = Get_Result_Type (left);
-  Type *right_result = Get_Result_Type (right);
-  if ((left_result != NULL) != (right_result != NULL)) return false;
-  if (left_result and not Same_Base_Type (left_result, right_result))
-    return false;
-  for (u32 i = 0; i < left->parameter_count; i++) {
-    Type *left_parameter  = left->parameters[i].param_type;
-    Type *right_parameter = right->parameters[i].param_type;
-    if (not left_parameter or not right_parameter) return false;
-    if (Same_Base_Type (left_parameter, right_parameter)) continue;
-    if (not Anonymous_Access_Parameters_Conform (left_parameter,
-                                                 right_parameter))
-      return false;
-  }
-  return true;
+  return left and right and
+         Walk_Profile_Mismatches (Shape_Of_Profile (right),
+                                  Shape_Of_Profile (left), NULL,
+                                  PROFILE_RULES_TYPE, NULL).kind ==
+           PROFILE_MATCHES;
 }
 
 bool Anonymous_Access_Parameters_Conform (Type *left, Type *right) {
@@ -49466,7 +50067,8 @@ bool Retry_Call_Prefix_For_Component (Node *node) {
         Find_Record_Component (result, node->selected.selector) < 0)
       continue;
 
-    Type *retried = Reread_Under_Context (call, candidate->return_type);
+    Commit (call, NULL);
+    Type *retried = Resolve (call, Expecting (candidate->return_type));
     Type *retried_record =
       retried ? Get_Underlying_Of_Kind (retried, TYPE_CLASS_RECORD) : NULL;
     i32 slot = retried_record
@@ -50285,20 +50887,15 @@ bool Forget_Concatenation_Reading (Node *node) {
       node->binary.op != TK_AMPERSAND)
     return false;
   Node *operands[2] = { node->binary.left, node->binary.right };
-  for (int i = 0; i < 2; i++) {
-    Node *operand = operands[i];
-    if (not operand) continue;
-    if (operand->kind == NK_STRING) {
-      operand->type    = NULL;
-      operand->interps = NULL;
-    } else
-      Forget_Concatenation_Reading (operand);
-  }
-  node->type    = NULL;
-  node->symbol  = NULL;
-  node->interps = NULL;
+  for (int i = 0; i < 2; i++)
+    if (operands[i] and operands[i]->kind == NK_STRING)
+      Commit (operands[i], NULL);
+    else
+      Forget_Concatenation_Reading (operands[i]);
+  Commit (node, NULL);
   return true;
 }
+
 
 bool Repick_Dereferenced_Call (Node *actual, Type *wanted) {
   if (not Is_Dereference (actual)) return false;
@@ -50313,18 +50910,18 @@ bool Repick_Dereferenced_Call (Node *actual, Type *wanted) {
 void Bind_Actuals_To_Formals (Node *apply, Symbol *name_view,
                               Symbol *profile_view,
                               u32 first_actual) {
-  for (u32 i = first_actual; i < apply->apply.arguments.count; i++) {
-    Node *association = apply->apply.arguments.items[i];
-    Node *actual      = association;
-    i32      formal      = (i32) (i - first_actual);
-
-    if (association->kind == NK_ASSOCIATION and
-        association->association.expression) {
-      Node *written = Get_Formal_Name (association);
-      if (written)
-        formal = Find_Named_Formal (name_view, written->string_val.text);
-      actual = association->association.expression;
-    }
+  u32               count;
+  Association_View *items = Associations_Of (&apply->apply.arguments,
+                                             first_actual, &count);
+  Association_Map   map   =
+    Map_Associations (Formals_Of_Profile (name_view),
+                      name_view->parameters ? name_view->parameter_count : 0,
+                      items, count, ASSOCIATIONS_OF_ACTUAL_PARAMETER_PART,
+                      NULL);
+  for (u32 i = 0; i < count; i++) {
+    Node *association = items[i].written;
+    Node *actual      = items[i].value;
+    i32   formal      = map.formal_of[i];
     if (association->kind == NK_ASSOCIATION)
       association->association.formal_ordinal =
         formal < 0 ? FORMAL_ORDINAL_NO_SUCH_FORMAL : formal + 1;
@@ -50357,8 +50954,8 @@ void Bind_Actuals_To_Formals (Node *apply, Symbol *name_view,
         not Type_Covers_Strict (formal_type, actual->type) and
         not Repick_Dereferenced_Call (actual, formal_type) and
         Forget_Concatenation_Reading (actual))
-      Resolve_Expression_In_Context (actual, formal_type);
-    Resolve_Operand (actual, formal_type);
+      Resolve (actual, Expecting (formal_type));
+    Resolve (actual, Operand_Of (formal_type));
     Require_One_Interpretation (actual, formal_type, errors_before);
     if (Subprogram_Passes_Hidden_Formals (profile_view))
       Note_An_Allocator_Of_The_Call (actual,
@@ -50636,7 +51233,7 @@ Interp_List Readings_Of_Expression (Node *expression) {
     case NK_SELECTED:
     case NK_QUALIFIED:
     case NK_ATTRIBUTE:
-      return Interpret_Expression (expression);
+      return Discover (expression, Context_Free ());
     default:
       return Unknown_Readings;
   }
@@ -50649,6 +51246,7 @@ bool Readings_Hold_Two_Types (const Interp_List *readings,
     for (u32 k = 0; k < i; k++) {
       Type *one = readings->items[k].typ, *other = readings->items[i].typ;
       if (not one or not other or
+          not readings->items[k].ways or not readings->items[i].ways or
           (admits and (not admits (one) or not admits (other))) or
           Context_Admits_One_Reading (one, other) or
           Context_Admits_One_Reading (other, one))
@@ -50766,7 +51364,7 @@ Type *Resolve_Apply_On_Type_Mark (Node *apply,
   if (count == 1) {
     Node *operand = apply->apply.arguments.items[0];
     if (Is_Conditional_Expression (operand) and not operand->type)
-      Reread_Under_Context (operand, type_mark->type);
+      Resolve (operand, Operand_Of (type_mark->type));
     const char *forbidden = Type_Conversion_Forbids_Form (operand);
     Type       *readings[2];
     if (forbidden)
@@ -50932,7 +51530,7 @@ Type *Resolve_Apply_As_Indexed_Component (Node *apply,
     } else if (argument->kind == NK_SELECTED and argument->symbol and
                argument->symbol->kind == SYMBOL_LITERAL and index_type and
                not Type_Covers (index_type, argument->type))
-      Reread_Under_Context (argument, index_type);
+      Resolve (argument, Expecting (index_type));
     else if (not Interpret_As_User_Literal (argument, index_type))
       Take_Generalized_Reference (argument, index_type);
     if (not Index_Argument_Admits_Type (argument, index_type)) {
@@ -51925,14 +52523,7 @@ void Seed_Prefix_By_Its_Selector (Node *node) {
       return;
     chosen = meanings.items[i].typ;
   }
-  if (functions > 1 and chosen) Seed_Expected_Type (prefix, chosen);
-}
-
-void Seed_Expected_Type (Node *expr, Type *expected) {
-  if (not expr or not expected or expr->type) return;
-  expr->expected_type = expected;
-  if (Node_In_Any_Class (expr, NODE_CLASS_TAKES_TYPE_FROM_CONTEXT))
-    expr->type = expected;
+  if (functions > 1 and chosen) Seed_Context (prefix, chosen);
 }
 
 Interp_List *Node_Interps_Reset (Node *n) {
@@ -52927,7 +53518,7 @@ void Analyze_Binary (Node *n) {
       if (not Is_Access (candidate[1 - s][i]) or
           not Access_Attribute_Can_Denote (operand[s], candidate[1 - s][i]))
         continue;
-      Resolve_Operand (operand[s], candidate[1 - s][i]);
+      Resolve (operand[s], Operand_Of (candidate[1 - s][i]));
       Interp_Add (Node_Interps_Reset (operand[s]), operand[s]->symbol,
                   operand[s]->type, operand[s]->type, NULL);
       count[s] = Collect_Operand_Types (operand[s]->interps, candidate[s]);
@@ -53221,56 +53812,14 @@ void Analyze_Expr (Node *n) {
   Interp_List *out = Node_Interps_Reset (n);
   Interp_Add (out, n->symbol, t, t, NULL);
   if (Literal_As_Written (n) != n) return;
-  {
-    bool         is_call = n->kind == NK_APPLY and
-                           n->apply.resolution == APPLY_CALL;
-    Node *name    = is_call ? n->apply.prefix : n;
-    Symbol      *package = name and name->kind == NK_SELECTED and
-                           name->selected.prefix
-                             ? name->selected.prefix->symbol : NULL;
-    if (n->symbol and package and package->kind == SYMBOL_PACKAGE and
-        (is_call ? n->symbol->kind == SYMBOL_FUNCTION
-                 : n->symbol->kind == SYMBOL_LITERAL))
-      for (u32 i = 0; i < package->exported_count; i++) {
-        Symbol *exported = package->exported[i];
-        if (not exported or
-            not Slices_Match (exported->name,
-                                         name->selected.selector)) continue;
-        for (Symbol *c = exported; c; c = c->next_overload) {
-          if (is_call) {
-            if (c->kind == SYMBOL_FUNCTION and c->return_type and
-                c->parameter_count == n->symbol->parameter_count)
-              Interp_Add (out, c, c->return_type, c->return_type, NULL);
-          } else if (c->kind == SYMBOL_LITERAL and c->type) {
-            Interp_Add (out, c, c->type, c->type, NULL);
-          }
-        }
-      }
-  }
-  if (n->kind == NK_APPLY and n->apply.resolution == APPLY_CALL and
-      n->apply.prefix and n->apply.prefix->kind == NK_IDENTIFIER and
-      n->symbol and n->symbol->kind == SYMBOL_FUNCTION) {
-    Interp_List all;
-    Collect_Interpretations (n->apply.prefix->string_val.text, &all);
-    u32 earlier = out->count;
-    for (u32 i = 0; i < all.count; i++) {
-      Symbol *c = all.items[i].nam;
-      if (not c or c->kind != SYMBOL_FUNCTION or not c->return_type) continue;
-      if (c->parameter_count != n->symbol->parameter_count) continue;
-      Interp_Add_Unless_Among (out, earlier, c, c->return_type,
-                               c->return_type, NULL);
-    }
-  }
-  if (n->kind == NK_APPLY and n->apply.resolution == APPLY_CALL and
-      n->apply.generalized_indexing != ASPECT_NONE) {
-    Interp_List readings = Indexing_Readings (n);
-    for (u32 i = 0; i < readings.count; i++) {
-      Symbol *reading = readings.items[i].nam;
-      Interp_Add (out, reading, reading->return_type, reading->return_type,
-                  NULL);
-    }
+  Interp_List readings = Discover (n, Context_Free ());
+  for (u32 i = 0; i < readings.count; i++) {
+    Interpretation *reading = &readings.items[i];
+    if (not reading->typ or (not reading->nam and reading->typ == t)) continue;
+    Interp_Add (out, reading->nam, reading->typ, reading->typ, NULL);
   }
 }
+
 
 bool Hides_Type (Type *actual, Type *formal, bool peel_views) {
   if (not actual or not formal) return actual == formal;
@@ -53293,94 +53842,104 @@ bool Is_Instance_Formal_Binding (Symbol *s) {
   return owner and owner->generic_template;
 }
 
-Interpretation *Select_Interp (Interp_List *l, Type *ctx) {
-  if (not l or l->count == 0) return NULL;
-
-  INTERP_SCRATCH (Interpretation *, c, l->count); u32 nc = 0;
+u32 Admissible_Readings (Interp_List *l, Type *ctx, Interpretation **c) {
+  u32 nc = 0;
   for (u32 i = 0; i < l->count; i++)
     if (not ctx or Type_Covers (ctx, l->items[i].typ)) c[nc++] = &l->items[i];
   if (nc == 0) for (u32 i = 0; i < l->count; i++) c[nc++] = &l->items[i];
-  if (nc == 1) return c[0];
+  return nc;
+}
 
-  {
-    u32 w = 0;
-    for (u32 i = 0; i < nc; i++) {
-      bool hidden_literal = false;
-      if (c[i]->nam and c[i]->nam->kind == SYMBOL_LITERAL)
-        for (u32 j = 0; j < nc; j++)
-          if (Literal_Hidden_By_Function_Homograph (c[i]->nam, c[j]->nam)) {
-            hidden_literal = true;
-            break;
-          }
-      if (not hidden_literal) c[w++] = c[i];
-    }
-    nc = w;
-    if (nc == 1) return c[0];
-  }
-
-  Interpretation *user_hit = NULL;
-  {
-    u32 w = 0;
-    for (u32 i = 0; i < nc; i++) {
-      bool hidden = false;
-      if (not c[i]->nam)
-        for (u32 j = 0; j < nc; j++) {
-          bool peel = Is_Instance_Formal_Binding (c[j]->nam);
-          if (c[j]->nam and Hides_Type (c[i]->opnd[0], c[j]->opnd[0], peel) and
-              Hides_Type (c[i]->opnd[1], c[j]->opnd[1], peel) and
-              Hides_Type (c[i]->typ, c[j]->typ, peel)) {
-            hidden = true;
-            if (not user_hit) user_hit = c[j];
-            break;
-          }
+u32 Drop_Hidden_Readings (Interpretation **c, u32 nc,
+                          Interpretation **user_hit) {
+  u32 w = 0;
+  for (u32 i = 0; i < nc; i++) {
+    bool hidden_literal = false;
+    if (c[i]->nam and c[i]->nam->kind == SYMBOL_LITERAL)
+      for (u32 j = 0; j < nc; j++)
+        if (Literal_Hidden_By_Function_Homograph (c[i]->nam, c[j]->nam)) {
+          hidden_literal = true;
+          break;
         }
-      if (not hidden) c[w++] = c[i];
-    }
-    nc = w;
-    if (nc == 1) return c[0];
+    if (not hidden_literal) c[w++] = c[i];
   }
+  nc = w;
+  if (nc == 1) return nc;
 
-  {
-    Interpretation *pu = NULL;
-    bool pu_fully_universal = false;
-    for (u32 i = 0; i < nc; i++)
-      if (not c[i]->nam and Is_Universal (c[i]->opnd[0])) {
-        bool fully = not c[i]->opnd[1] or Is_Universal (c[i]->opnd[1]);
-        if (fully or not pu_fully_universal) {
-          pu = c[i];
-          pu_fully_universal = fully;
+  w = 0;
+  for (u32 i = 0; i < nc; i++) {
+    bool hidden = false;
+    if (not c[i]->nam)
+      for (u32 j = 0; j < nc; j++) {
+        bool peel = Is_Instance_Formal_Binding (c[j]->nam);
+        if (c[j]->nam and Hides_Type (c[i]->opnd[0], c[j]->opnd[0], peel) and
+            Hides_Type (c[i]->opnd[1], c[j]->opnd[1], peel) and
+            Hides_Type (c[i]->typ, c[j]->typ, peel)) {
+          hidden = true;
+          if (not *user_hit) *user_hit = c[j];
+          break;
         }
       }
-    if (pu) {
-      bool ctx_demands_concrete = false;
-      if (ctx and not Is_Universal (ctx))
-        for (u32 i = 0; i < nc; i++) {
-          Type *t = c[i]->typ;
-          if (c[i] == pu or not t or Is_Universal (t)) continue;
-          if (t->parent_type == ctx or ctx->parent_type == t) continue;
-          if (t == ctx or (t->base_type and t->base_type == ctx) or
-              (ctx->base_type and ctx->base_type == t)) { ctx_demands_concrete = true; break; }
-        }
-      if (not ctx_demands_concrete) return pu;
-    }
+    if (not hidden) c[w++] = c[i];
   }
+  return w;
+}
 
-  if (ctx) {
-    if (user_hit and user_hit->typ == ctx) return user_hit;
-    for (u32 i = 0; i < nc; i++)
-      if (c[i]->nam and c[i]->typ == ctx and c[i]->opnd[0] == ctx) return c[i];
-    for (u32 i = 0; i < nc; i++)
-      if (c[i]->typ == ctx) return c[i];
-    Type *ctx_base = Get_Base (ctx);
-    for (u32 i = 0; i < nc; i++)
-      if (c[i]->typ and Get_Base (c[i]->typ) == ctx_base) return c[i];
-    Type *ctx_root = Get_Root (ctx);
-    for (u32 i = 0; i < nc; i++)
-      if (c[i]->typ and Get_Root (c[i]->typ) == ctx_root) return c[i];
+Interpretation *Preferred_Reading (Interpretation **c, u32 nc, Type *ctx,
+                                   Interpretation *user_hit) {
+  Interpretation *pu = NULL;
+  bool pu_fully_universal = false;
+  for (u32 i = 0; i < nc; i++)
+    if (not c[i]->nam and Is_Universal (c[i]->opnd[0])) {
+      bool fully = not c[i]->opnd[1] or Is_Universal (c[i]->opnd[1]);
+      if (fully or not pu_fully_universal) {
+        pu = c[i];
+        pu_fully_universal = fully;
+      }
+    }
+  if (pu) {
+    bool ctx_demands_concrete = false;
+    if (ctx and not Is_Universal (ctx))
+      for (u32 i = 0; i < nc; i++) {
+        Type *t = c[i]->typ;
+        if (c[i] == pu or not t or Is_Universal (t)) continue;
+        if (t->parent_type == ctx or ctx->parent_type == t) continue;
+        if (t == ctx or (t->base_type and t->base_type == ctx) or
+            (ctx->base_type and ctx->base_type == t)) {
+          ctx_demands_concrete = true;
+          break;
+        }
+      }
+    if (not ctx_demands_concrete) return pu;
   }
+  if (not ctx) return NULL;
+  if (user_hit and user_hit->typ == ctx) return user_hit;
+  for (u32 i = 0; i < nc; i++)
+    if (c[i]->nam and c[i]->typ == ctx and c[i]->opnd[0] == ctx) return c[i];
+  for (u32 i = 0; i < nc; i++)
+    if (c[i]->typ == ctx) return c[i];
+  Type *ctx_base = Get_Base (ctx);
+  for (u32 i = 0; i < nc; i++)
+    if (c[i]->typ and Get_Base (c[i]->typ) == ctx_base) return c[i];
+  Type *ctx_root = Get_Root (ctx);
+  for (u32 i = 0; i < nc; i++)
+    if (c[i]->typ and Get_Root (c[i]->typ) == ctx_root) return c[i];
+  return NULL;
+}
+
+Interpretation *Choose_Operator_Reading (Interp_List *l, Type *ctx) {
+  INTERP_SCRATCH (Interpretation *, c, l->count);
+  u32 nc = Admissible_Readings (l, ctx, c);
+  if (nc == 1) return c[0];
+  Interpretation *user_hit = NULL;
+  nc = Drop_Hidden_Readings (c, nc, &user_hit);
+  if (nc == 1) return c[0];
+  Interpretation *preferred = Preferred_Reading (c, nc, ctx, user_hit);
+  if (preferred) return preferred;
   for (u32 i = 0; i < nc; i++) if (not Is_Universal (c[i]->typ)) return c[i];
   return c[0];
 }
+
 
 Type *Derive_Catenation_Target (Node *o, Type *arr,
                                 Type *elem) {
@@ -53420,10 +53979,8 @@ Type *Resolve_Context_Catenation (Node *n, Type *ctx) {
         Is_Array_Like (operands[k]->type) and
         Get_Base (operands[k]->type) != arr)
       Forget_Concatenation_Reading (operands[k]);
-  Resolve_Operand (n->binary.left,
-                   Derive_Catenation_Target (n->binary.left,  arr, elem));
-  Resolve_Operand (n->binary.right,
-                   Derive_Catenation_Target (n->binary.right, arr, elem));
+  Resolve (n->binary.left, Operand_Of (Derive_Catenation_Target (n->binary.left,  arr, elem)));
+  Resolve (n->binary.right, Operand_Of (Derive_Catenation_Target (n->binary.right, arr, elem)));
   n->type = (Get_Base (ctx) == arr) ? ctx : arr;
   return n->type;
 }
@@ -53547,18 +54104,15 @@ Type *Resolve_In_Context (Node *n, Type *ctx) {
         filtered.count = kept;
         Check_Name_Is_Unambiguous (&filtered, NULL, n->location);
       }
-      Interpretation *pick = Select_Interp (n->interps, ctx);
-      if (pick) {
-        if (pick->nam != n->symbol) Note_Symbol_Read (pick->nam);
-        n->symbol = pick->nam; n->type = pick->typ;
-      }
+      Interpretation *pick = Choose (n->interps, Expecting (ctx));
+      if (pick) Commit (n, pick);
     }
     Refuse_Name_Not_Serving (n);
     return n->type;
   }
   if (n->kind != NK_BINARY_OP and n->kind != NK_UNARY_OP)
     return n->type;
-  Interpretation *pick = Select_Interp (n->interps, ctx);
+  Interpretation *pick = Choose (n->interps, Expecting (ctx));
   if (not pick) {
     if (n->kind == NK_BINARY_OP and n->binary.op == TK_AMPERSAND)
       return Resolve_Context_Catenation (n, ctx);
@@ -53581,9 +54135,7 @@ Type *Resolve_In_Context (Node *n, Type *ctx) {
       Get_Base (ctx)->array.element_type and
       Type_Covers (Get_Base (ctx)->array.element_type, pick->typ))
     return Resolve_Context_Catenation (n, ctx);
-  n->type = pick->typ;
-  if (pick->nam != n->symbol) Note_Symbol_Read (pick->nam);
-  n->symbol = pick->nam;
+  Commit (n, pick);
 
   if (not pick->nam and pick->typ and Is_Universal (pick->typ) and
       ctx and not Is_Universal (ctx) and Is_Numeric (ctx) and
@@ -53612,7 +54164,8 @@ Type *Resolve_In_Context (Node *n, Type *ctx) {
         (n->unary.op == TK_MINUS or n->unary.op == TK_PLUS or
          n->unary.op == TK_ABS) and
         n->unary.operand and n->unary.operand->kind == NK_APPLY) {
-      Type *rt = Reread_Under_Context (n->unary.operand, ctx);
+      Commit (n->unary.operand, NULL);
+      Type *rt = Resolve (n->unary.operand, Expecting (ctx));
       if (rt and Type_Covers (ctx, rt)) {
         n->type = rt;
         return n->type;
@@ -53621,11 +54174,11 @@ Type *Resolve_In_Context (Node *n, Type *ctx) {
     if (not pick->nam and Is_Universal_Integer (pick->typ) and
         Is_Unsigned (ctx) and n->unary.op != TK_ALL) {
       n->type = ctx;
-      Resolve_Operand (n->unary.operand, ctx);
+      Resolve (n->unary.operand, Operand_Of (ctx));
       return n->type;
     }
     if (n->unary.op != TK_ALL) {
-      Resolve_Operand (n->unary.operand, pick->opnd[0]);
+      Resolve (n->unary.operand, Operand_Of (pick->opnd[0]));
       Note_An_Allocator_Of_The_Call (n->unary.operand, MODE_IN, pick->opnd[0]);
       Check_Static_Modular_Operand (n, n->unary.operand, pick->opnd[0]);
     }
@@ -53680,7 +54233,7 @@ Type *Resolve_In_Context (Node *n, Type *ctx) {
       Type *ot = ops[k] ? ops[k]->type : NULL;
       bool real_side = Is_Real (ot) or Is_Fixed_Point (ot) or
                        (ops[k] and ops[k]->kind == NK_REAL);
-      Resolve_Operand (ops[k], real_side ? ctx : sm->type_integer);
+      Resolve (ops[k], Operand_Of (real_side ? ctx : sm->type_integer));
     }
     return n->type;
   }
@@ -53689,8 +54242,8 @@ Type *Resolve_In_Context (Node *n, Type *ctx) {
       Is_Universal_Integer (pick->typ) and not Is_Universal (ctx) and
       (Is_Unsigned (ctx) or Has_Integer_Representation (ctx))) {
     n->type = ctx;
-    Resolve_Operand (n->binary.left,  ctx);
-    Resolve_Operand (n->binary.right, sm->type_integer);
+    Resolve (n->binary.left, Operand_Of (ctx));
+    Resolve (n->binary.right, Operand_Of (sm->type_integer));
     Check_Static_Modular_Operand (n, n->binary.left, ctx);
     return n->type;
   }
@@ -53702,15 +54255,15 @@ Type *Resolve_In_Context (Node *n, Type *ctx) {
     n->type = ctx;
     Node *operands[2] = { n->binary.left, n->binary.right };
     for (int k = 0; k < 2; k++) {
-      Resolve_Operand (operands[k], ctx);
+      Resolve (operands[k], Operand_Of (ctx));
       if (Static_Value_Is_Universal (operands[k]))
         Note_Certain_Constraint_Error (operands[k], ctx, "operand");
     }
     return n->type;
   }
 
-  Resolve_Operand (n->binary.left,  pick->opnd[0]);
-  Resolve_Operand (n->binary.right, pick->opnd[1]);
+  Resolve (n->binary.left, Operand_Of (pick->opnd[0]));
+  Resolve (n->binary.right, Operand_Of (pick->opnd[1]));
   Note_An_Allocator_Of_The_Call (n->binary.left,  MODE_IN, pick->opnd[0]);
   Note_An_Allocator_Of_The_Call (n->binary.right, MODE_IN, pick->opnd[1]);
   Check_Static_Modular_Operand (n, n->binary.left,  pick->opnd[0]);
@@ -53731,7 +54284,7 @@ void Seed_Catenation_Operands (Node *operand, Type *array_base) {
 
 void Resolve_Operand_Against_Type_Mark (Node *expr, Type *mark) {
   if (not expr) return;
-  Seed_Expected_Type (expr, mark);
+  Seed_Context (expr, mark);
   if (expr->kind == NK_CHARACTER and mark and Resolve_Char_As_Enum (expr, mark))
     return;
   Resolve_Expression (expr);
@@ -53863,11 +54416,11 @@ void Resolve_Discrete_Range_In_Context (Node *discrete_range,
   if (not discrete_range) return;
   discrete_range->name_use = NAME_AS_ENTITY;
   if (discrete_range->kind == NK_RANGE) {
-    Resolve_Operand (discrete_range->range.low,  context);
-    Resolve_Operand (discrete_range->range.high, context);
+    Resolve (discrete_range->range.low, Operand_Of (context));
+    Resolve (discrete_range->range.high, Operand_Of (context));
     discrete_range->type = Get_Range_Type (discrete_range);
   } else {
-    Resolve_Operand (discrete_range, context);
+    Resolve (discrete_range, Operand_Of (context));
   }
   if (not discrete_range->type) Resolve_Expression (discrete_range);
 }
@@ -54154,6 +54707,17 @@ Node *Peel_Value_Allocator (Node *expression) {
 Type *Constrain_Record_By_Discriminants (Type *disc_target,
                                          Node *constraint) {
   u32 assoc_count = constraint->discriminant_constraint.associations.count;
+  Association_Map map = { 0 };
+  if (disc_target and disc_target->record.has_discriminants) {
+    u32               item_count;
+    Association_View *items =
+      Associations_Of (&constraint->discriminant_constraint.associations, 0,
+                       &item_count);
+    map = Map_Associations (Formals_Of_Discriminants (disc_target),
+                            disc_target->record.discriminant_count, items,
+                            item_count, ASSOCIATIONS_OF_DISCRIMINANT_CONSTRAINT,
+                            NULL);
+  }
 
   for (u32 i = 0; i < assoc_count; i++) {
     Node *assoc = constraint->discriminant_constraint.associations.items[i];
@@ -54161,19 +54725,9 @@ Type *Constrain_Record_By_Discriminants (Type *disc_target,
       continue;
     Node *vexpr = assoc->association.expression;
 
-    Type *dtype = NULL;
-    if (disc_target and disc_target->record.has_discriminants) {
-      u32 didx = i;
-      if (assoc->association.choices.count > 0) {
-        Node *ch = assoc->association.choices.items[0];
-        if (ch and ch->kind == NK_IDENTIFIER) {
-          i32 k = Find_Record_Component (disc_target, ch->string_val.text);
-          if (k >= 0) didx = (u32) k;
-        }
-      }
-      if (didx < disc_target->record.discriminant_count)
-        dtype = disc_target->record.components[didx].component_type;
-    }
+    Type *dtype = map.formal_of and map.formal_of[i] >= 0
+      ? disc_target->record.components[map.formal_of[i]].component_type
+      : NULL;
     if (vexpr->kind == NK_CHARACTER and dtype) {
       Type *enum_t = Get_Underlying_Of_Kind (dtype, TYPE_CLASS_ENUMERATION);
       if (enum_t and enum_t->kind == TYPE_ENUMERATION)
@@ -54181,7 +54735,7 @@ Type *Constrain_Record_By_Discriminants (Type *disc_target,
     }
     int errors_before = Error_Count;
     Allocate_A_Value_Discriminant (vexpr, dtype);
-    Resolve_Operand (vexpr, dtype);
+    Resolve (vexpr, Operand_Of (dtype));
     if (not vexpr->type) Resolve_Expression (vexpr);
 
     if (dtype and vexpr->type and not Operand_Type_Is (dtype, vexpr->type) and
@@ -54335,8 +54889,8 @@ Type *Derive_Attribute_Type (Node *node,
 void Resolve_Real_Definition_Range (Node *range_node) {
   if (not range_node) return;
   if (range_node->kind == NK_RANGE) {
-    Seed_Expected_Type (range_node->range.low,  sm->type_universal_real);
-    Seed_Expected_Type (range_node->range.high, sm->type_universal_real);
+    Seed_Context (range_node->range.low,  sm->type_universal_real);
+    Seed_Context (range_node->range.high, sm->type_universal_real);
   }
   Resolve_Expression (range_node);
   if (range_node->kind == NK_RANGE) {
@@ -54352,7 +54906,7 @@ void Resolve_Range_Bound_Against_Other (Node *bound,
   if (not bound or not other_end_type or
       Operand_Type_Is (other_end_type, bound->type))
     return;
-  Resolve_Operand (bound, other_end_type);
+  Resolve (bound, Operand_Of (other_end_type));
 }
 
 bool Measure_Component_Extent (Type *component_type, u32 *bytes) {
@@ -54417,7 +54971,7 @@ void Add_Component_Declaration (Record_Layout *layout,
       "the subtype of a record component");
 
   if (declaration->component.init) {
-    Seed_Expected_Type (declaration->component.init, component_type);
+    Seed_Context (declaration->component.init, component_type);
     Resolve_Expression (declaration->component.init);
     Check_Default_Expression_Type (declaration->component.init,
                                    component_type, "component's",
@@ -55414,7 +55968,7 @@ void Resolve_Record_Aggregate_Named_Item (
 
   int errors_before = Error_Count;
   Allocate_A_Value_Discriminant (item->association.expression, component_type);
-  Seed_Expected_Type (item->association.expression, component_type);
+  Seed_Context (item->association.expression, component_type);
   if (item->association.expression->kind == NK_CHARACTER and component_type) {
     Type *enumeration =
       Get_Underlying_Of_Kind (component_type, TYPE_CLASS_ENUMERATION);
@@ -55495,7 +56049,7 @@ void Resolve_Record_Aggregate_Positional_Item (
   if (coverage->component_index < count) {
     component_type = components[coverage->component_index].component_type;
     Allocate_A_Value_Discriminant (item, component_type);
-    Seed_Expected_Type (item, component_type);
+    Seed_Context (item, component_type);
     coverage->covered[coverage->component_index] = true;
     coverage->component_index++;
   }
@@ -55573,7 +56127,7 @@ void Resolve_Array_Aggregate_Choices (Node *item,
         Resolve_Char_As_Enum (endpoint[e], index_type);
       else if (Node_In_Any_Class (endpoint[e],
                                   NODE_CLASS_SIMPLE_OR_EXPANDED_NAME))
-        Seed_Expected_Type (endpoint[e], index_type);
+        Seed_Context (endpoint[e], index_type);
     }
   }
 }
@@ -55779,10 +56333,10 @@ Type *Resolve_Attribute (Node *node) {
         Resolve_Char_As_Enum (argument, written_prefix_type))
       continue;
 
-    if (operand_takes_prefix_type)               Seed_Expected_Type (argument, written_prefix_type);
+    if (operand_takes_prefix_type)               Seed_Context (argument, written_prefix_type);
     else if (attribute_kind == ATTRIBUTE_VAL or attribute_kind == ATTRIBUTE_MOD)
-      Seed_Expected_Type (argument, sm->type_universal_integer);
-    else if (attribute_kind == ATTRIBUTE_VALUE)  Seed_Expected_Type (argument, sm->type_string);
+      Seed_Context (argument, sm->type_universal_integer);
+    else if (attribute_kind == ATTRIBUTE_VALUE)  Seed_Context (argument, sm->type_string);
     Resolve_Expression (argument);
   }
 
@@ -56028,7 +56582,9 @@ Symbol *Disambiguate_Indexed_Function_Result (Node *node,
 
     Interp_Add (&indexings, candidate, element, NULL, NULL);
   }
-  return Disambiguate (&indexings, context_type, NULL, node->location);
+  Interpretation *chosen = Choose (&indexings, Calling (NULL, context_type,
+                                                       node->location));
+  return chosen ? chosen->nam : NULL;
 }
 
 Symbol *Denote_Simple_Name_Prefix (Node *node, Argument_Info *actuals,
@@ -56060,8 +56616,10 @@ Symbol *Denote_Simple_Name_Prefix (Node *node, Argument_Info *actuals,
     Interp_List interpretations;
     Collect_Interpretations (prefix->string_val.text, &interpretations);
     Keep_Interpretations_Serving (&interpretations, node->name_use);
-    denoted = Choose_Interpretation_Of_Call (&interpretations, actuals,
-                                             context_type, prefix->location);
+    Interpretation *chosen = Choose (&interpretations,
+                                     Calling (actuals, context_type,
+                                              prefix->location));
+    denoted = chosen ? chosen->nam : NULL;
   }
   return denoted ? denoted : innermost;
 }
@@ -56104,14 +56662,12 @@ Symbol *Repick_Expanded_Name_Prefix (Node *prefix,
   if (interps.count == 0) return denoted;
 
   Keep_Interpretations_Serving (&interps, use);
-  Symbol *chosen = Choose_Interpretation_Of_Call (&interps, actuals,
-                                                  context_type,
-                                                  prefix->location);
-  if (not chosen) return denoted;
-
-  prefix->symbol = chosen;
-  prefix->type   = Get_Denoted_Type (chosen);
-  return chosen;
+  Interpretation *reading = Choose (&interps, Calling (actuals, context_type,
+                                                       prefix->location));
+  if (not reading) return denoted;
+  Commit (prefix, &(Interpretation){ .nam = reading->nam,
+                                     .typ = Get_Denoted_Type (reading->nam) });
+  return reading->nam;
 }
 
 Prefix_Passing Prefix_Passing_Of (Symbol *callee, Node *object) {
@@ -56370,9 +56926,9 @@ Type *Resolve_Generalized_Indexing (Node *apply, Aspect_Kind aspect,
       Overload_Formal_Accepts (context_type, meaning->typ));
     if (fitting) candidates.count = fitting;
   }
-  Symbol *chosen = Choose_Interpretation_Of_Call (&candidates, given,
-                                                  context_type,
-                                                  apply->location);
+  Interpretation *reading = Choose (&candidates, Calling (given, context_type,
+                                                          apply->location));
+  Symbol         *chosen  = reading ? reading->nam : NULL;
   if (not chosen) {
     Slice spelling = Aspect_Properties_Table[aspect].designator;
     Slice named    = Describe_Type (container);
@@ -56558,9 +57114,10 @@ Type *Resolve_Apply (Node *node) {
                         NULL, NULL);
         if (entries.count >= 2) {
           Filter_By_Arguments (&entries, &actuals);
-          Symbol *chosen = Disambiguate (&entries, node->type, &actuals,
-                                         node->location);
-          if (chosen) prefix_symbol = chosen;
+          Interpretation *chosen = Choose (&entries,
+                                           Calling (&actuals, node->type,
+                                                    node->location));
+          if (chosen) prefix_symbol = chosen->nam;
         }
       }
       node->apply.prefix->symbol = prefix_symbol;
@@ -56571,7 +57128,7 @@ Type *Resolve_Apply (Node *node) {
         Node *index = Unwrap_Association (node->apply.arguments.items[0]);
         if (index and index->kind != NK_RANGE) {
           index->name_use = NAME_AS_VALUE;
-          Resolve_Operand (index, Entry_Family_Index_Type (prefix_symbol));
+          Resolve (index, Operand_Of (Entry_Family_Index_Type (prefix_symbol)));
         }
         first_actual = 1;
       }
@@ -56762,7 +57319,7 @@ void Resolve_Array_Aggregate_Item (Node *item, Type *aggregate_type) {
 
   Node *value = item->kind == NK_ASSOCIATION and item->association.expression
                   ? item->association.expression : item;
-  Seed_Expected_Type (value, item_type);
+  Seed_Context (value, item_type);
 
   int errors_before = Error_Count;
   Resolve_Array_Aggregate_Choices (item, aggregate_type);
@@ -56784,13 +57341,13 @@ void Resolve_Array_Aggregate_Item (Node *item, Type *aggregate_type) {
 }
 
 Type *Only_Discrete_Reading (Node *expression) {
-  Interp_List readings = Interpret_Expression (expression);
+  Interp_List readings = Discover (expression, Context_Free ());
   if (readings.unknown) return NULL;
 
   Type *only = NULL;
   for (u32 i = 0; i < readings.count; i++) {
     Type *candidate = readings.items[i].typ;
-    if (not Is_Discrete (candidate)) continue;
+    if (not readings.items[i].ways or not Is_Discrete (candidate)) continue;
     if (only and Get_Base (only) != Get_Base (candidate)) return NULL;
     only = candidate;
   }
@@ -56830,7 +57387,10 @@ void Resolve_Case_Selector (Node *node) {
   if (selector_type and not Is_Discrete (selector_type)) {
     Type *discrete   = Only_Discrete_Reading (selector);
     Type *designated = Reference_Designated_Type (selector_type);
-    if (discrete) selector_type = Reread_Under_Context (selector, discrete);
+    if (discrete) {
+      Commit (selector, NULL);
+      selector_type = Resolve (selector, Expecting (discrete));
+    }
     else if (Is_Discrete (designated) and
              Take_Generalized_Reference (selector, designated))
       selector_type = selector->type;
@@ -57027,7 +57587,7 @@ Type *Resolve_Dependent_Expressions (Node *node, Type *want) {
   Type *common = NULL;
   For_Each_Dependent_Expression (node, expression) {
     if (not want and Dependent_Is_Contextual (expression)) continue;
-    Resolve_Expression_In_Context (expression, want);
+    Resolve (expression, Expecting (want));
     if (Dependent_Type_Is_Its_Own (expression))
       common = Merge_Dependent_Type (common, expression->type);
   }
@@ -57087,7 +57647,7 @@ Type *Resolve_Conditional_Expression (Node *node) {
     if (Dependent_Is_Contextual (expression) and
         Dependent_Keeps_The_Wanted_Bounds (common, want))
       continue;
-    Resolve_Operand (expression, common);
+    Resolve (expression, Operand_Of (common));
   }
   For_Each_Dependent_Expression (node, expression)
     Require_One_Interpretation (expression, common, errors_before);
@@ -57115,7 +57675,7 @@ Type *Resolve_Quantified_Expression (Node *node) {
   Interp_Add (Node_Interps_Reset (node), NULL, type, NULL, NULL);
 
   Enter_Statement_Scope (node, NULL);
-  Seed_Context_Type (predicate, type);
+  Seed_Context (predicate, type);
   rule->resolve (node);
   Resolve_Boolean_Expression (predicate, false);
   Symbol_Manager_Pop_Scope ();
@@ -57146,7 +57706,7 @@ Type *Resolve_Reduction_Expression (Node *node) {
   int   errors_before = Error_Count;
   Type *type          = node->type ? Reduction_Accumulator_Subtype (node->type)
                                    : NULL;
-  Seed_Expected_Type (initial, type);
+  Seed_Context (initial, type);
   Resolve_Expression (initial);
   Enter_Statement_Scope (node, NULL);
   rule->resolve (node);
@@ -57178,7 +57738,7 @@ Type *Resolve_Reduction_Expression (Node *node) {
   Symbol_Add (accumulator);
   node->reduction.accumulator = accumulator;
   errors_before = Error_Count;
-  Seed_Expected_Type (step, type);
+  Seed_Context (step, type);
   Resolve_Expression (step);
   Require_One_Interpretation (step, type, errors_before);
   Symbol_Manager_Pop_Scope ();
@@ -57265,7 +57825,7 @@ Type *Resolve_Declare_Expression (Node *node) {
                     &node->declare_expr.is_task_master,
                     &node->declare_expr.master_scope_id);
   Resolve_Statement_List (&node->declare_expr.statements);
-  Seed_Context_Type (value, node->type);
+  Seed_Context (value, node->type);
   Type *type = Resolve_Expression (value);
   Note_Unused_Candidates_In_Scope (sm->current_scope, node);
   Symbol_Manager_Pop_Scope ();
@@ -57287,7 +57847,7 @@ Type *Resolve_Raise_Expression (Node *node) {
 
 Type *Resolve_Delta_Aggregate (Node *node) {
   Node *base = node->delta_aggregate.base;
-  Seed_Context_Type (base, node->type);
+  Seed_Context (base, node->type);
   Type *type = Resolve_Expression (base);
   if (not node->type) node->type = type;
   type = node->type;
@@ -57368,7 +57928,7 @@ void Resolve_Delta_Record_Item (Node *item, Type *record_type) {
   Node *expression = item->association.expression;
   if (not expression) return;
   int errors_before = Error_Count;
-  Seed_Expected_Type (expression, component_type);
+  Seed_Context (expression, component_type);
   Resolve_Expression (expression);
   Require_One_Interpretation (expression, component_type, errors_before);
   Require_Component_Type_Agreement (expression, component_type,
@@ -57430,6 +57990,385 @@ void Resolve_Iterated_Association (Node *item, Type *aggregate_type) {
   }
   Resolve_Expression (item->association.expression);
   Symbol_Manager_Pop_Scope ();
+}
+
+void Add_Reading (Interp_List *readings, Symbol *nam, Type *typ, u32 ways) {
+  if (not typ) return;
+  for (u32 i = 0; i < readings->count; i++)
+    if (readings->items[i].nam == nam and readings->items[i].typ == typ) {
+      readings->items[i].ways += ways;
+      return;
+    }
+  Interp_Add_Known_Unique (readings, nam, typ, NULL, NULL);
+  readings->items[readings->count - 1].ways = ways;
+}
+
+Interp_List Discover_Name (Node *expression, Resolution_Context context) {
+  Interp_List meanings;
+  Collect_Name_Meanings (context.scope, expression, &meanings);
+  if (meanings.count == 0) return One_Reading (expression->type, 1);
+  Interp_List result = Empty_Interp_List;
+  for (u32 i = 0; i < meanings.count; i++) {
+    Symbol *candidate = meanings.items[i].nam;
+
+    if (Symbol_In_Any_Class (candidate, SYMBOL_CLASS_FUNCTION)) {
+      if (candidate->return_type and
+          Subprogram_Callable_With_No_Arguments (candidate))
+        Add_Reading (&result, candidate, candidate->return_type, 1);
+    } else if (Symbol_In_Any_Class (candidate, SYMBOL_CLASS_OBJECT |
+                                               SYMBOL_CLASS_LITERAL)) {
+      Type *denoted = Get_Denoted_Type (candidate);
+      if (not denoted) return Unknown_Readings;
+      Add_Reading (&result, candidate, denoted, 1);
+    } else if (not Symbol_In_Any_Class (candidate,
+                                        SYMBOL_CLASS_NAMES_NO_VALUE)) {
+      return Unknown_Readings;
+    }
+  }
+  return result;
+}
+
+Interp_List Discover_Conditional (Node *expression,
+                                  Resolution_Context context) {
+  Interp_List common = Empty_Interp_List;
+  bool        first  = true;
+  For_Each_Dependent_Expression (expression, dependent) {
+    if (dependent->kind == NK_RAISE_EXPR or Dependent_Is_Contextual (dependent))
+      continue;
+    Interp_List readings = Discover (dependent, context);
+    if (readings.unknown) return One_Reading (expression->type, 1);
+    if (first) {
+      common = readings;
+      first  = false;
+      continue;
+    }
+    Interp_List kept = Empty_Interp_List;
+    for (u32 i = 0; i < common.count; i++) {
+      u32 ways = Count_Covered_Ways (&readings, common.items[i].typ);
+      if (ways) Interp_Add_Ways (&kept, common.items[i].typ,
+                                 common.items[i].ways * ways);
+    }
+    common = kept;
+  }
+  if (first) return One_Reading (expression->type, 1);
+  For_Each_Dependent_Expression (expression, dependent)
+    if (Dependent_Is_Contextual (dependent))
+      for (u32 i = 0; i < common.count; i++)
+        if (not Dependent_Admits_Reading (dependent, common.items[i].typ))
+          common.items[i].ways = 0;
+  return common;
+}
+
+Interp_List Discover_Apply (Node *expression, Resolution_Context context) {
+  Node_List *arguments = &expression->apply.arguments;
+  Node      *prefix    = expression->apply.prefix;
+  if (expression->apply.generalized_indexing != ASPECT_NONE) {
+    Interp_List readings = Indexing_Readings (expression);
+    if (readings.count == 0) return Unknown_Readings;
+    for (u32 i = 0; i < readings.count; i++) readings.items[i].ways = 1;
+    return readings;
+  }
+  if (not prefix) return Unknown_Readings;
+  bool positional = Actuals_Are_Plain_Positional (arguments);
+  if (context.counting and not positional) return Unknown_Readings;
+
+  Interp_List candidates;
+  Collect_Name_Meanings (context.scope, prefix, &candidates);
+  Interp_List prefix_values = positional ? Discover (prefix, context)
+                                         : Unknown_Readings;
+  if (positional and prefix_values.unknown) return Unknown_Readings;
+
+  if (positional) {
+    for (u32 i = 0; i < candidates.count; i++) {
+      Symbol *candidate = candidates.items[i].nam;
+      candidates.items[i].ways =
+        Symbol_In_Any_Class (candidate, SYMBOL_CLASS_FUNCTION) and
+        candidate->return_type and arguments->count > 0 ? 1 : 0;
+    }
+    for (u32 i = 0; i < prefix_values.count; i++) {
+      Type *array_type = prefix_values.items[i].typ;
+      if (not Is_Array_Like (array_type) or
+          array_type->array.index_count != arguments->count or
+          not array_type->array.element_type)
+        prefix_values.items[i].ways = 0;
+    }
+    Count_Call_Ways (arguments, &candidates, &prefix_values);
+  }
+
+  Argument_Info actuals = context.counting
+                            ? (Argument_Info){ .count = 0 }
+                            : Get_Apply_Profile (expression, false);
+  Interp_List   result  = Empty_Interp_List;
+  for (u32 i = 0; i < candidates.count; i++) {
+    Symbol *candidate = candidates.items[i].nam;
+    u32     ways      = positional ? candidates.items[i].ways : 0;
+    if (Symbol_Denotes_A_Type_Mark (candidate) and arguments->count == 1)
+      Add_Reading (&result, candidate, Get_Denoted_Type (candidate), 1);
+    else if (candidate->return_type and
+             (ways or (not context.counting and
+                       Meaning_Admits_Arguments (&candidates.items[i],
+                                                 &actuals))))
+      Add_Reading (&result, candidate, candidate->return_type, ways);
+  }
+  for (u32 i = 0; i < prefix_values.count; i++)
+    if (prefix_values.items[i].ways)
+      Add_Reading (&result, NULL,
+                   prefix_values.items[i].typ->array.element_type,
+                   prefix_values.items[i].ways);
+  if (not positional) result.unknown = true;
+  return result;
+}
+
+Interp_List Discover_Operator (Node *expression, Resolution_Context context) {
+  bool  unary       = expression->kind == NK_UNARY_OP;
+  Node *operands[2] = {
+    unary ? expression->unary.operand : expression->binary.left,
+    unary or Token_In_Any_Class (expression->binary.op,
+                                 TOKEN_CLASS_MEMBERSHIP)
+          ? NULL : expression->binary.right };
+  Interp_List result = Unknown_Readings;
+  if (expression->type) {
+    u32  ways    = 1;
+    bool settled = true;
+    for (u32 k = 0; k < 2 and ways and settled; k++) {
+      if (not operands[k]) continue;
+      if (not operands[k]->type) settled = false;
+      else ways *= Count_Argument_Ways (operands[k], operands[k]->type);
+    }
+    if (settled) result = One_Reading (expression->type, ways);
+  }
+  if (context.counting) return result;
+
+  if (unary) {
+    Interp_List literal = User_Literal_Operator_Readings (expression);
+    for (u32 i = 0; i < literal.count; i++)
+      Add_Reading (&result, literal.items[i].nam, literal.items[i].typ, 0);
+    return result;
+  }
+  Slice op_name = Spell_Operator (expression->binary.op);
+  Type *left    = operands[0] ? operands[0]->type : NULL;
+  Type *right   = operands[1] ? operands[1]->type : NULL;
+  if (op_name.length == 0 or not left or not right) return result;
+  Type          *operand_types[2] = { left, right };
+  Argument_Info  given = { .types = operand_types, .count = 2,
+                           .names = NULL, .actuals = operands };
+  Interp_List interps;
+  Collect_Interpretations_From (context.scope, op_name, &interps);
+  Filter_By_Arguments (&interps, &given);
+  Retype_Predefined_Operator_Readings (&interps, left, right);
+  for (u32 i = 0; i < interps.count; i++)
+    Add_Reading (&result, interps.items[i].nam, interps.items[i].typ, 0);
+  return result;
+}
+
+Interp_List Discover (Node *expression, Resolution_Context context) {
+  if (not expression) return Unknown_Readings;
+  switch (expression->kind) {
+    case NK_IDENTIFIER:
+    case NK_SELECTED:
+      return Discover_Name (expression, context);
+    case NK_IF_EXPR:
+    case NK_CASE_EXPR:
+      return Discover_Conditional (expression, context);
+    case NK_DECLARE_EXPR:
+      return Walk_Tree (expression->declare_expr.expression, Local_Name_Visit,
+                        &expression->declare_expr.declarations)
+               ? One_Reading (expression->type, 1)
+               : Discover (expression->declare_expr.expression, context);
+    case NK_APPLY:
+      return Literal_As_Written (expression) != expression
+               ? One_Reading (expression->type, 1)
+               : Discover_Apply (expression, context);
+    case NK_BINARY_OP:
+    case NK_UNARY_OP:
+      return Discover_Operator (expression, context);
+    case NK_QUALIFIED: {
+      Node *mark = expression->qualified.subtype_mark;
+      Type *mark_type = mark ? mark->type : NULL;
+      if (not mark_type) return Unknown_Readings;
+      u32 ways = Count_Argument_Ways (expression->qualified.expression,
+                                      mark_type);
+      return One_Reading (mark_type, ways);
+    }
+    default:
+      return One_Reading (expression->type, 1);
+  }
+}
+
+Resolution_Context Expecting (Type *expected) {
+  return (Resolution_Context){ .expected  = expected,
+                               .use       = NAME_AS_VALUE,
+                               .scope     = sm->current_scope,
+                               .converted = true };
+}
+
+Resolution_Context Operand_Of (Type *expected) {
+  return (Resolution_Context){ .expected = expected,
+                               .use      = NAME_AS_VALUE,
+                               .scope    = sm->current_scope };
+}
+
+Resolution_Context Context_Free (void) {
+  return Expecting (NULL);
+}
+
+Resolution_Context Counting_Ways (void) {
+  Resolution_Context context = Expecting (NULL);
+  context.counting           = true;
+  return context;
+}
+
+Resolution_Context Calling (Argument_Info *arguments, Type *expected,
+                            Location at) {
+  return (Resolution_Context){ .expected  = expected,
+                               .use       = NAME_AS_VALUE,
+                               .scope     = sm->current_scope,
+                               .arguments = arguments,
+                               .at        = at };
+}
+
+Interpretation *Choose (Interp_List *readings, Resolution_Context context) {
+  if (not readings or readings->count == 0) return NULL;
+  return context.arguments or context.at.filename
+           ? Choose_Call_Reading (readings, context)
+           : Choose_Operator_Reading (readings, context.expected);
+}
+
+void Seed_Context (Node *expression, Type *context) {
+  if (not expression or expression->type or not context) return;
+  expression->expected_type = context;
+  if (Node_In_Any_Class (expression, NODE_CLASS_TAKES_TYPE_FROM_CONTEXT) or
+      User_Literal_Function_For (expression, context))
+    expression->type = context;
+}
+
+void Commit (Node *node, const Interpretation *meaning) {
+  if (not meaning) {
+    node->type    = NULL;
+    node->symbol  = NULL;
+    node->interps = NULL;
+    if (node->kind == NK_APPLY) node->apply.resolution = APPLY_UNRESOLVED;
+    return;
+  }
+  if (meaning->nam != node->symbol) Note_Symbol_Read (meaning->nam);
+  node->symbol = meaning->nam;
+  node->type   = meaning->typ;
+}
+
+Type *Resolve (Node *o, Resolution_Context context) {
+  Type *opnd_typ = context.expected;
+  if (not o) return NULL;
+  if (context.use != NAME_AS_VALUE) o->name_use = context.use;
+  if (not opnd_typ) return Resolve_Expression (o);
+  if (Interpret_As_User_Literal (o, opnd_typ)) return o->type;
+  bool analyzed = o->interps and o->interps->count > 0;
+  switch (o->kind) {
+    case NK_BINARY_OP:
+    case NK_UNARY_OP:
+      if (analyzed) {
+        Resolve_In_Context (o, opnd_typ);
+        Take_Generalized_Reference (o, opnd_typ);
+        return o->type;
+      }
+      break;
+    case NK_IDENTIFIER:
+      if (not analyzed) Analyze_Identifier (o);
+      Resolve_In_Context (o, opnd_typ);
+      if (not Interpret_As_User_Literal (o, opnd_typ))
+        Take_Generalized_Reference (o, opnd_typ);
+      return o->type;
+    case NK_APPLY:
+    case NK_SELECTED:
+      if (o->type and
+          (o->kind == NK_APPLY
+             ? (o->apply.resolution == APPLY_CALL or
+                o->apply.resolution == APPLY_INDEX)
+             : (o->symbol and o->symbol->kind == SYMBOL_LITERAL)) and
+          not Type_Covers_Strict (opnd_typ, o->type)) {
+        Commit (o, NULL);
+        o->type = opnd_typ;
+        return Resolve_Expression (o);
+      }
+      if (Take_Generalized_Reference (o, opnd_typ)) return o->type;
+      break;
+    case NK_IF_EXPR:
+    case NK_CASE_EXPR:
+      if (o->type and
+          (not Type_Covers_Strict (opnd_typ, o->type) or
+           (Is_Universal (o->type) and not Is_Universal (opnd_typ))) and
+          Count_Argument_Ways (o, opnd_typ) > 0) {
+        For_Each_Dependent_Expression (o, expression)
+          Resolve (expression, Operand_Of (opnd_typ));
+        Node_Interps_Reset (o);
+        o->type = opnd_typ;
+        return Resolve_Expression (o);
+      }
+      break;
+    case NK_ALLOCATOR:
+      if (o->type and not Is_Anonymous_Access (opnd_typ)) {
+        Type *settled = Allocator_Type_In (opnd_typ, Get_Written_Subtype (o));
+        if (settled) o->type = settled;
+      }
+      break;
+    case NK_CHARACTER:
+      if (not Resolve_Char_As_Enum (o, opnd_typ) and
+          Is_Character_Type (opnd_typ))
+        o->type = opnd_typ;
+      if (o->type) return o->type;
+      break;
+    case NK_ATTRIBUTE:
+      if (Is_Access (opnd_typ) and
+          Attribute_Yields_An_Access_Value (o->attribute.kind)) {
+        o->expected_type = opnd_typ;
+        o->type          = NULL;
+        return Resolve_Expression (o);
+      }
+      break;
+    default:
+      break;
+  }
+  if (o->type and o->kind != NK_AGGREGATE and o->kind != NK_STRING) {
+    if (context.converted) Resolve_Expression (o);
+    return o->type;
+  }
+  if (not context.converted) {
+    if ((o->kind == NK_STRING or o->kind == NK_AGGREGATE) and
+        Is_Constrained_Array (opnd_typ)) {
+      bool positional = o->kind == NK_AGGREGATE;
+      for (u32 i = 0; positional and i < o->aggregate.items.count; i++)
+        positional = o->aggregate.items.items[i]->kind != NK_ASSOCIATION;
+      Type *base = Get_Base (opnd_typ);
+      if (positional and Is_Constrained_Array (base) and
+          base->kind != TYPE_STRING) {
+        if (not base->array.unconstrained_base) {
+          Type *anonymous = Type_New (TYPE_ARRAY, base->name);
+          Copy_Type_Size (anonymous, base);
+          anonymous->alignment = base->alignment;
+          anonymous->array     = base->array;
+          anonymous->array.is_constrained     = false;
+          anonymous->array.unconstrained_base = anonymous;
+          anonymous->array.indices =
+            Arena_Allocate (base->array.index_count * sizeof (Index_Info));
+          for (u32 i = 0; i < base->array.index_count; i++)
+            anonymous->array.indices[i] = base->array.indices[i];
+          base->array.unconstrained_base = anonymous;
+        }
+        opnd_typ = base->array.unconstrained_base;
+      } else {
+        opnd_typ = base;
+      }
+    }
+    if (o->kind == NK_AGGREGATE and Is_Record (opnd_typ) and
+        opnd_typ->record.has_discriminants)
+      opnd_typ = Get_Base (opnd_typ);
+  }
+  o->expected_type = opnd_typ;
+  if (not context.converted or
+      Node_In_Any_Class (o, NODE_CLASS_TAKES_TYPE_FROM_CONTEXT) or
+      User_Literal_Function_For (o, opnd_typ))
+    o->type = opnd_typ;
+  Resolve_Expression (o);
+  return o->type;
 }
 
 Type *Resolve_Expression (Node *node) {
@@ -58588,9 +59527,9 @@ Type *Resolve_Type_Definition (Node *node) {
 
           if (node->integer_type.range) {
             if (node->integer_type.range->kind == NK_RANGE) {
-              Seed_Expected_Type (node->integer_type.range->range.low,
+              Seed_Context (node->integer_type.range->range.low,
                                   sm->type_universal_integer);
-              Seed_Expected_Type (node->integer_type.range->range.high,
+              Seed_Context (node->integer_type.range->range.high,
                                   sm->type_universal_integer);
             }
             Resolve_Expression (node->integer_type.range);
@@ -58901,7 +59840,7 @@ u32 Resolve_Parameter_Profile (Node_List *specs, Parameter_Info **out,
       if (type_mark) Resolve_Name (type_mark, NAME_AS_ENTITY);
       Node *default_expr = spec->param_spec.default_expr;
       if (default_expr) {
-        Seed_Expected_Type (default_expr, type_mark ? type_mark->type : NULL);
+        Seed_Context (default_expr, type_mark ? type_mark->type : NULL);
         Resolve_Expression (default_expr);
         if (repeated_declaration)
           Check_Repeated_Default_Still_Denotes_One_Entity (
@@ -58935,7 +59874,7 @@ u32 Resolve_Parameter_Profile (Node_List *specs, Parameter_Info **out,
                                   ? NULL : spec->param_spec.default_expr;
     if (default_expr) {
       if (not (flags & PROFILE_REPEATS_A_DECLARATION)) {
-        Seed_Expected_Type (default_expr, parameter_type);
+        Seed_Context (default_expr, parameter_type);
         Resolve_Expression (default_expr);
         Note_An_Allocator_Of_The_Call (
           default_expr, (Parameter_Mode_Kind) spec->param_spec.mode,
@@ -59016,22 +59955,90 @@ Profile_Mismatch Classify_Profile_Mismatch (Symbol *subprogram,
                                             Symbol *profile) {
   if (not Profiles_Are_Type_Conformant (subprogram, profile))
     return (Profile_Mismatch){ PROFILE_TYPES_DIFFER, 0 };
-  for (u32 i = 0; i < profile->parameter_count; i++) {
-    Type *given  = subprogram->parameters[i].param_type;
-    Type *wanted = profile->parameters[i].param_type;
-    Profile_Mismatch_Kind kind =
-        subprogram->parameters[i].mode != profile->parameters[i].mode
-          ? PROFILE_MODES_DIFFER
-      : Type_Excludes_Null (given) != Type_Excludes_Null (wanted)
-          ? PROFILE_NULL_EXCLUSIONS_DIFFER
-      : not Subtypes_Conform (given, wanted)
-          ? PROFILE_SUBTYPES_DIFFER
-          : PROFILE_MATCHES;
-    if (kind != PROFILE_MATCHES) return (Profile_Mismatch){ kind, i };
+  return Walk_Profile_Mismatches (Shape_Of_Profile (profile),
+                                  Shape_Of_Profile (subprogram), NULL,
+                                  PROFILE_RULES_SUBTYPE, NULL);
+}
+
+Profile_Shape Shape_Of_Profile (Symbol *subprogram) {
+  return (Profile_Shape){
+    Symbol_In_Any_Class (subprogram, SYMBOL_CLASS_CALLED_AS_A_FUNCTION),
+    subprogram->parameter_count, subprogram->parameters,
+    Get_Result_Type (subprogram) };
+}
+
+Profile_Shape Shape_Of_Specification (Node *specification,
+                                      Symbol *instance_sym) {
+  Node_List    *written = &specification->subprogram_spec.parameters;
+  u32           count   = Written_Parameter_Count (written);
+  Profile_Shape shape   = {
+    specification->subprogram_spec.return_type != NULL, count,
+    count ? Arena_Allocate (count * sizeof (Parameter_Info)) : NULL,
+    Resolve_Formal_Mark (instance_sym,
+                         specification->subprogram_spec.return_type) };
+  u32 index = 0;
+  For_Each_Parameter_Specification (written, ps) {
+    Type *type = Resolve_Formal_Mark (instance_sym, ps->param_spec.param_type);
+    for (u32 n = 0; n < ps->param_spec.names.count; n++, index++)
+      shape.parameters[index] = (Parameter_Info){
+        .param_type = type, .mode = ps->param_spec.mode };
   }
-  return (Profile_Mismatch){
-    Subtypes_Conform (subprogram->return_type, profile->return_type)
-      ? PROFILE_MATCHES : PROFILE_RESULTS_DIFFER, 0 };
+  return shape;
+}
+
+Profile_Mismatch Walk_Profile_Mismatches (Profile_Shape wanted,
+                                          Profile_Shape given,
+                                          Symbol *instance_sym,
+                                          Profile_Rules_Kind rules,
+                                          const Reported_Nonconformity *report) {
+  const Profile_Rules *rule  = &Profile_Rules_Table[rules];
+  Profile_Mismatch     first = { PROFILE_MATCHES, 0 };
+  #define DIFFER(what, at) do {                                             \
+    if (first.kind == PROFILE_MATCHES) first = (Profile_Mismatch){ what, at }; \
+    if (not report or not report->Report) return first;                     \
+    report->Report (report->actual, report->specification, report->noun,    \
+                    what, at, report->location);                            \
+  } while (0)
+  if (wanted.is_function != given.is_function)
+    DIFFER (PROFILE_KINDS_DIFFER, 0);
+  if (wanted.count != given.count) {
+    DIFFER (PROFILE_COUNTS_DIFFER, 0);
+    return first;
+  }
+  for (u32 i = 0; i < wanted.count; i++) {
+    Parameter_Info *w = &wanted.parameters[i], *g = &given.parameters[i];
+    if (rule->compares_modes and w->mode != g->mode)
+      DIFFER (PROFILE_MODES_DIFFER, i);
+    if (rule->compares_null_exclusions and
+        Type_Excludes_Null (w->param_type) != Type_Excludes_Null (g->param_type))
+      DIFFER (PROFILE_NULL_EXCLUSIONS_DIFFER, i);
+    if (not rule->Parameters_Agree (instance_sym, w->param_type, g->param_type))
+      DIFFER (rule->on_parameter_types, i);
+  }
+  if (wanted.is_function and given.is_function and
+      not rule->Results_Agree (instance_sym, wanted.result, given.result))
+    DIFFER (rule->on_result_types, 0);
+  #undef DIFFER
+  return first;
+}
+
+bool Base_Types_Agree (Symbol *instance_sym, Type *wanted, Type *given) {
+  return wanted and given and
+         (Same_Base_Type (wanted, given) or
+          Anonymous_Access_Parameters_Conform (given, wanted));
+}
+
+bool Result_Base_Types_Agree (Symbol *instance_sym, Type *wanted,
+                              Type *given) {
+  return Same_Base_Type (wanted, given);
+}
+
+bool Subtypes_Agree (Symbol *instance_sym, Type *wanted, Type *given) {
+  return Subtypes_Conform (given, wanted);
+}
+
+bool Formal_Types_Agree (Symbol *instance_sym, Type *wanted, Type *given) {
+  return not wanted or Formal_Profile_Types_Match (instance_sym, wanted, given);
 }
 
 bool Profile_Conforms_To_Designated (Symbol *subprogram, Symbol *profile) {
@@ -60112,26 +61119,6 @@ void Resolve_Statement_List (Node_List *list) {
   Note_Unreachable_Statements (list);
 }
 
-void Seed_Context_Type (Node *expression, Type *context) {
-  if (not expression or expression->type or not context) return;
-  if (Node_In_Any_Class (expression, NODE_CLASS_TAKES_TYPE_FROM_CONTEXT))
-    expression->type = context;
-
-  else if (expression->kind == NK_ATTRIBUTE and
-           Attribute_Yields_An_Access_Value (expression->attribute.kind))
-    expression->expected_type = context;
-
-  else if (User_Literal_Function_For (expression, context))
-    expression->type = context;
-}
-
-void Resolve_Expression_In_Context (Node *expression,
-                                    Type *context) {
-  if (not expression) return;
-  Seed_Context_Type (expression, context);
-  Resolve_Expression (expression);
-}
-
 void Resolve_Condition (Node *condition) {
   Resolve_Boolean_Expression (condition, true);
 }
@@ -60139,7 +61126,7 @@ void Resolve_Condition (Node *condition) {
 void Resolve_Boolean_Expression (Node *condition, bool of_any_boolean_type) {
   int   errors_before = Error_Count;
   Type *found[2];
-  Resolve_Expression_In_Context (condition, sm->type_boolean);
+  Resolve (condition, Expecting (sm->type_boolean));
   if (condition and condition->type and not Is_Boolean (condition->type))
     Reject (condition,
                   "a condition must be of a boolean type");
@@ -60223,7 +61210,9 @@ bool Repick_Assignment_Target_Overload (Node *target,
     if (not Type_Covers (record->record.components[component].component_type,
                          value_type))
       continue;
-    target->selected.prefix->apply.prefix->symbol = alternative;
+    Commit (target->selected.prefix->apply.prefix,
+            &(Interpretation){ .nam = alternative,
+                               .typ = target->selected.prefix->apply.prefix->type });
     target->selected.prefix->type = result_type;
     target->type = record->record.components[component].component_type;
     return true;
@@ -60269,7 +61258,7 @@ void Resolve_Assignment_Statement (Node *node) {
     context = context->base_type;
 
   int errors_before_value = Error_Count;
-  Resolve_Expression_In_Context (value, context);
+  Resolve (value, Expecting (context));
 
   if (value->kind == NK_CHARACTER and target->type)
     Resolve_Char_As_Enum (
@@ -60293,7 +61282,7 @@ void Resolve_Assignment_Statement (Node *node) {
       resolved = Type_Covers_Strict (target->type, value->type);
     }
     if (not resolved) {
-      Resolve_Operand (value, target->type);
+      Resolve (value, Operand_Of (target->type));
       resolved = Type_Covers_Strict (target->type, value->type);
     }
     if (not resolved) {
@@ -60368,8 +61357,8 @@ void Select_Expanded_Call_Name_Reading (Node *name) {
     Report_Two_Candidates (name->location, &admitted, "declaration");
     return;
   }
-  name->symbol = admitted.first;
-  name->type   = Get_Denoted_Type (admitted.first);
+  Commit (name, &(Interpretation){ .nam = admitted.first,
+                                   .typ = Get_Denoted_Type (admitted.first) });
 }
 
 bool Rewrite_Statement_As_Call (Node *statement) {
@@ -60547,7 +61536,7 @@ void Resolve_Stream_Attribute_Call (Node *statement) {
   Node *item   = Unwrap_Association (arguments->items[1]);
   Resolve_Stream_Parameter (attribute, stream);
   int errors_before = Error_Count;
-  Resolve_Operand (item, item_type);
+  Resolve (item, Operand_Of (item_type));
   Require_One_Interpretation (item, item_type, errors_before);
   if (Error_Count == errors_before and item->type and
       not Type_Covers (item_type, item->type)) {
@@ -61150,7 +62139,8 @@ Symbol *Choose_Indexing_Function (Type *container, Aspect_Kind aspect,
   Keep_Interpretations_Where (&candidates, meaning, fitting,
     Overload_Formal_Accepts (context, meaning->typ));
   if (fitting) candidates.count = fitting;
-  return Choose_Interpretation_Of_Call (&candidates, &given, context, at);
+  Interpretation *chosen = Choose (&candidates, Calling (&given, context, at));
+  return chosen ? chosen->nam : NULL;
 }
 
 const char *Plan_Element_Indexing (Node *name, Cursor_Loop_Plan *plan) {
@@ -62072,7 +63062,7 @@ void Resolve_Raise_Statement (Node *node) {
 
 void Resolve_Raise_Message (Node *message) {
   int errors_before = Error_Count;
-  Seed_Expected_Type (message, sm->type_string);
+  Seed_Context (message, sm->type_string);
   Resolve_Expression (message);
   if (Type_Covers_Strict (sm->type_string, message->type)) {
     Require_One_Interpretation (message, sm->type_string, errors_before);
@@ -62335,7 +63325,7 @@ bool Read_Static_Boolean (Node *expression, bool *out) {
     if (Slices_Match (expression->string_val.text, S ("FALSE")))
       return true;
   }
-  Resolve_Expression_In_Context (expression, sm->type_boolean);
+  Resolve (expression, Expecting (sm->type_boolean));
   double value = Eval_Const_Numeric (expression);
   if (isnan (value)) {
     Reject (expression,
@@ -62400,7 +63390,7 @@ bool Collect_Asm_Operands (Node *expression, bool input,
     if (not Read_Static_String (item, constraint, "operand constraint",
                                &constraint_text))
       return false;
-    Resolve_Expression_In_Context (value, operand_type);
+    Resolve (value, Expecting (operand_type));
     item->type = Get_Asm_Operand_Type (input);
     operands[i] = (Machine_Code_Operand){ constraint_text, value };
   }
@@ -62575,7 +63565,7 @@ void Resolve_Return_Statement (Node *node) {
   }
   Node *value = node->return_stmt.expression;
   int   errors_before = Error_Count;
-  Resolve_Expression_In_Context (value, result_type);
+  Resolve (value, Expecting (result_type));
 
   switch (returning_from) {
     case RETURN_FROM_NOTHING:
@@ -63413,7 +64403,7 @@ u32 Case_Map_Container (Case_Space *s, Node *aggregate, Type *subject,
         continue;
       }
       *positional = false;
-      Resolve_Expression_In_Context (key, shape->key_type);
+      Resolve (key, Expecting (shape->key_type));
       if (not Expression_Is_Static (key) and key->kind != NK_STRING)
         Reject (key, "a key named in a choice in square brackets must be static");
       parts[found++] = (Case_Part){ .element = item->association.expression,
@@ -63756,7 +64746,7 @@ void Case_Pattern (Case_Space *s, Node *element, Type *subject,
             (int) Describe_Type (subject).length, Describe_Type (subject).data);
     return;
   }
-  Resolve_Expression_In_Context (element, subject);
+  Resolve (element, Expecting (subject));
   if (not element->type or not Type_Covers (subject, element->type)) {
     Reject (element, "choice is not of the type of the part it matches, '%.*s'",
             (int) Describe_Type (subject).length, Describe_Type (subject).data);
@@ -64830,7 +65820,7 @@ void Resolve_Delay_Statement (Node *node) {
                     "point in time, such as the result of CLOCK");
     return;
   }
-  Resolve_Expression_In_Context (expression, sm->type_duration);
+  Resolve (expression, Expecting (sm->type_duration));
   if (expression and not Type_Covers_Strict (sm->type_duration, expression->type))
     Reject (expression,
                   "the expression of a delay statement must be of the "
@@ -64889,9 +65879,7 @@ void Resolve_Requeue_Statement (Node *node) {
   if (family_index and Is_Entry_Family (target)) {
     Node *discrete_range =
       target->declaration->entry_decl.index_constraints.items[0];
-    Resolve_Expression_In_Context (family_index,
-                                   discrete_range ? discrete_range->type
-                                                  : NULL);
+    Resolve (family_index, Expecting (discrete_range ? discrete_range->type : NULL));
   }
   Check_Entry_Name_Index (target, family_index ? 1 : 0, family_index,
                           name->location);
@@ -65050,8 +66038,7 @@ void Resolve_Unit_Aspect_Expressions (Node *declaration) {
         item->association.expression and
         Aspect_Properties_Table[Aspect_Of_Item (item)].route ==
           ASPECT_ROUTE_UNIT_EXPRESSION)
-      Resolve_Expression_In_Context (item->association.expression,
-                                     sm->type_integer);
+      Resolve (item->association.expression, Expecting (sm->type_integer));
   }
 }
 
@@ -65770,6 +66757,7 @@ Node *Make_Owned_Collection_Head (Type *access_type, Slice owner, Slice part,
   if (access_type->access.excludes_null) {
     mark->type = Arena_Allocate (sizeof (Type));
     *mark->type = *access_type;
+    mark->type->base_type            = access_type;
     mark->type->access.excludes_null = false;
   }
   Node_List_Push (&head->object_decl.names, name);
@@ -66862,7 +67850,7 @@ void Declare_Discriminants (Node_List *discriminants,
     if (default_expression) {
 
       Allocate_A_Value_Discriminant (default_expression, discriminant_type);
-      Resolve_Operand (default_expression, discriminant_type);
+      Resolve (default_expression, Operand_Of (discriminant_type));
       if (not default_expression->type) Resolve_Expression (default_expression);
 
       Node *forbidden =
@@ -67608,7 +68596,7 @@ void Resolve_Subprogram_Renaming (Node *node) {
 
     if (not renamed) {
       if (Node_In_Any_Class (renamed_name, NODE_CLASS_SIMPLE_OR_EXPANDED_NAME))
-        Seed_Expected_Type (renamed_name, sym->return_type);
+        Seed_Context (renamed_name, sym->return_type);
       Resolve_Name (renamed_name, NAME_AS_ENTITY);
       renamed = renamed_name->symbol;
     }
@@ -67678,7 +68666,7 @@ bool Export_Object_Lacks_Library_Storage (Symbol *sym) {
 bool Aspect_Condition_Holds (Node *node) {
   Aspect_Origin *origin = &node->pragma_node.aspect;
   if (not origin->condition) return true;
-  Resolve_Expression_In_Context (origin->condition, sm->type_boolean);
+  Resolve (origin->condition, Expecting (sm->type_boolean));
   double value = Eval_Const_Numeric (origin->condition);
   if (isnan (value)) {
     Slice spelling = Aspect_Properties_Table[origin->kind].designator;
@@ -68017,7 +69005,7 @@ void Resolve_Subprogram_Priority (Node *node) {
   Node *expression = node->pragma_node.arguments.count
                        ? node->pragma_node.arguments.items[0] : NULL;
   if (not expression) return;
-  Resolve_Expression_In_Context (expression, sm->type_integer);
+  Resolve (expression, Expecting (sm->type_integer));
   double value = Eval_Const_Numeric (expression);
   if (isnan (value))
     Reject (expression,
@@ -68729,7 +69717,7 @@ bool Assertion_Pragma_Is_Well_Formed (Node *node, Node *condition) {
 
 bool Resolve_Assertion_Message (Node *message) {
   if (not message) return true;
-  Resolve_Expression_In_Context (message, sm->type_string);
+  Resolve (message, Expecting (sm->type_string));
   if (not message->type or Is_String_Type (message->type)) return true;
   Reject (message, "the message of an assertion must be a String");
   return false;
@@ -69014,7 +70002,7 @@ void Instantiate_Subprogram_Contract (Symbol *instance,
     item.erroneous =
       not Resolve_Contract_Condition (item.resolved, instance, item.kind);
     if (item.message)
-      Resolve_Expression_In_Context (item.message, sm->type_string);
+      Resolve (item.message, Expecting (sm->type_string));
     Record_Contract_Item (instance, item);
   }
 }
@@ -70459,7 +71447,7 @@ void Resolve_Representation_Clause (Node *node) {
   if (node->rep_clause.expression and
       row->route == REPRESENTATION_ROUTE_LENGTH_CLAUSE) {
     if (row->rules & REPRESENTATION_EXPECTS_UNIVERSAL_INTEGER)
-      Seed_Expected_Type (node->rep_clause.expression,
+      Seed_Context (node->rep_clause.expression,
                           sm->type_universal_integer);
     Resolve_Expression (node->rep_clause.expression);
   }
@@ -70699,7 +71687,7 @@ void Check_Object_Initialization (Node *node, Type *declared_type) {
   if (init) {
     int errors_before = Error_Count;
     if (node->object_decl.object_type)
-      Seed_Expected_Type (init, declared_type);
+      Seed_Context (init, declared_type);
     Resolve_Expression (init);
     if (node->object_decl.is_rename and
         not Reference_Designated_Type (declared_type))
@@ -72726,135 +73714,241 @@ void Check_Actual_Parameter_Variables (Symbol *callee,
   }
 }
 
-i32 Find_Formal_Slot (const Association_Formal *formals,
-                      u32 formal_count,
-                      Slice name) {
-  for (u32 f = 0; f < formal_count; f++)
-    if (Slices_Match (formals[f].name, name)) return (i32) f;
-  return -1;
+Association_View *Associations_Of (Node_List *list, u32 first, u32 *count) {
+  u32               n     = list->count > first ? list->count - first : 0;
+  Association_View *items = Arena_Allocate ((n ? n : 1) * sizeof *items);
+  for (u32 i = 0; i < n; i++) {
+    Node *written = list->items[first + i];
+    items[i] = (Association_View){
+      .written = written,
+      .value   = Unwrap_Association (written),
+      .choices = written and written->kind == NK_ASSOCIATION
+                   ? &written->association.choices : NULL };
+  }
+  *count = n;
+  return items;
 }
 
-void Check_Associations (Node_List *associations,
-                         u32   first,
-                         const Association_Formal *formals,
-                         u32   formal_count,
-                         Association_Construct_Kind construct,
-                         Location location) {
+Association_View *Associations_Of_Arguments (const Argument_Info *args) {
+  Association_View *items =
+    Arena_Allocate ((args->count ? args->count : 1) * sizeof *items);
+  for (u32 i = 0; i < args->count; i++)
+    items[i] = (Association_View){
+      .value = args->actuals ? args->actuals[i] : NULL,
+      .name  = args->names   ? args->names[i]   : Empty_Slice };
+  return items;
+}
+
+Association_Formal *Formals_Of_Profile (const Symbol *view) {
+  u32                 count   = view->parameters ? view->parameter_count : 0;
+  Association_Formal *formals =
+    Arena_Allocate ((count ? count : 1) * sizeof *formals);
+  for (u32 f = 0; f < count; f++)
+    formals[f] = (Association_Formal){
+      .name        = view->parameters[f].name,
+      .type        = view->parameters[f].param_type,
+      .is_present  = true,
+      .has_default = view->parameters[f].default_value != NULL };
+  return formals;
+}
+
+Association_Formal *Formals_Of_Discriminants (const Type *record) {
+  u32                 count   = record->record.discriminant_count;
+  Association_Formal *formals =
+    Arena_Allocate ((count ? count : 1) * sizeof *formals);
+  for (u32 d = 0; d < count; d++)
+    formals[d] = (Association_Formal){
+      .name       = record->record.components[d].name,
+      .type       = record->record.components[d].component_type,
+      .is_present = true };
+  return formals;
+}
+
+Association_Map Map_Associations (const Association_Formal *formals,
+                                  u32 formal_count,
+                                  const Association_View *items,
+                                  u32 count,
+                                  Association_Construct_Kind construct,
+                                  const Location *report) {
   const Association_Construct_Rules *rules =
     &Association_Construct_Table[construct];
-  bool *covered =
-    Arena_Allocate ((formal_count ? formal_count : 1) * sizeof (bool));
-  for (u32 f = 0; f < formal_count; f++) covered[f] = false;
+  u32             width = formal_count ? formal_count : 1;
+  Association_Map map   = {
+    .formal_of = Arena_Allocate ((count ? count : 1) * sizeof (i32)),
+    .covered   = Arena_Allocate (width * sizeof (bool)),
+    .value_of  = Arena_Allocate (width * sizeof (Node *)),
+    .legal     = true };
+  i32  *represented = Arena_Allocate (width * sizeof (i32));
+  bool  named_seen  = false;
+  u32   position    = 0;
+  for (u32 f = 0; f < formal_count; f++) {
+    map.covered[f]  = false;
+    map.value_of[f] = NULL;
+  }
+  for (u32 i = 0; i < count; i++) map.formal_of[i] = -1;
+  #define REFUSE(node, ...) do {                                          \
+    map.legal = false;                                                    \
+    if (report and (node)) Reject ((node), __VA_ARGS__);                  \
+  } while (0)
 
-  i32 *represented =
-    Arena_Allocate ((formal_count ? formal_count : 1) * sizeof (i32));
-
-  bool     named_seen = false;
-  u32 position   = 0;
-
-  for (u32 i = first; i < associations->count; i++) {
-    Node *association = associations->items[i];
-    if (not association) continue;
-    Node_List *choices = association->kind == NK_ASSOCIATION
-                           ? &association->association.choices : NULL;
-
-    if (not choices or choices->count == 0) {
+  for (u32 i = 0; i < count; i++) {
+    const Association_View *item    = &items[i];
+    Node_List              *choices = item->choices;
+    bool                    named   = (choices and choices->count > 0) or
+                                      item->name.data != NULL;
+    bool                    boxed   = Value_Is_A_Box (item->value) or
+                                      (named and not item->value);
+    if (not named) {
       if (named_seen) {
-        Reject (association,
+        REFUSE (item->written,
           "a positional association cannot follow a named one in a %s",
           rules->construct_noun);
-        return;
+        return map;
       }
       while (position < formal_count and not formals[position].is_present)
         position++;
       if (position >= formal_count) {
-        Reject (association,
+        REFUSE (item->written,
           "this %s gives more values than there are %ss",
           rules->construct_noun, rules->formal_noun);
-        return;
+        return map;
       }
-      covered[position++] = true;
+      map.covered[position]  = true;
+      map.value_of[position] = item->value;
+      map.formal_of[i]       = (i32) position++;
       continue;
     }
 
     named_seen = true;
-    if (choices->count > 1 and not rules->allows_several_names) {
-      Reject (association,
+    u32 choice_count = choices ? choices->count : 1;
+    if (choice_count > 1 and not rules->allows_several_names) {
+      REFUSE (item->written,
         "an association of a %s names one %s, not a list of choices",
         rules->construct_noun, rules->formal_noun);
       continue;
     }
 
     u32 represented_count = 0;
+    for (u32 c = 0; c < choice_count; c++) {
+      Node *choice = choices ? choices->items[c] : NULL;
+      if (choices and not choice) continue;
 
-    for (u32 c = 0; c < choices->count; c++) {
-      Node *choice = choices->items[c];
-      if (not choice) continue;
-
-      if (Is_Others_Choice (choice)) {
+      if (choice and Is_Others_Choice (choice)) {
         if (not rules->allows_others) {
-          Reject (choice,
-            "OTHERS is not a choice of a %s", rules->construct_noun);
+          REFUSE (choice, "OTHERS is not a choice of a %s",
+                  rules->construct_noun);
+          continue;
+        }
+        if (rules->others_is_a_box_last and not boxed) {
+          REFUSE (choice, "OTHERS names no %s; only 'others => <>' is "
+                          "allowed here", rules->formal_noun);
+          continue;
+        }
+        if (rules->others_is_a_box_last and i + 1 != count) {
+          REFUSE (choice, "'others => <>' must be the last association of "
+                          "a %s", rules->construct_noun);
           continue;
         }
         for (u32 f = 0; f < formal_count; f++)
-          if (formals[f].is_present and not covered[f]) {
-            covered[f] = true;
+          if (formals[f].is_present and not map.covered[f]) {
+            map.covered[f] = true;
             represented[represented_count++] = (i32) f;
           }
         if (represented_count == 0)
-          Reject (choice,
+          REFUSE (choice,
             "an OTHERS choice of a %s must represent at least one %s",
             rules->construct_noun, rules->formal_noun);
         continue;
       }
 
-      if (choice->kind != NK_IDENTIFIER) {
-        Reject (choice,
+      if (choice and choice->kind != NK_IDENTIFIER and
+          not (rules->names_operators and choice->kind == NK_STRING)) {
+        REFUSE (choice,
           "a named association of a %s names the %s by its simple name",
           rules->construct_noun, rules->formal_noun);
         continue;
       }
-
-      i32 found = Find_Formal_Slot (formals, formal_count,
-                                                choice->string_val.text);
-      if (found < 0 or not formals[found].is_present) {
-        Reject (choice, "'%.*s' is not a %s here",
-                      (int) choice->string_val.text.length,
-                      choice->string_val.text.data, rules->formal_noun);
+      Slice written     = choice ? choice->string_val.text : item->name;
+      i32   first_match = -1;
+      u32   matches     = 0;
+      for (u32 f = 0; f < formal_count; f++)
+        if (Slices_Match (formals[f].name, written)) {
+          if (first_match < 0) first_match = (i32) f;
+          matches++;
+        }
+      if (first_match < 0) {
+        REFUSE (choice, "'%.*s' is not a %s here",
+                (int) written.length, written.data, rules->formal_noun);
         continue;
       }
-      if (covered[found]) {
-        Reject (choice,
-          "%s '%.*s' already has a value in this %s", rules->formal_noun,
-          (int) choice->string_val.text.length,
-          choice->string_val.text.data, rules->construct_noun);
+      if (matches > 1 and rules->naming == NAME_BINDS_ONE_FORMAL) {
+        REFUSE (choice,
+          "named association is not allowed for '%.*s': this %s declares "
+          "more than one %s of that designator",
+          (int) written.length, written.data, rules->construct_noun,
+          rules->formal_noun);
         continue;
       }
-      covered[found] = true;
-      represented[represented_count++] = found;
+      bool bound   = false;
+      bool refused = false;
+      for (u32 f = (u32) first_match; f < formal_count; f++) {
+        if (not Slices_Match (formals[f].name, written)) continue;
+        if (formals[f].is_present) {
+          if (map.covered[f]) {
+            refused = true;
+            REFUSE (choice, "%s '%.*s' already has a value in this %s",
+                    rules->formal_noun, (int) written.length, written.data,
+                    rules->construct_noun);
+            if (report and choice and map.value_of[f])
+              Report_Related_Location_Note (choice->location,
+                "the earlier value is", map.value_of[f]->location);
+          } else {
+            map.covered[f]  = true;
+            map.value_of[f] = item->value;
+            represented[represented_count++] = (i32) f;
+            bound = true;
+          }
+        }
+        if (rules->naming != NAME_BINDS_EVERY_FORMAL) break;
+      }
+      if (not bound and not refused)
+        REFUSE (choice, "'%.*s' is not a %s here",
+                (int) written.length, written.data, rules->formal_noun);
     }
+    if (represented_count) map.formal_of[i] = represented[0];
 
-    if (Value_Is_A_Box (association->association.expression)) continue;
+    if (boxed) {
+      if (not rules->allows_a_box)
+        REFUSE (item->written, "a box (<>) is not allowed in a %s",
+                rules->construct_noun);
+      continue;
+    }
     Type *represented_type = represented_count
       ? Get_Base (formals[represented[0]].type) : NULL;
     for (u32 r = 1; r < represented_count; r++)
       if (Get_Base (formals[represented[r]].type) != represented_type) {
-        Reject (association,
+        REFUSE (item->written,
           "one association gives a value to %ss of different types",
           rules->formal_noun);
         break;
       }
   }
 
-  for (u32 f = 0; f < formal_count; f++)
-    if (formals[f].is_present and not covered[f] and not formals[f].has_default) {
-      Reject_At (location, "this %s gives no value for %s '%.*s'",
-                    rules->construct_noun, rules->formal_noun,
-                    (int) formals[f].name.length, formals[f].name.data);
-      return;
-    }
+  if (rules->requires_every_formal)
+    for (u32 f = 0; f < formal_count; f++)
+      if (formals[f].is_present and not map.covered[f] and
+          not formals[f].has_default) {
+        map.legal = false;
+        if (report)
+          Reject_At (*report, "this %s gives no value for %s '%.*s'",
+                     rules->construct_noun, rules->formal_noun,
+                     (int) formals[f].name.length, formals[f].name.data);
+        return map;
+      }
+  #undef REFUSE
+  return map;
 }
+
 
 Symbol *Overload_Callable_With_No_Actuals (Symbol *sym) {
   for (Symbol *other = sym; other; other = other->next_overload)
@@ -72883,17 +73977,13 @@ void Check_Call_Actual_Parameter_Part (Symbol *callee,
   }
 
   {
-    u32 count = callee->parameter_count;
-    Association_Formal *formals =
-      Arena_Allocate ((count ? count : 1) * sizeof (Association_Formal));
-    for (u32 f = 0; f < count; f++)
-      formals[f] = (Association_Formal){
-        .name        = callee->parameters[f].name,
-        .type        = callee->parameters[f].param_type,
-        .is_present  = true,
-        .has_default = callee->parameters[f].default_value != NULL };
-    Check_Associations (arguments, first_actual, formals, count,
-                        ASSOCIATIONS_OF_ACTUAL_PARAMETER_PART, location);
+    u32               count;
+    Association_View *items = Associations_Of (arguments, first_actual,
+                                               &count);
+    Map_Associations (Formals_Of_Profile (callee),
+                      callee->parameters ? callee->parameter_count : 0,
+                      items, count, ASSOCIATIONS_OF_ACTUAL_PARAMETER_PART,
+                      &location);
   }
   Check_Actual_Parameter_Types (callee, profile_view, arguments, first_actual);
   Check_Actual_Parameter_Variables (callee, profile_view, arguments,
@@ -73005,54 +74095,29 @@ Node **Map_Record_Associations (Node *aggregate, Type *record_type,
   if (not present and aggregate->aggregate.component_values and
       aggregate->aggregate.component_values_of == record_type)
     return aggregate->aggregate.component_values;
-  u32                   count    = record_type->record.component_count;
-  Node                **values   = Arena_Allocate ((count ? count : 1)
-                                                   * sizeof *values);
-  bool                 *decided  = Arena_Allocate (count ? count : 1);
-  Node_List            *items    = &aggregate->aggregate.items;
-  Component_Name_Index *index    = Component_Names_Of (record_type);
-  bool                  indexed  = index and not index->has_duplicates;
-  u32                   position = 0;
-
-  for (u32 i = 0; i < items->count; i++) {
-    Node *item = items->items[i];
-    if (not item) continue;
-    if (item->kind != NK_ASSOCIATION) {
-      while (present and position < count and not present[position])
-        position++;
-      if (position < count and not decided[position]) {
-        decided[position] = true;
-        values[position]  = item;
-      }
-      position++;
-      continue;
-    }
-    for (u32 c = 0; c < item->association.choices.count; c++) {
-      Node *choice = item->association.choices.items[c];
-      if (not choice or choice->kind != NK_IDENTIFIER) continue;
-      Slice written = choice->string_val.text;
-      if (indexed) {
-        u32 *slot = Name_Index_Find (&index->names, written);
-        if (slot and not decided[*slot]) {
-          decided[*slot] = true;
-          values[*slot]  = item->association.expression;
-        }
-        continue;
-      }
-      for (u32 k = 0; k < count; k++)
-        if (not decided[k] and
-            Slices_Match (written, record_type->record.components[k].name)) {
-          decided[k] = true;
-          values[k]  = item->association.expression;
-        }
-    }
-  }
+  u32                 count   = record_type->record.component_count;
+  Association_Formal *formals =
+    Arena_Allocate ((count ? count : 1) * sizeof *formals);
+  for (u32 k = 0; k < count; k++)
+    formals[k] = (Association_Formal){
+      .name        = record_type->record.components[k].name,
+      .type        = record_type->record.components[k].component_type,
+      .is_present  = not present or present[k],
+      .has_default = true };
+  u32               item_count;
+  Association_View *items  = Associations_Of (&aggregate->aggregate.items, 0,
+                                              &item_count);
+  Node            **values = Map_Associations (formals, count, items,
+                                               item_count,
+                                               ASSOCIATIONS_OF_RECORD_AGGREGATE,
+                                               NULL).value_of;
   if (not present) {
     aggregate->aggregate.component_values    = values;
     aggregate->aggregate.component_values_of = record_type;
   }
   return values;
 }
+
 
 bool Aggregate_Is_One_Association_Of_One_Choice (Node *aggregate) {
   Node_List *items = &aggregate->aggregate.items;
@@ -73724,8 +74789,11 @@ void Check_Record_Aggregate_Components (Node *node) {
                      components[i].variant_index == variant) and
                     not (nested_gone and nested_gone[i]) };
 
-  Check_Associations (&node->aggregate.items, 0, formals, count,
-                      ASSOCIATIONS_OF_RECORD_AGGREGATE, node->location);
+  u32               item_count;
+  Association_View *items = Associations_Of (&node->aggregate.items, 0,
+                                             &item_count);
+  Map_Associations (formals, count, items, item_count,
+                    ASSOCIATIONS_OF_RECORD_AGGREGATE, &node->location);
 }
 
 void Check_Discriminant_Constraint_Associations (Node *node) {
@@ -73743,17 +74811,13 @@ void Check_Discriminant_Constraint_Associations (Node *node) {
 
   u32 count = marked->record.discriminant_count;
   if (count == 0 or not marked->record.components) return;
-  Association_Formal *formals =
-    Arena_Allocate (count * sizeof (Association_Formal));
-  for (u32 d = 0; d < count; d++)
-    formals[d] = (Association_Formal){
-      .name       = marked->record.components[d].name,
-      .type       = marked->record.components[d].component_type,
-      .is_present = true };
-
-  Check_Associations (&constraint->discriminant_constraint.associations, 0,
-                      formals, count,
-                      ASSOCIATIONS_OF_DISCRIMINANT_CONSTRAINT, node->location);
+  u32               item_count;
+  Association_View *items =
+    Associations_Of (&constraint->discriminant_constraint.associations, 0,
+                     &item_count);
+  Map_Associations (Formals_Of_Discriminants (marked), count, items,
+                    item_count, ASSOCIATIONS_OF_DISCRIMINANT_CONSTRAINT,
+                    &node->location);
 }
 
 void Check_Allocator_Constraint_Form (Node *node) {
@@ -75373,7 +76437,7 @@ u32 Ways_To_Read_A_Renamed_View (Node *renamed) {
 
   Node *prefix = Selects_A_Component (renamed) ? renamed->selected.prefix
                                                : NULL;
-  Interp_List readings = Interpret_Expression (prefix ? prefix : renamed);
+  Interp_List readings = Discover (prefix ? prefix : renamed, Context_Free ());
   if (readings.unknown) return 1;
 
   u32 ways = 0;
@@ -80948,6 +82012,8 @@ I1 Emit_In_Range (const Type *type, Value val, Value lo, Value hi) {
 }
 
 Instance_Cell Instance_Cell_Of (Symbol *sym, Type *fallback_type) {
+  if (sym->is_collection_head)
+    return (Instance_Cell){ COLLECTION_HEAD_CELL_TYPE, "zeroinitializer" };
   if (Symbol_Cell_Holds_A_View_Start (sym))
     return (Instance_Cell){ VIEW_CELL_TYPE, "zeroinitializer" };
   if (Symbol_Cell_Holds_An_Address (sym) or sym->storage_is_indirect)
@@ -84811,95 +85877,38 @@ u32 Lower_Lvalue (Node *node) {
     Prefix_View view = Make_Prefix_View (node->apply.prefix->type);
     Type *prefix_type = view.view;
     if (Is_Array_Like (prefix_type)) {
-
-      Array_Lvalue_Base ab = Emit_Array_Lvalue_Base (node, view);
-      u32 base = ab.base;
-      bool has_dynamic_low = ab.has_dynamic_low;
-      u32 dynamic_low = ab.dynamic_low, dyn_fat = ab.fat;
-      Rep dyn_lv_bt = ab.bound_rep;
-      u32 dynamic_high = ab.dynamic_high;
-
       if (node->apply.arguments.count == 1 and
           node->apply.arguments.items[0]->kind == NK_RANGE) {
-        Node *rng = node->apply.arguments.items[0];
-        Rep bt = has_dynamic_low ? dyn_lv_bt
-                                      : Pick_Bound_Rep (prefix_type);
-        Rep arith = Pick_Arith_Rep ();
-        if (Rep_Is_Int (bt)) arith = Pick_Wider (arith, bt);
-        Value low_end = NO_VALUE, high_end = NO_VALUE;
-        Emit_Discrete_Range_Bounds (rng, &low_end, &high_end);
-        u32 lo = Emit_Coerce (low_end,  bt).reg;
-        u32 hi = Emit_Coerce (high_end, bt).reg;
-        Node *pfx = node->apply.prefix;
-        bool pfx_is_slice = Slice_Range_Of (pfx) != NULL;
-        u32 alo;
-        u32 ahi;
-        if (has_dynamic_low) {
-          alo = dynamic_low;
-          ahi = dynamic_high;
-        } else if (pfx_is_slice) {
-          Value prefix_low = NO_VALUE, prefix_high = NO_VALUE;
-          Emit_Discrete_Range_Bounds (Slice_Range_Of (pfx), &prefix_low,
-                                      &prefix_high);
-          alo = Emit_Coerce (prefix_low,  bt).reg;
-          ahi = Emit_Coerce (prefix_high, bt).reg;
-        } else {
-          Type_Bound *b = &prefix_type->array.indices[0].low_bound;
-          Type_Bound *h = &prefix_type->array.indices[0].high_bound;
-          alo = Emit_Single_Bound (b, bt).reg;
-          ahi = Emit_Single_Bound (h, bt).reg;
-        }
         if (Is_Bit_Packed_Array (prefix_type))
           Reject (node,
             "a slice of a bit-packed array has no address; this "
             "context is not yet supported for packed arrays");
-        Emit_Slice_Bound_Check (lo, hi, alo, ahi, bt, prefix_type);
-        u32 rel = Emit_Result ("sub %s %s, %s  ; slice offset from base\n",  Spell_Rep (bt),
-                               REG (lo),  REG (alo));
-        cg->slice_lvalue_low  = lo;
-        cg->slice_lvalue_high = hi;
-        cg->slice_lvalue_rep  = bt;
+        Element_Interval run = Emit_Element_Interval_Of_Slice (
+          node, view, node->apply.arguments.items[0], NULL);
+        cg->slice_lvalue_low  = run.low;
+        cg->slice_lvalue_high = run.high;
+        cg->slice_lvalue_rep  = run.rep;
         if (Element_Size_Is_Run_Time (prefix_type))
-          return Emit_Dynamic_Stride_Element_Address (
-                   base, Emit_View_Element_Index (ab, rel, bt),
-                   Pick_Size_Rep ());
-        u32 rel64 = Emit_Convert (rel, bt, arith).reg;
-        Type *elem = prefix_type->array.element_type;
-        u32 esz = (u32) Measure_Element_Storage (prefix_type);
-        Rep slice_elem_rep = elem ? To_Rep (elem) : REP_UNIT;
-        const char *slice_elem_text = Is_Record (elem) or
-          Is_Constrained_Array (elem) or Is_Bit_Packed_Array (prefix_type)
-          ? NULL : Spell_Rep (slice_elem_rep);
-        u32 ptr;
-        if (slice_elem_text) {
-          Emit_Name_Next ("slice.data");
-          ptr = Emit_Result (
-            "getelementptr inbounds %s, ptr %s, %s %s  ; &A (slice'FIRST)\n",
-            slice_elem_text, REG (base),
-            Spell_Rep (arith), REG (rel64));
-        } else {
-          u32 byte_off = Emit_Result ("mul %s %s, %u\n",  Spell_Rep (arith),  REG (rel64),  esz);
-          Emit_Name_Next ("slice.data");
-          ptr = Emit_Result (
-            "getelementptr inbounds i8, ptr %s, %s %s  ; &A (slice'FIRST)\n",
-            REG (base), Spell_Rep (arith), REG (byte_off));
-        }
-        return ptr;
+          return Emit_Dynamic_Stride_Element_Address (run.base, run.start,
+                                                      run.rep);
+        return Emit_Element_Pointer (run.base, run.start,
+                                     (u32) Measure_Element_Storage (prefix_type),
+                                     run.rep);
       }
 
       if (node->apply.arguments.count > 0) {
-        Rep idx_lv_aix = Pick_Address_Rep ();
+        Array_Lvalue_Base ab = Emit_Array_Lvalue_Base (node, view);
         u32 flat_idx = Emit_Flat_Element_Index (
           &node->apply.arguments, prefix_type,
-          has_dynamic_low, dyn_fat, dynamic_low, dynamic_high, dyn_lv_bt,
-          node->apply.prefix);
+          ab.has_dynamic_low, ab.fat, ab.dynamic_low, ab.dynamic_high,
+          ab.bound_rep, node->apply.prefix);
 
         if (Is_Bit_Packed_Array (prefix_type))
           Reject (node,
             "an element of a bit-packed array has no address; this "
             "context is not yet supported for packed arrays");
         return Emit_Array_Element_Address (ab, prefix_type, flat_idx,
-                                           idx_lv_aix);
+                                           Pick_Address_Rep ());
       }
     }
   }
@@ -88275,48 +89284,33 @@ void Bind_By_Reference_Actual (Symbol *sym, u32 slot,
   bool copy_semantics = formal_type and
     (Has_Scalar_Representation (formal_type) or Is_Access (formal_type));
   if (copy_semantics) {
-    Rep ld_ty = To_Rep (formal_type);
-
-    u32 temp = Emit_Frame_Slot (
+    Rep   ld_ty              = To_Rep (formal_type);
+    u32   temp               = Emit_Frame_Slot (
       "alloca %s  ; copy-in/copy-out temp\n", Spell_Rep (ld_ty));
-
-    Packed_Element_Address packed = { 0, 0 };
-    if (packed_actual_array)
-      packed = Emit_Packed_Element_Of_Actual (addr_node, packed_actual_array);
-    u32 packed_base = packed.base, packed_flat = packed.index;
-
     Type *actual_object_type = binding->actual_type;
-    binding->copy_out_shared = Name_Shared_Access (addr_node);
+
+    if (packed_actual_array) {
+      Packed_Element_Address packed =
+        Emit_Packed_Element_Of_Actual (addr_node, packed_actual_array);
+      binding->copy_out = View_Of_Packed_Element (
+        packed_actual_array, packed.base, packed.index, Pick_Address_Rep ());
+    } else {
+      binding->copy_out = (Object_View){ .kind    = VIEW_WORD_KIND,
+                                         .type    = actual_object_type,
+                                         .address = actual_addr };
+    }
+    binding->copy_out = Named_View (binding->copy_out, addr_node);
 
     if (pmode == MODE_IN_OUT or
         (Language_Extensions and pmode == MODE_OUT and Is_Access (formal_type))) {
-      u32 val;
-      if (packed_actual_array) {
-        Value element = Emit_Packed_Element_Load (
-          packed_actual_array, packed_base, packed_flat,
-          Pick_Address_Rep ());
-        val = Reps_Equal (element.rep, ld_ty) ? element.reg
-            : Emit_Convert (element.reg, element.rep, ld_ty).reg;
-      } else if (actual_conversion and Has_Scalar_Representation (formal_type)) {
-        Rep actual_rep = To_Rep (actual_object_type);
-        Shared_Access_Kind shared =
-          Shared_Access_For_Rep (binding->copy_out_shared, actual_rep);
-        u32 raw = Emit_Result ("load %s%s, ptr %s%s\n",
-          Shared_Access_Property_Table[shared].qualifier,
-          Spell_Rep (actual_rep),  REG (actual_addr),
-          Shared_Access_Ordering (shared, actual_rep));
-        Value converted = Emit_Checked_Scalar_Conversion (
-          Wrap (raw, actual_rep), actual_object_type, formal_type, NULL);
-        val = Reps_Equal (converted.rep, ld_ty) ? converted.reg
-            : Emit_Convert (converted.reg, converted.rep, ld_ty).reg;
-      } else {
-        Shared_Access_Kind shared =
-          Shared_Access_For_Rep (binding->copy_out_shared, ld_ty);
-        val = Emit_Result ("load %s%s, ptr %s%s\n",
-          Shared_Access_Property_Table[shared].qualifier,
-          Spell_Rep (ld_ty),  REG (actual_addr),
-          Shared_Access_Ordering (shared, ld_ty));
-      }
+      bool  converts = actual_conversion and
+                       Has_Scalar_Representation (formal_type);
+      Value held     = Emit_View_Load (
+        binding->copy_out, converts ? To_Rep (actual_object_type) : ld_ty);
+      if (converts)
+        held = Emit_Checked_Scalar_Conversion (held, actual_object_type,
+                                               formal_type, NULL);
+      u32 val = Coerce_To_Rep (held.reg, held.rep, ld_ty);
       if (pmode == MODE_IN_OUT) {
         Emit_Constraint_Check (Wrap (val, ld_ty), formal_type,
                                    actual_object_type);
@@ -88326,12 +89320,8 @@ void Bind_By_Reference_Actual (Symbol *sym, u32 slot,
       Emit ("  store %s %s, ptr %s  ; copy-in\n",
             Spell_Rep (ld_ty),  REG (val),  REG (temp));
     }
-    binding->value                 = temp;
-    binding->copy_out_address      = actual_addr;
-    binding->copy_out_rep          = ld_ty;
-    binding->copy_out_packed_array = packed_actual_array;
-    binding->copy_out_packed_base  = packed_base;
-    binding->copy_out_packed_index = packed_flat;
+    binding->value        = temp;
+    binding->copy_out_rep = ld_ty;
     return;
   }
 
@@ -89827,19 +90817,9 @@ void Emit_Copy_Back_Scalar (const Actual_Binding *binding, Type *formal_type,
   out = Emit_Copy_Out_Value (out, formal_type, binding->actual_type,
                              binding->through_conversion);
   Emit_Predicate_Check (out, binding->actual_type, binding->actual_type);
-  if (binding->copy_out_packed_array) {
-    Emit_Packed_Element_Store (binding->copy_out_packed_array,
-      binding->copy_out_packed_base, binding->copy_out_packed_index,
-      Pick_Address_Rep (), out);
-    return;
-  }
-  Shared_Access_Kind shared =
-    Shared_Access_For_Rep (binding->copy_out_shared, out.rep);
-  Emit ("  store %s%s %s, ptr %s%s  ; OUT param copy-back\n",
-     Shared_Access_Property_Table[shared].qualifier,
-     Spell_Rep (out.rep),  REG (out.reg),  REG (binding->copy_out_address),
-     Shared_Access_Ordering (shared, out.rep));
-  Emit_Copied_Back_Level (binding);
+  Emit_View_Store (binding->copy_out, out, "OUT param copy-back");
+  if (binding->copy_out.kind != VIEW_PACKED_ELEMENT_KIND)
+    Emit_Copied_Back_Level (binding);
 }
 
 void Emit_Copied_Back_Level (const Actual_Binding *binding) {
@@ -89853,8 +90833,7 @@ void Emit_Entry_Call_Copy_Backs (const Rendezvous_Layout *layout,
                                  u32 param_block) {
   for (u32 s = 0; s < slot_count; s++) {
     if (Emit_Copy_Back_Staged (&binding[s])) continue;
-    if (not binding[s].copy_out_address and
-        not binding[s].copy_out_packed_array) continue;
+    if (binding[s].copy_out.kind == VIEW_NONE_KIND) continue;
     Type *formal_type = layout->formals and s < layout->count
                           ? layout->formals[s].type : NULL;
     u32 raw = Emit_Rendezvous_Word_Load (param_block, s, NULL);
@@ -89867,7 +90846,7 @@ void Emit_Entry_Call_Copy_Backs (const Rendezvous_Layout *layout,
         Emit_Access_Designated_Disc_Check (fat, binding[s].copy_out_rep,
                                            binding[s].actual_type);
       Emit ("  store " FAT_PTR_TYPE " %s, ptr %s  ; OUT access copy-back\n",
-         REG (fat),  REG (binding[s].copy_out_address));
+         REG (fat),  REG (binding[s].copy_out.address));
       Emit_Copied_Back_Level (&binding[s]);
       continue;
     }
@@ -90097,6 +91076,7 @@ u32 Emit_Asynchronous_Select (Node *select, u32 trigger_kind, u32 target,
                                  ASYNCHRONOUS_SELECT_SIZE);
   u32 verdict = Emit_Frame_Slot ("alloca i8  ; what the trigger did\n");
   u32 done    = Emit_Label ();
+  Emit_Share_Collections_With (NULL, true);
   Emit_Call_Void ("void @__ada_select_start(ptr %s, i8 %u, ptr %s, i64 %s,"
                   " ptr %s, i64 %s)",
                   REG (record), trigger_kind,
@@ -90279,14 +91259,16 @@ Value Lower_Entry_Call (Node *node, Symbol *sym, Symbol *entry_rename_sym) {
         if (packed_actual) {
           Packed_Element_Address packed =
             Emit_Packed_Element_Of_Actual (addr_node, packed_actual);
-          binding[slot].copy_out_packed_array = packed_actual;
-          binding[slot].copy_out_packed_base  = packed.base;
-          binding[slot].copy_out_packed_index = packed.index;
+          binding[slot].copy_out = View_Of_Packed_Element (
+            packed_actual, packed.base, packed.index, Pick_Address_Rep ());
         } else {
-          binding[slot].copy_out_address = Lower_Lvalue (addr_node);
+          binding[slot].copy_out = (Object_View){
+            .kind    = VIEW_WORD_KIND,
+            .type    = addr_node->type,
+            .address = Lower_Lvalue (addr_node) };
         }
+        binding[slot].copy_out = Named_View (binding[slot].copy_out, addr_node);
         binding[slot].copy_out_rep       = formal_rep;
-        binding[slot].copy_out_shared    = Name_Shared_Access (addr_node);
         binding[slot].through_conversion = conv != NULL;
         binding[slot].actual_type        = addr_node ? addr_node->type : NULL;
 
@@ -90733,7 +91715,7 @@ void Emit_Call_Copy_Backs (Symbol *sym, Actual_Binding *binding,
     Type *formal_type = (sym->parameters and i < sym->parameter_count)
                              ? sym->parameters[i].param_type : NULL;
 
-    if (b->copy_out_packed_array or b->copy_out_address) {
+    if (b->copy_out.kind != VIEW_NONE_KIND) {
       Emit_Copy_Back_Scalar (b, formal_type, Wrap (
         Emit_Result ("load %s, ptr %s  ; copy-out\n",
           Spell_Rep (b->copy_out_rep),  REG (b->value)),
@@ -92477,492 +93459,513 @@ Value Lower_Attribute (Node *node) {
   if (Is_Contract_Attribute (node->attribute.kind))
     return Lower_Contract_Attribute (node);
   if (node->attribute.kind == ATTRIBUTE_INPUT) return Lower_Stream_Input (node);
-  Node   *prefix          = node->attribute.prefix;
-  Slice   attribute_name  = node->attribute.name;
-  Attribute_Kind attribute_kind  = node->attribute.kind;
-  Type     *prefix_type     = prefix->type;
-  u32       t               = Emit_Temp ();
-  Rep       arith           = Pick_Arith_Rep ();
-  Node   *first_argument  = node->attribute.arguments.count > 0
-                                 ? node->attribute.arguments.items[0] : NULL;
-  u32       dimension       = Get_Dimension_Index (first_argument);
+  Attribute_Context context = Attribute_Context_Of (node);
+  switch (context.kind) {
+#define ATTRIBUTE_LOWERING_ARM(kind, lower) case kind: return lower (&context);
+    ATTRIBUTE_LOWERING_LIST (ATTRIBUTE_LOWERING_ARM)
+#undef ATTRIBUTE_LOWERING_ARM
+    default: return Lower_Static_Attribute (&context);
+  }
+}
+
+Attribute_Context Attribute_Context_Of (Node *node) {
+  Attribute_Context a = { .node = node, .prefix = node->attribute.prefix,
+                          .name = node->attribute.name,
+                          .kind = node->attribute.kind,
+                          .accessed = NO_VALUE };
+  Node *prefix     = a.prefix;
+  a.prefix_type    = prefix->type;
+  a.t              = Emit_Temp ();
+  a.arith          = Pick_Arith_Rep ();
+  a.first_argument = node->attribute.arguments.count > 0
+                       ? node->attribute.arguments.items[0] : NULL;
+  a.dimension      = Get_Dimension_Index (a.first_argument);
 
   if (prefix->kind == NK_ATTRIBUTE and
       prefix->attribute.kind == ATTRIBUTE_BASE and
-      prefix_type and prefix_type->base_type)
-    prefix_type = Get_Root (prefix_type);
+      a.prefix_type and a.prefix_type->base_type)
+    a.prefix_type = Get_Root (a.prefix_type);
 
-  Type *designated = Get_Designated (prefix_type);
-  bool  prefix_was_evaluated =
+  Type *designated = Get_Designated (a.prefix_type);
+  a.prefix_was_evaluated =
     designated and
-    Attribute_Dereferences_Access_Prefix (attribute_kind) and
-    not (Classify_Prefix (prefix, attribute_kind, sm->current_scope) &
+    Attribute_Dereferences_Access_Prefix (a.kind) and
+    not (Classify_Prefix (prefix, a.kind, sm->current_scope) &
          PREFIX_ENTITY_TYPE_MARK);
-  Value accessed = NO_VALUE;
-  if (prefix_was_evaluated) {
-    Value access = Emit_Prefix_Value_Once (prefix,
-                                           attribute_kind != ATTRIBUTE_LAST);
+  if (a.prefix_was_evaluated) {
+    Value access = Emit_Prefix_Value_Once (prefix, a.kind != ATTRIBUTE_LAST);
     Emit_Access_Prefix_Check (access);
-    if (Prefix_Needs_Evaluation (prefix)) accessed = access;
-    prefix_type = designated;
+    if (Prefix_Needs_Evaluation (prefix)) a.accessed = access;
+    a.prefix_type = designated;
   }
 
   Symbol *prefix_symbol = prefix->symbol;
-  if (not prefix_type and prefix_symbol and prefix_symbol->type)
-    prefix_type = prefix_symbol->type;
+  if (not a.prefix_type and prefix_symbol and prefix_symbol->type)
+    a.prefix_type = prefix_symbol->type;
 
-  Array_Bounds_Home bounds_home = Find_Array_Bounds_Home (prefix, prefix_type,
+  Array_Bounds_Home bounds_home = Find_Array_Bounds_Home (prefix, a.prefix_type,
                                                           prefix_symbol);
-  bool needs_runtime_bounds = bounds_home.from_descriptor;
-  prefix_symbol             = bounds_home.object;
+  a.needs_runtime_bounds = bounds_home.from_descriptor;
+  a.prefix_symbol        = bounds_home.object;
+  return a;
+}
 
-  switch (attribute_kind) {
+Value Lower_Unhandled_Attribute (const Attribute_Context *a) {
+  fprintf (stderr, "warning: unhandled attribute '%.*s'\n",
+           (int) a->name.length, a->name.data);
+  Emit ("  %s = add %s 0, 0  ; unhandled '%.*s\n",
+        REG (a->t),  Spell_Rep (a->arith),
+        (int) a->name.length,  a->name.data);
+  return Wrap (a->t, a->arith);
+}
 
-    case ATTRIBUTE_ASM_INPUT:
-    case ATTRIBUTE_ASM_OUTPUT:
-      return NO_VALUE;
+Value Lower_Asm_Operand_Attribute (const Attribute_Context *a) {
+  (void) a;
+  return NO_VALUE;
+}
 
-    case ATTRIBUTE_IDENTITY:
-      Emit ("  %s = ptrtoint ptr ",  REG (t));
-      Emit_Exception_Ref (prefix->symbol);
-      Emit (" to " PTR_INT_TYPE "  ; 'IDENTITY\n");
-      return Wrap (t, To_Rep (node->type));
+Value Lower_Identity_Attribute (const Attribute_Context *a) {
+  Emit ("  %s = ptrtoint ptr ",  REG (a->t));
+  Emit_Exception_Ref (a->prefix->symbol);
+  Emit (" to " PTR_INT_TYPE "  ; 'IDENTITY\n");
+  return Wrap (a->t, To_Rep (a->node->type));
+}
 
-    case ATTRIBUTE_FIRST:
-    case ATTRIBUTE_LAST:
-    case ATTRIBUTE_RANGE: {
-      if (attribute_kind == ATTRIBUTE_RANGE and
-          not Is_Array_Like (prefix_type))
-        return Emit_Attribute_Integer_Constant (t, 0, "'RANGE (no array prefix)");
-      if (Is_Array_Like (prefix_type) and not needs_runtime_bounds and
-          not prefix_was_evaluated)
-        Emit_Evaluated_Prefix_Once (prefix, attribute_kind != ATTRIBUTE_LAST);
-      Value bound = accessed.reg and needs_runtime_bounds and
-                    Is_Array_Like (prefix_type)
-        ? Emit_Fat_Pointer_Bound (accessed.reg, Pick_Bound_Rep (prefix_type),
-                                  dimension,
-                                  attribute_kind != ATTRIBUTE_LAST
-                                    ? BOUND_END_LOW_KIND : BOUND_END_HIGH_KIND)
-        : Emit_Bound_Attribute (t, prefix_type, prefix_symbol,
-                                prefix, needs_runtime_bounds, dimension,
-                                attribute_kind != ATTRIBUTE_LAST,
-                                attribute_name);
-      if (Has_Scalar_Representation (node->type)) {
-        Rep wanted = To_Rep (node->type);
-        if (Rep_Is_Int (wanted)) return Emit_Coerce (bound, wanted);
-      }
-      return bound;
-    }
+Value Lower_Bound_Attribute (const Attribute_Context *a) {
+  bool low_end  = a->kind != ATTRIBUTE_LAST;
+  bool on_array = Is_Array_Like (a->prefix_type);
+  if (a->kind == ATTRIBUTE_RANGE and not on_array)
+    return Emit_Attribute_Integer_Constant (a->t, 0, "'RANGE (no array prefix)");
+  if (on_array and not a->needs_runtime_bounds and not a->prefix_was_evaluated)
+    Emit_Evaluated_Prefix_Once (a->prefix, low_end);
+  Value bound = a->accessed.reg and a->needs_runtime_bounds and on_array
+    ? Emit_Fat_Pointer_Bound (a->accessed.reg, Pick_Bound_Rep (a->prefix_type),
+                              a->dimension,
+                              low_end ? BOUND_END_LOW_KIND : BOUND_END_HIGH_KIND)
+    : Emit_Bound_Attribute (a->t, a->prefix_type, a->prefix_symbol, a->prefix,
+                            a->needs_runtime_bounds, a->dimension, low_end,
+                            a->name);
+  if (Has_Scalar_Representation (a->node->type)) {
+    Rep wanted = To_Rep (a->node->type);
+    if (Rep_Is_Int (wanted)) return Emit_Coerce (bound, wanted);
+  }
+  return bound;
+}
 
-    case ATTRIBUTE_FIRST_VALID:
-    case ATTRIBUTE_LAST_VALID: {
-      i128 bound = 0;
-      Valid_Bound_Of (prefix_type, attribute_kind == ATTRIBUTE_LAST_VALID,
-                      &bound);
-      return Emit_Int_Const (bound, To_Rep (node->type));
-    }
+Value Lower_Valid_Bound_Attribute (const Attribute_Context *a) {
+  i128 bound = 0;
+  Valid_Bound_Of (a->prefix_type, a->kind == ATTRIBUTE_LAST_VALID, &bound);
+  return Emit_Int_Const (bound, To_Rep (a->node->type));
+}
 
-    case ATTRIBUTE_LENGTH: {
-      if (not Is_Array_Like (prefix_type))
-        return Emit_Attribute_Integer_Constant (t, 0, "'LENGTH (no array prefix)");
-      Rep bound_rep  = Pick_Bound_Rep (prefix_type);
-      Rep length_rep = Pick_Length_Rep (Rep_Is_Int (bound_rep)
-                                          ? Pick_Wider (arith, bound_rep)
-                                          : arith);
-      if (needs_runtime_bounds) {
-        u32 descriptor = accessed.reg ? accessed.reg
-                                      : Emit_Prefix_Fat_Pointer (prefix_symbol,
-                                                                 prefix);
-        return Emit_Fat_Pointer_Length_Dim (descriptor, bound_rep, dimension,
-                                            length_rep);
-      }
-      if (not prefix_was_evaluated) Emit_Evaluated_Prefix (prefix);
-      if (dimension >= prefix_type->array.index_count)
-        return Emit_Attribute_Integer_Constant (t, 0,
-          "'LENGTH (dimension out of range)");
-      Type_Bound low  = Get_Effective_Bound (prefix_type, dimension,
-                                                         false, NULL);
-      Type_Bound high = Get_Effective_Bound (prefix_type, dimension,
-                                                         true, NULL);
-      if (low.kind == BOUND_EXPR or high.kind == BOUND_EXPR) {
-        u32 low_register  = Emit_Single_Bound (&low,  length_rep).reg;
-        u32 high_register = Emit_Single_Bound (&high, length_rep).reg;
-        return Emit_Length_From_Bounds (low_register, high_register, length_rep,
+Value Lower_Length_Attribute (const Attribute_Context *a) {
+  Type *prefix_type = a->prefix_type;
+  if (not Is_Array_Like (prefix_type))
+    return Emit_Attribute_Integer_Constant (a->t, 0, "'LENGTH (no array prefix)");
+  Rep bound_rep  = Pick_Bound_Rep (prefix_type);
+  Rep length_rep = Pick_Length_Rep (Rep_Is_Int (bound_rep)
+                                      ? Pick_Wider (a->arith, bound_rep)
+                                      : a->arith);
+  if (a->needs_runtime_bounds) {
+    u32 descriptor = a->accessed.reg
+      ? a->accessed.reg : Emit_Prefix_Fat_Pointer (a->prefix_symbol, a->prefix);
+    return Emit_Fat_Pointer_Length_Dim (descriptor, bound_rep, a->dimension,
                                         length_rep);
-      }
+  }
+  if (not a->prefix_was_evaluated) Emit_Evaluated_Prefix (a->prefix);
+  if (a->dimension >= prefix_type->array.index_count)
+    return Emit_Attribute_Integer_Constant (a->t, 0,
+      "'LENGTH (dimension out of range)");
+  return Emit_Constrained_Length (a, length_rep);
+}
 
-      i128 low_value  = Eval_Bound (low);
-      i128 high_value = Eval_Bound (high);
-      i128 length     = high_value >= low_value
-                          ? high_value - low_value + 1 : 0;
-      length_rep      = Pick_Wider (length_rep, Widen_To_Hold (arith, length));
-      Emit ("  %s = add %s 0, %s  ; 'LENGTH (%u)\n",
-            REG (t),  Spell_Rep (length_rep),  I128_Decimal (length),  dimension + 1);
-      return Wrap (t, length_rep);
-    }
+Value Emit_Constrained_Length (const Attribute_Context *a, Rep length_rep) {
+  Type_Bound low  = Get_Effective_Bound (a->prefix_type, a->dimension,
+                                         false, NULL);
+  Type_Bound high = Get_Effective_Bound (a->prefix_type, a->dimension,
+                                         true, NULL);
+  if (low.kind == BOUND_EXPR or high.kind == BOUND_EXPR) {
+    u32 low_register  = Emit_Single_Bound (&low,  length_rep).reg;
+    u32 high_register = Emit_Single_Bound (&high, length_rep).reg;
+    return Emit_Length_From_Bounds (low_register, high_register, length_rep,
+                                    length_rep);
+  }
+  i128 low_value  = Eval_Bound (low);
+  i128 high_value = Eval_Bound (high);
+  i128 length     = high_value >= low_value ? high_value - low_value + 1 : 0;
+  length_rep      = Pick_Wider (length_rep, Widen_To_Hold (a->arith, length));
+  Emit ("  %s = add %s 0, %s  ; 'LENGTH (%u)\n",
+        REG (a->t),  Spell_Rep (length_rep),  I128_Decimal (length),
+        a->dimension + 1);
+  return Wrap (a->t, length_rep);
+}
 
-    case ATTRIBUTE_SIZE: {
-      if (not prefix_type)
-        fprintf (stderr,
-          "warning: 'SIZE attribute applied to expression with no type\n");
+Value Lower_Size_Attribute (const Attribute_Context *a) {
+  Node *prefix = a->prefix;
+  if (not a->prefix_type)
+    fprintf (stderr,
+      "warning: 'SIZE attribute applied to expression with no type\n");
 
-      bool prefix_denotes_type = Symbol_Denotes_A_Type_Mark (prefix->symbol);
-      Type *sized_type   = Sized_Subtype_Of_Prefix (prefix, prefix_type);
-      if (Specified_Object_Bits (prefix))
-        return Emit_Attribute_Integer_Constant (
-          t, (i64) Specified_Object_Bits (prefix), "'SIZE in bits");
-      Type *applied_type = prefix->kind == NK_APPLY and prefix->apply.prefix
-                              ? prefix->apply.prefix->type : NULL;
-      if (not prefix_denotes_type and Is_Record (sized_type) and
-          (prefix->kind == NK_IDENTIFIER or prefix->kind == NK_APPLY or
-           prefix->kind == NK_SELECTED or Is_Dereference (prefix))) {
-        Value extent = Emit_Record_Extent_Size (prefix, sized_type, arith);
-        if (not Reps_Equal (extent.rep, REP_VOID)) return extent;
-      }
-      if (not prefix_denotes_type and
-          (prefix->kind == NK_APPLY or prefix->kind == NK_SELECTED) and
-          not Is_Bit_Packed_Array (applied_type) and
-          not Is_Bit_Packed_Array (Get_Designated (applied_type)))
-        (void) Lower_Lvalue (prefix);
+  bool prefix_denotes_type = Symbol_Denotes_A_Type_Mark (prefix->symbol);
+  Type *sized_type   = Sized_Subtype_Of_Prefix (prefix, a->prefix_type);
+  if (Specified_Object_Bits (prefix))
+    return Emit_Attribute_Integer_Constant (
+      a->t, (i64) Specified_Object_Bits (prefix), "'SIZE in bits");
+  Type *applied_type = prefix->kind == NK_APPLY and prefix->apply.prefix
+                          ? prefix->apply.prefix->type : NULL;
+  if (not prefix_denotes_type and Is_Record (sized_type) and
+      (prefix->kind == NK_IDENTIFIER or prefix->kind == NK_APPLY or
+       prefix->kind == NK_SELECTED or Is_Dereference (prefix))) {
+    Value extent = Emit_Record_Extent_Size (prefix, sized_type, a->arith);
+    if (not Reps_Equal (extent.rep, REP_VOID)) return extent;
+  }
+  if (not prefix_denotes_type and
+      (prefix->kind == NK_APPLY or prefix->kind == NK_SELECTED) and
+      not Is_Bit_Packed_Array (applied_type) and
+      not Is_Bit_Packed_Array (Get_Designated (applied_type)))
+    (void) Lower_Lvalue (prefix);
 
-      if (not prefix_denotes_type and Element_Size_Is_Run_Time (sized_type)) {
-        Rep szt = Pick_Size_Rep ();
-        Element_Interval run = Emit_Element_Interval_Of_Source (
-          prefix, sized_type, Pick_Interval_Rep (sized_type));
-        u32 stride = Emit_Dynamic_Stride_Header_Load (run.base);
-        u32 count  = Emit_Convert (run.length, run.rep, szt).reg;
-        u32 bytes  = Emit_Result ("mul %s %s, %s  ; the elements held\n",
-          Spell_Rep (szt),  REG (count),  REG (stride));
-        return Emit_Coerce (
-          Wrap (Emit_Result ("mul %s %s, 8  ; 'SIZE in bits\n",
-                             Spell_Rep (szt),  REG (bytes)), szt), arith);
-      }
+  if (not prefix_denotes_type and Element_Size_Is_Run_Time (sized_type))
+    return Emit_Run_Time_Element_Bits (prefix, sized_type, a->arith);
+  return Emit_Sized_Subtype_Bits (a, sized_type, prefix_denotes_type);
+}
 
-      if (Is_Array_Like (sized_type) and
-          sized_type->specified_bit_size == 0 and
-          sized_type->array.element_type and
-          sized_type->array.index_count > 0 and
-          (not sized_type->array.is_constrained or
-           Has_Dynamic_Bounds (sized_type))) {
-        Value size = Emit_Array_Extent_Size (t, prefix, prefix_symbol,
-          sized_type, needs_runtime_bounds, Pick_Size_Rep ());
-        if (not Reps_Equal (size.rep, REP_VOID)) return size;
-      }
-
-      i64 bits = 0;
-      if (not Measure_Type_Bits (sized_type, &bits) and
-          prefix_denotes_type and sized_type)
-        Reject_Unsized_Type_Mark (sized_type);
-
-      return Emit_Attribute_Integer_Constant (t, bits, "'SIZE in bits");
-    }
-
-    case ATTRIBUTE_ADDRESS:
-      return Emit_Address_Attribute (prefix, t);
-
-    case ATTRIBUTE_POS: {
-      Value operand = Lower_Expression (Get_Attribute_Operand (node, 0));
-      return Emit_Coerce (operand, Pick_Wider (operand.rep, arith));
-    }
-
-    case ATTRIBUTE_VAL: {
-      Value argument = Lower_Expression (Get_Attribute_Operand (node, 0));
-      if (Is_Unsigned (prefix_type)) {
-        Rep natural = To_Rep (prefix_type);
-        u32 top     = Emit_Result ("add %s 0, %s  ; the modulus less one\n",
-                                   Spell_Rep (natural),
-                                   Spell_Modular_Top (prefix_type));
-        I1  belongs = Emit_In_Range (prefix_type, argument,
-                                     Emit_Int_Const (0, natural),
-                                     Wrap (top, natural));
-        Emit_Raise_Constraint_Error_When (Emit_Not_I1 (belongs), "'VAL");
-        return Emit_Scalar_Attribute_Result (argument, prefix_type);
-      }
-      Type *position_base = Get_Root (prefix_type);
-      Whole_Span positions =
-        (Is_Enumeration (position_base) and
-         position_base->enumeration.literal_count > 0)
-          ? Whole_Span_Between (0, position_base->enumeration.literal_count - 1)
-          : Get_Base_Range (prefix_type);
-      if (positions.is_known) {
-        Rep wide = Widen_To_Hold (
-          Widen_To_Hold (Pick_Wider (argument.rep, arith), positions.low),
-          positions.high);
-        Emit_Range_Check_With_Raise (
-          Emit_Convert (argument.reg, argument.rep, wide).reg,
-          (i64) positions.low, (i64) positions.high, wide, "'VAL");
-      }
-      return Emit_Scalar_Attribute_Result (argument, prefix_type);
-    }
-
-    case ATTRIBUTE_SUCC:
-    case ATTRIBUTE_PRED: {
-      bool is_successor = attribute_kind == ATTRIBUTE_SUCC;
-      const char *tag = is_successor ? "SUCC" : "PRED";
-      Value argument = Lower_Expression (Get_Attribute_Operand (node, 0));
-      if (Is_Unsigned (prefix_type)) {
-        Rep natural = To_Rep (prefix_type);
-        u32 value   = Emit_Convert (argument.reg, argument.rep, natural).reg;
-        I1  at_edge = Emit_I1_Result ("icmp eq %s %s, %s\n",
-                                      Spell_Rep (natural),  REG (value),
-                                      is_successor
-                                        ? Spell_Modular_Top (prefix_type) : "0");
-        Emit_Raise_Constraint_Error_When (at_edge, tag);
-        Emit ("  %s = %s %s %s, 1  ; '%s\n",
-              REG (t),  is_successor ? "add" : "sub",  Spell_Rep (natural),
-              REG (value),  tag);
-        return Wrap (t, natural);
-      }
-
-      Rep wide = Make_Int_Rep (64, false);
-      u32 wide_value = Emit_Convert (argument.reg, argument.rep, wide).reg;
-
-      Whole_Span values = Get_Base_Range (prefix_type);
-      if (values.is_known)
-        Emit_Check_With_Raise (
-          Emit_Result ("icmp %s %s %s, %s\n",
-            is_successor ? "sge" : "sle",  Spell_Rep (wide),  REG (wide_value),
-            I128_Decimal (is_successor ? values.high : values.low)),
-          true, tag);
-
-      Emit ("  %s = %s%s %s %s, 1  ; '%s\n",
-            REG (t),  is_successor ? "add" : "sub",
-            values.is_known ? Spell_No_Wrap (wide) : "",  Spell_Rep (wide),
-            REG (wide_value),  tag);
-
-      return Emit_Scalar_Attribute_Result (Wrap (t, wide), prefix_type);
-    }
-
-    case ATTRIBUTE_MIN:
-    case ATTRIBUTE_MAX: {
-      bool  is_minimum = attribute_kind == ATTRIBUTE_MIN;
-      Rep   rep        = To_Rep (prefix_type);
-      Value left       = Lower_Expression (Get_Attribute_Operand (node, 0));
-      Value right      = Lower_Expression (Get_Attribute_Operand (node, 1));
-      u32   first      = Emit_Convert (left.reg,  left.rep,  rep).reg;
-      u32   second     = Emit_Convert (right.reg, right.rep, rep).reg;
-      I1    pick_first = Rep_Is_Float (rep)
-        ? (I1){ Emit_Result ("fcmp %s %s %s, %s\n",
-                             is_minimum ? "olt" : "ogt", Spell_Rep (rep),
-                             REG (first), REG (second)) }
-        : Emit_Icmp (Pick_Icmp (is_minimum ? TK_LT : TK_GT, rep.is_unsigned),
-                     rep, first, second);
-      return Emit_Select_Attribute (t, pick_first, rep, first, second,
-                                    is_minimum ? "MIN" : "MAX");
-    }
-
-    case ATTRIBUTE_FLOOR:
-    case ATTRIBUTE_CEILING:
-    case ATTRIBUTE_ROUNDING:
-    case ATTRIBUTE_UNBIASED_ROUNDING:
-    case ATTRIBUTE_MACHINE_ROUNDING:
-    case ATTRIBUTE_TRUNCATION: {
-      Rep   rep      = To_Rep (prefix_type);
-      Value argument = Lower_Expression (Get_Attribute_Operand (node, 0));
-      u32   value    = Emit_Convert (argument.reg, argument.rep, rep).reg;
-      u32   rounded  = Emit_Call_Result ("%s @llvm.%s.%s(%s %s)  ; '%.*s",
-        Spell_Rep (rep),  Float_Rounding_Intrinsics[attribute_kind],
-        rep.bits == 32 ? "f32" : "f64",  Spell_Rep (rep),  REG (value),
-        (int) attribute_name.length,  attribute_name.data);
-      return Emit_Scalar_Attribute_Result (Wrap (rounded, rep), prefix_type);
-    }
-
-    case ATTRIBUTE_MOD:
-      if (not prefix_type or prefix_type->kind != TYPE_MODULAR) break;
-      return Emit_Reduced_By_The_Modulus (
-        Lower_Expression (Get_Attribute_Operand (node, 0)), prefix_type);
-
-    case ATTRIBUTE_RANGE_LENGTH: {
-      Rep   holding = To_Rep (node->type);
-      Value low     = Emit_Coerce (Emit_Bound_Attribute (Emit_Temp (), prefix_type, prefix_symbol, prefix,
-                                                         needs_runtime_bounds, 0, true, attribute_name), holding);
-      Value high    = Emit_Coerce (Emit_Bound_Attribute (Emit_Temp (), prefix_type, prefix_symbol, prefix,
-                                                         needs_runtime_bounds, 0, false, attribute_name), holding);
-      u32   span    = Emit_Temp ();
-      u32   empty   = Emit_Temp ();
-      Emit ("  %s = sub %s %s, %s\n",  REG (span),  Spell_Rep (holding),  REG (high.reg),  REG (low.reg));
-      Emit ("  %s = icmp slt %s %s, 0\n",  REG (empty),  Spell_Rep (holding),  REG (span));
-      Emit ("  %s = select i1 %s, %s -1, %s %s\n",  REG (t),  REG (empty),  Spell_Rep (holding),  Spell_Rep (holding),
-            REG (span));
-      u32   count   = Emit_Temp ();
-      Emit ("  %s = add %s %s, 1  ; '%.*s\n",  REG (count),  Spell_Rep (holding),  REG (t),
-            (int) attribute_name.length,  attribute_name.data);
-      return Wrap (count, holding);
-    }
-
-    case ATTRIBUTE_MODULUS: {
-      if (not (prefix_type and prefix_type->kind == TYPE_MODULAR and
-               prefix_type->modulus > 0))
-        break;
-      Rep holding = Widen_To_Hold (arith, (i128) prefix_type->modulus);
-      Emit ("  %s = add %s 0, %s  ; '%.*s\n",  REG (t),  Spell_Rep (holding),
-            U128_Decimal (prefix_type->modulus),
-            (int) attribute_name.length,  attribute_name.data);
-      return Wrap (t, holding);
-    }
-
-    case ATTRIBUTE_IMAGE: {
-      if (not first_argument)
-        return Wrap (Emit_Null_Fat_Pointer (), REP_FAT);
-      Value             argument = Lower_Expression (first_argument);
-      if (Is_Real (prefix_type))
-        return Lower_Real_Image (argument, prefix_type);
-      Image_Family           family   = Get_Image_Family (prefix_type);
-      Image_Family_Interface runtime  = Get_Family_Interface (family);
-      const char            *rep_name = Spell_Rep (runtime.rep);
-      bool                   by_table = family.kind == IMAGE_FAMILY_ENUMERATION_KIND;
-      u32               table    = by_table
-        ? Emit_Enumeration_Literal_Table (family.base) : 0;
-      u32               operand  = Emit_Coerce (argument, runtime.rep).reg;
-
-      t = by_table
-        ? Emit_Call_Result ("" FAT_PTR_TYPE
-              " @__ada_%s_image(ptr @.enum_lit%u, %s %u, %s %s)  ; 'IMAGE",
-              runtime.noun,  table,  rep_name,
-              family.base->enumeration.literal_count,  rep_name,  REG (operand))
-        : Emit_Call_Result ("" FAT_PTR_TYPE " @__ada_%s_image(%s %s)  ; 'IMAGE",
-              runtime.noun,  rep_name,  REG (operand));
-      return Wrap (t, REP_FAT);
-    }
-
-    case ATTRIBUTE_VALUE: {
-      Value parsed = Emit_Value_Attribute (node, prefix_type, t);
-      if (parsed.rep.kind != LL_VOID) return parsed;
-      break;
-    }
-
-    case ATTRIBUTE_WIDTH:
-      return Emit_Width_Attribute (prefix_type, t);
-
-    case ATTRIBUTE_ACCESS:
-    case ATTRIBUTE_UNCHECKED_ACCESS: {
-      if (node->region_escape) Emit_Region_Escape_Raise (node->region_escape);
-
-      if (Access_Is_Weighed_By_The_Result_Check (node)) {
-        if (Accessibility_Is_Carried (Accessibility_Of (prefix)))
-          Emit_Result_Level_Check (Accessibility_Of (prefix));
-      } else if (attribute_kind == ATTRIBUTE_ACCESS)
-        Emit_Carried_Level_Check (
-          Is_Access_To_Subprogram (node->type) and not Is_Dereference (prefix)
-            ? Accessibility_Of_Designated_Subprogram (prefix)
-            : Accessibility_Of (prefix),
-          node->type, Region_Of_Type (node->type));
-
-      if (Is_Access_To_Subprogram (node->type))
-        return Lower_Subprogram_Access (node, t);
-      if (Type_Needs_Fat_Pointer (node->type)) {
-        Value array = Lower_Expression (prefix);
-        return Wrap (Normalize_To_Fat_Pointer (prefix, array, prefix_type,
-                                               Pick_Bound_Rep (node->type)),
-                     REP_FAT);
-      }
-      u32 address = Lower_Lvalue (prefix);
-      Emit ("  %s = getelementptr i8, ptr %s, i64 0  ; %s\n",  REG (t),
-            REG (address),  Spell_Attribute (attribute_name));
-      return Wrap (t, REP_PTR);
-    }
-
-    case ATTRIBUTE_CONSTRAINED:
-      return Wrap_As (Emit_Actual_Constrained_Flag (prefix), sm->type_boolean);
-
-    case ATTRIBUTE_VALID: {
-      Value bits = Lower_Expression (prefix);
-      return Emit_Bool_Value (Emit_Predicates_Hold (
-        prefix_type, bits, prefix_type,
-        Emit_Representation_Is_Valid (bits, prefix_type)));
-    }
-
-    case ATTRIBUTE_CALLABLE: {
-      u32 task_control_block = Emit_Task_Control_Block_For_Prefix (prefix);
-      t = Emit_Call_Result ("i8 @__ada_task_callable(ptr %s)",  REG (task_control_block));
-      return Wrap (t, Make_Int_Rep (8, false));
-    }
-
-    case ATTRIBUTE_TERMINATED: {
-      u32 task_control_block = Emit_Task_Control_Block_For_Prefix (prefix);
-      I1  is_null = Emit_Icmp_Null_Ptr ("eq", task_control_block);
-      u32 live_label = cg->label_id++;
-      u32 null_label = cg->label_id++;
-      u32 done_label = cg->label_id++;
-      Emit_Branch_Weighted (is_null, null_label, live_label, BRANCH_ARMS_EVEN,
-                            NULL);
-      Emit_Label_Here (null_label);
-      Emit_Branch_If_Needed (done_label);
-      Emit_Label_Here (live_label);
-      u32 flag_pointer = Emit_Result (
-        TASK_FIELD ("%s", TERMINATED) "\n",  REG (task_control_block));
-      u32 flag = Emit_Result (
-        "load " BOOL_LLVM_TYPE ", ptr %s\n",  REG (flag_pointer));
-      Emit_Label_Here (done_label);
-      Emit ("  %s = phi " BOOL_LLVM_TYPE " [ 0, %%L%u ], [ %s, %%L%u ]\n",
-            REG (t),  null_label,  REG (flag),  live_label);
-      return Wrap_As (t, sm->type_boolean);
-    }
-
-    case ATTRIBUTE_COUNT: {
-      Symbol *entry_symbol = prefix->symbol;
-      bool of_this_object = Is_Protected_Entry (entry_symbol) and
-                            Current_Protected_Unit () ==
-                              entry_symbol->protected_owner;
-      if (not of_this_object and
-          not (cg->in_task_body and entry_symbol and
-               entry_symbol->kind == SYMBOL_ENTRY))
-        return Emit_Attribute_Integer_Constant (t, 0, "'COUNT (no self task)");
-      bool is_family = Is_Entry_Family (entry_symbol);
-      u32 family_index = 0;
-      if (is_family and prefix->kind == NK_APPLY and
-          prefix->apply.arguments.count > 0)
-        family_index = Emit_Coerce (
-          Lower_Expression (prefix->apply.arguments.items[0]), arith).reg;
-      u32 entry_index = Emit_Entry_Index (entry_symbol, family_index);
-      Rep queue_rep = Make_Int_Rep (32, false);
-      t = of_this_object
-        ? Emit_Call_Result ("%s @__ada_prot_count(ptr %%__po, i64 %s)",
-                            Spell_Rep (queue_rep),  REG (entry_index))
-        : Emit_Call_Result ("%s @__ada_entry_count(ptr %%__self_tcb, i64 %s)",
-                            Spell_Rep (queue_rep),  REG (entry_index));
-      return Emit_Convert (t, queue_rep, arith);
-    }
-
-    case ATTRIBUTE_STORAGE_SIZE: {
-      Type *storage_type = prefix_type;
-      while (storage_type and storage_type->storage_size == 0 and
-             not Get_Definitions (storage_type)->storage_size_preevaluation
-             and storage_type->parent_type)
-        storage_type = storage_type->parent_type;
-      u32 elaborated = storage_type
-        ? Get_Definitions (storage_type)->storage_size_preevaluation : 0;
-      if (elaborated)
-        return Wrap (Emit_Load_Preeval_Global (elaborated, arith), arith);
-      i64 storage_size = 0;
-      if (storage_type and storage_type->storage_size != 0)
-        storage_size = storage_type->storage_size;
-      else if (prefix_type)
-        storage_size = (i64) To_Bits (prefix_type->size);
-      return Emit_Attribute_Integer_Constant (t, storage_size, "'STORAGE_SIZE");
-    }
-
-    default: {
-      Value model_runtime =
-        Emit_Runtime_Real_Model_Attribute (attribute_kind, prefix_type);
-      if (model_runtime.rep.kind != LL_VOID) return model_runtime;
-      Value layout =
-        Emit_Run_Time_Layout_Attribute (node, attribute_kind, prefix_type);
-      if (layout.rep.kind != LL_VOID) return layout;
-
-      Attribute_Constant constant =
-        Eval_Attribute (attribute_kind, prefix, prefix_type);
-      if (not constant.is_defined) break;
-      return Emit_Attribute_Constant (t, attribute_kind, constant);
-    }
+Value Emit_Sized_Subtype_Bits (const Attribute_Context *a, Type *sized_type,
+                               bool prefix_denotes_type) {
+  if (Is_Array_Like (sized_type) and
+      sized_type->specified_bit_size == 0 and
+      sized_type->array.element_type and
+      sized_type->array.index_count > 0 and
+      (not sized_type->array.is_constrained or
+       Has_Dynamic_Bounds (sized_type))) {
+    Value size = Emit_Array_Extent_Size (a->t, a->prefix, a->prefix_symbol,
+      sized_type, a->needs_runtime_bounds, Pick_Size_Rep ());
+    if (not Reps_Equal (size.rep, REP_VOID)) return size;
   }
 
-  fprintf (stderr, "warning: unhandled attribute '%.*s'\n",
-           (int) attribute_name.length, attribute_name.data);
-  Emit ("  %s = add %s 0, 0  ; unhandled '%.*s\n",
-        REG (t),  Spell_Rep (arith),
-        (int) attribute_name.length,  attribute_name.data);
-  return Wrap (t, arith);
+  i64 bits = 0;
+  if (not Measure_Type_Bits (sized_type, &bits) and
+      prefix_denotes_type and sized_type)
+    Reject_Unsized_Type_Mark (sized_type);
+  return Emit_Attribute_Integer_Constant (a->t, bits, "'SIZE in bits");
+}
+
+Value Emit_Run_Time_Element_Bits (Node *prefix, Type *sized_type, Rep arith) {
+  Rep szt = Pick_Size_Rep ();
+  Element_Interval run = Emit_Element_Interval_Of_Source (
+    prefix, sized_type, Pick_Interval_Rep (sized_type));
+  u32 stride = Emit_Dynamic_Stride_Header_Load (run.base);
+  u32 count  = Emit_Convert (run.length, run.rep, szt).reg;
+  u32 bytes  = Emit_Result ("mul %s %s, %s  ; the elements held\n",
+    Spell_Rep (szt),  REG (count),  REG (stride));
+  return Emit_Coerce (
+    Wrap (Emit_Result ("mul %s %s, 8  ; 'SIZE in bits\n",
+                       Spell_Rep (szt),  REG (bytes)), szt), arith);
+}
+
+Value Lower_Address_Attribute (const Attribute_Context *a) {
+  return Emit_Address_Attribute (a->prefix, a->t);
+}
+
+Value Lower_Pos_Attribute (const Attribute_Context *a) {
+  Value operand = Lower_Expression (Get_Attribute_Operand (a->node, 0));
+  return Emit_Coerce (operand, Pick_Wider (operand.rep, a->arith));
+}
+
+Value Lower_Val_Attribute (const Attribute_Context *a) {
+  Type *prefix_type = a->prefix_type;
+  Value argument = Lower_Expression (Get_Attribute_Operand (a->node, 0));
+  if (Is_Unsigned (prefix_type)) {
+    Rep natural = To_Rep (prefix_type);
+    u32 top     = Emit_Result ("add %s 0, %s  ; the modulus less one\n",
+                               Spell_Rep (natural),
+                               Spell_Modular_Top (prefix_type));
+    I1  belongs = Emit_In_Range (prefix_type, argument,
+                                 Emit_Int_Const (0, natural),
+                                 Wrap (top, natural));
+    Emit_Raise_Constraint_Error_When (Emit_Not_I1 (belongs), "'VAL");
+    return Emit_Scalar_Attribute_Result (argument, prefix_type);
+  }
+  Type *position_base = Get_Root (prefix_type);
+  Whole_Span positions =
+    (Is_Enumeration (position_base) and
+     position_base->enumeration.literal_count > 0)
+      ? Whole_Span_Between (0, position_base->enumeration.literal_count - 1)
+      : Get_Base_Range (prefix_type);
+  if (positions.is_known) {
+    Rep wide = Widen_To_Hold (
+      Widen_To_Hold (Pick_Wider (argument.rep, a->arith), positions.low),
+      positions.high);
+    Emit_Range_Check_With_Raise (
+      Emit_Convert (argument.reg, argument.rep, wide).reg,
+      (i64) positions.low, (i64) positions.high, wide, "'VAL");
+  }
+  return Emit_Scalar_Attribute_Result (argument, prefix_type);
+}
+
+Value Lower_Step_Attribute (const Attribute_Context *a) {
+  bool        is_successor = a->kind == ATTRIBUTE_SUCC;
+  const char *tag          = is_successor ? "SUCC" : "PRED";
+  Value argument = Lower_Expression (Get_Attribute_Operand (a->node, 0));
+  if (Is_Unsigned (a->prefix_type))
+    return Emit_Modular_Step (a, argument, is_successor);
+
+  Rep wide = Make_Int_Rep (64, false);
+  u32 wide_value = Emit_Convert (argument.reg, argument.rep, wide).reg;
+
+  Whole_Span values = Get_Base_Range (a->prefix_type);
+  if (values.is_known)
+    Emit_Check_With_Raise (
+      Emit_Result ("icmp %s %s %s, %s\n",
+        is_successor ? "sge" : "sle",  Spell_Rep (wide),  REG (wide_value),
+        I128_Decimal (is_successor ? values.high : values.low)),
+      true, tag);
+
+  Emit ("  %s = %s%s %s %s, 1  ; '%s\n",
+        REG (a->t),  is_successor ? "add" : "sub",
+        values.is_known ? Spell_No_Wrap (wide) : "",  Spell_Rep (wide),
+        REG (wide_value),  tag);
+  return Emit_Scalar_Attribute_Result (Wrap (a->t, wide), a->prefix_type);
+}
+
+Value Emit_Modular_Step (const Attribute_Context *a, Value argument,
+                         bool is_successor) {
+  const char *tag     = is_successor ? "SUCC" : "PRED";
+  Rep         natural = To_Rep (a->prefix_type);
+  u32 value   = Emit_Convert (argument.reg, argument.rep, natural).reg;
+  I1  at_edge = Emit_I1_Result ("icmp eq %s %s, %s\n",
+                                Spell_Rep (natural),  REG (value),
+                                is_successor
+                                  ? Spell_Modular_Top (a->prefix_type) : "0");
+  Emit_Raise_Constraint_Error_When (at_edge, tag);
+  Emit ("  %s = %s %s %s, 1  ; '%s\n",
+        REG (a->t),  is_successor ? "add" : "sub",  Spell_Rep (natural),
+        REG (value),  tag);
+  return Wrap (a->t, natural);
+}
+
+Value Lower_Extremum_Attribute (const Attribute_Context *a) {
+  bool  is_minimum = a->kind == ATTRIBUTE_MIN;
+  Rep   rep        = To_Rep (a->prefix_type);
+  Value left       = Lower_Expression (Get_Attribute_Operand (a->node, 0));
+  Value right      = Lower_Expression (Get_Attribute_Operand (a->node, 1));
+  u32   first      = Emit_Convert (left.reg,  left.rep,  rep).reg;
+  u32   second     = Emit_Convert (right.reg, right.rep, rep).reg;
+  I1    pick_first = Rep_Is_Float (rep)
+    ? (I1){ Emit_Result ("fcmp %s %s %s, %s\n",
+                         is_minimum ? "olt" : "ogt", Spell_Rep (rep),
+                         REG (first), REG (second)) }
+    : Emit_Icmp (Pick_Icmp (is_minimum ? TK_LT : TK_GT, rep.is_unsigned),
+                 rep, first, second);
+  return Emit_Select_Attribute (a->t, pick_first, rep, first, second,
+                                is_minimum ? "MIN" : "MAX");
+}
+
+Value Lower_Rounding_Attribute (const Attribute_Context *a) {
+  Rep   rep      = To_Rep (a->prefix_type);
+  Value argument = Lower_Expression (Get_Attribute_Operand (a->node, 0));
+  u32   value    = Emit_Convert (argument.reg, argument.rep, rep).reg;
+  u32   rounded  = Emit_Call_Result ("%s @llvm.%s.%s(%s %s)  ; '%.*s",
+    Spell_Rep (rep),  Float_Rounding_Intrinsics[a->kind],
+    rep.bits == 32 ? "f32" : "f64",  Spell_Rep (rep),  REG (value),
+    (int) a->name.length,  a->name.data);
+  return Emit_Scalar_Attribute_Result (Wrap (rounded, rep), a->prefix_type);
+}
+
+Value Lower_Mod_Attribute (const Attribute_Context *a) {
+  if (not a->prefix_type or a->prefix_type->kind != TYPE_MODULAR)
+    return Lower_Unhandled_Attribute (a);
+  return Emit_Reduced_By_The_Modulus (
+    Lower_Expression (Get_Attribute_Operand (a->node, 0)), a->prefix_type);
+}
+
+Value Lower_Range_Length_Attribute (const Attribute_Context *a) {
+  Rep         holding = To_Rep (a->node->type);
+  const char *spelled = Spell_Rep (holding);
+  Value low  = Emit_Coerce (
+    Emit_Bound_Attribute (Emit_Temp (), a->prefix_type, a->prefix_symbol,
+                          a->prefix, a->needs_runtime_bounds, 0, true,
+                          a->name), holding);
+  Value high = Emit_Coerce (
+    Emit_Bound_Attribute (Emit_Temp (), a->prefix_type, a->prefix_symbol,
+                          a->prefix, a->needs_runtime_bounds, 0, false,
+                          a->name), holding);
+  u32 span  = Emit_Result ("sub %s %s, %s\n",  spelled,  REG (high.reg),
+                           REG (low.reg));
+  u32 empty = Emit_Result ("icmp slt %s %s, 0\n",  spelled,  REG (span));
+  Emit ("  %s = select i1 %s, %s -1, %s %s\n",  REG (a->t),  REG (empty),
+        spelled,  spelled,  REG (span));
+  u32 count = Emit_Result ("add %s %s, 1  ; '%.*s\n",  spelled,  REG (a->t),
+                           (int) a->name.length,  a->name.data);
+  return Wrap (count, holding);
+}
+
+Value Lower_Modulus_Attribute (const Attribute_Context *a) {
+  Type *prefix_type = a->prefix_type;
+  if (not (prefix_type and prefix_type->kind == TYPE_MODULAR and
+           prefix_type->modulus > 0))
+    return Lower_Unhandled_Attribute (a);
+  Rep holding = Widen_To_Hold (a->arith, (i128) prefix_type->modulus);
+  Emit ("  %s = add %s 0, %s  ; '%.*s\n",  REG (a->t),  Spell_Rep (holding),
+        U128_Decimal (prefix_type->modulus),
+        (int) a->name.length,  a->name.data);
+  return Wrap (a->t, holding);
+}
+
+Value Lower_Image_Attribute (const Attribute_Context *a) {
+  if (not a->first_argument)
+    return Wrap (Emit_Null_Fat_Pointer (), REP_FAT);
+  Value argument = Lower_Expression (a->first_argument);
+  if (Is_Real (a->prefix_type))
+    return Lower_Real_Image (argument, a->prefix_type);
+  Image_Family           family   = Get_Image_Family (a->prefix_type);
+  Image_Family_Interface runtime  = Get_Family_Interface (family);
+  const char            *rep_name = Spell_Rep (runtime.rep);
+  bool                   by_table = family.kind == IMAGE_FAMILY_ENUMERATION_KIND;
+  u32                    table    = by_table
+    ? Emit_Enumeration_Literal_Table (family.base) : 0;
+  u32                    operand  = Emit_Coerce (argument, runtime.rep).reg;
+  u32                    image    = by_table
+    ? Emit_Call_Result ("" FAT_PTR_TYPE
+          " @__ada_%s_image(ptr @.enum_lit%u, %s %u, %s %s)  ; 'IMAGE",
+          runtime.noun,  table,  rep_name,
+          family.base->enumeration.literal_count,  rep_name,  REG (operand))
+    : Emit_Call_Result ("" FAT_PTR_TYPE " @__ada_%s_image(%s %s)  ; 'IMAGE",
+          runtime.noun,  rep_name,  REG (operand));
+  return Wrap (image, REP_FAT);
+}
+
+Value Lower_Value_Attribute (const Attribute_Context *a) {
+  Value parsed = Emit_Value_Attribute (a->node, a->prefix_type, a->t);
+  return parsed.rep.kind != LL_VOID ? parsed : Lower_Unhandled_Attribute (a);
+}
+
+Value Lower_Width_Attribute (const Attribute_Context *a) {
+  return Emit_Width_Attribute (a->prefix_type, a->t);
+}
+
+Value Lower_Access_Attribute (const Attribute_Context *a) {
+  Node *node   = a->node;
+  Node *prefix = a->prefix;
+  if (node->region_escape) Emit_Region_Escape_Raise (node->region_escape);
+
+  if (Access_Is_Weighed_By_The_Result_Check (node)) {
+    if (Accessibility_Is_Carried (Accessibility_Of (prefix)))
+      Emit_Result_Level_Check (Accessibility_Of (prefix));
+  } else if (a->kind == ATTRIBUTE_ACCESS)
+    Emit_Carried_Level_Check (
+      Is_Access_To_Subprogram (node->type) and not Is_Dereference (prefix)
+        ? Accessibility_Of_Designated_Subprogram (prefix)
+        : Accessibility_Of (prefix),
+      node->type, Region_Of_Type (node->type));
+
+  if (Is_Access_To_Subprogram (node->type))
+    return Lower_Subprogram_Access (node, a->t);
+  if (Type_Needs_Fat_Pointer (node->type)) {
+    Value array = Lower_Expression (prefix);
+    return Wrap (Normalize_To_Fat_Pointer (prefix, array, a->prefix_type,
+                                           Pick_Bound_Rep (node->type)),
+                 REP_FAT);
+  }
+  u32 address = Lower_Lvalue (prefix);
+  Emit ("  %s = getelementptr i8, ptr %s, i64 0  ; %s\n",  REG (a->t),
+        REG (address),  Spell_Attribute (a->name));
+  return Wrap (a->t, REP_PTR);
+}
+
+Value Lower_Constrained_Attribute (const Attribute_Context *a) {
+  return Wrap_As (Emit_Actual_Constrained_Flag (a->prefix), sm->type_boolean);
+}
+
+Value Lower_Valid_Attribute (const Attribute_Context *a) {
+  Value bits = Lower_Expression (a->prefix);
+  return Emit_Bool_Value (Emit_Predicates_Hold (
+    a->prefix_type, bits, a->prefix_type,
+    Emit_Representation_Is_Valid (bits, a->prefix_type)));
+}
+
+Value Lower_Callable_Attribute (const Attribute_Context *a) {
+  u32 task_control_block = Emit_Task_Control_Block_For_Prefix (a->prefix);
+  return Wrap (Emit_Call_Result ("i8 @__ada_task_callable(ptr %s)",
+                                 REG (task_control_block)),
+               Make_Int_Rep (8, false));
+}
+
+Value Lower_Terminated_Attribute (const Attribute_Context *a) {
+  u32 task_control_block = Emit_Task_Control_Block_For_Prefix (a->prefix);
+  I1  is_null = Emit_Icmp_Null_Ptr ("eq", task_control_block);
+  u32 live_label = cg->label_id++;
+  u32 null_label = cg->label_id++;
+  u32 done_label = cg->label_id++;
+  Emit_Branch_Weighted (is_null, null_label, live_label, BRANCH_ARMS_EVEN,
+                        NULL);
+  Emit_Label_Here (null_label);
+  Emit_Branch_If_Needed (done_label);
+  Emit_Label_Here (live_label);
+  u32 flag_pointer = Emit_Result (
+    TASK_FIELD ("%s", TERMINATED) "\n",  REG (task_control_block));
+  u32 flag = Emit_Result (
+    "load " BOOL_LLVM_TYPE ", ptr %s\n",  REG (flag_pointer));
+  Emit_Label_Here (done_label);
+  Emit ("  %s = phi " BOOL_LLVM_TYPE " [ 0, %%L%u ], [ %s, %%L%u ]\n",
+        REG (a->t),  null_label,  REG (flag),  live_label);
+  return Wrap_As (a->t, sm->type_boolean);
+}
+
+Value Lower_Count_Attribute (const Attribute_Context *a) {
+  Node   *prefix       = a->prefix;
+  Symbol *entry_symbol = prefix->symbol;
+  bool of_this_object = Is_Protected_Entry (entry_symbol) and
+                        Current_Protected_Unit () ==
+                          entry_symbol->protected_owner;
+  if (not of_this_object and
+      not (cg->in_task_body and entry_symbol and
+           entry_symbol->kind == SYMBOL_ENTRY))
+    return Emit_Attribute_Integer_Constant (a->t, 0, "'COUNT (no self task)");
+  u32 family_index = 0;
+  if (Is_Entry_Family (entry_symbol) and prefix->kind == NK_APPLY and
+      prefix->apply.arguments.count > 0)
+    family_index = Emit_Coerce (
+      Lower_Expression (prefix->apply.arguments.items[0]), a->arith).reg;
+  u32 entry_index = Emit_Entry_Index (entry_symbol, family_index);
+  Rep queue_rep = Make_Int_Rep (32, false);
+  u32 count = of_this_object
+    ? Emit_Call_Result ("%s @__ada_prot_count(ptr %%__po, i64 %s)",
+                        Spell_Rep (queue_rep),  REG (entry_index))
+    : Emit_Call_Result ("%s @__ada_entry_count(ptr %%__self_tcb, i64 %s)",
+                        Spell_Rep (queue_rep),  REG (entry_index));
+  return Emit_Convert (count, queue_rep, a->arith);
+}
+
+Value Lower_Storage_Size_Attribute (const Attribute_Context *a) {
+  Type *storage_type = a->prefix_type;
+  while (storage_type and storage_type->storage_size == 0 and
+         not Get_Definitions (storage_type)->storage_size_preevaluation
+         and storage_type->parent_type)
+    storage_type = storage_type->parent_type;
+  u32 elaborated = storage_type
+    ? Get_Definitions (storage_type)->storage_size_preevaluation : 0;
+  if (elaborated)
+    return Wrap (Emit_Load_Preeval_Global (elaborated, a->arith), a->arith);
+  i64 storage_size = 0;
+  if (storage_type and storage_type->storage_size != 0)
+    storage_size = storage_type->storage_size;
+  else if (a->prefix_type)
+    storage_size = (i64) To_Bits (a->prefix_type->size);
+  return Emit_Attribute_Integer_Constant (a->t, storage_size, "'STORAGE_SIZE");
+}
+
+Value Lower_Static_Attribute (const Attribute_Context *a) {
+  Value model_runtime =
+    Emit_Runtime_Real_Model_Attribute (a->kind, a->prefix_type);
+  if (model_runtime.rep.kind != LL_VOID) return model_runtime;
+  Value layout =
+    Emit_Run_Time_Layout_Attribute (a->node, a->kind, a->prefix_type);
+  if (layout.rep.kind != LL_VOID) return layout;
+  Attribute_Constant constant =
+    Eval_Attribute (a->kind, a->prefix, a->prefix_type);
+  if (not constant.is_defined) return Lower_Unhandled_Attribute (a);
+  return Emit_Attribute_Constant (a->t, a->kind, constant);
 }
 
 Type *Get_Underlying_Of_Kind (Type *t, Type_Class_Mask wanted) {
@@ -93216,60 +94219,228 @@ void Emit_Component_Store (u32 base, Type *record_type,
      (int) comp->name.length,  comp->name.data);
 }
 
-Assignment_Destination Find_Object_Destination (u32 address, Type *target_type) {
-  Assignment_Destination destination = {
-    .kind        = DESTINATION_REPRESENTATION_KIND,
-    .address     = address,
-    .target_type = target_type,
-    .shared      = Type_Shared_Access (target_type),
-  };
-  if (Is_Record (target_type) or
-      (Is_Array_Like (target_type) and Has_Static_Size (target_type)))
-    destination.kind = DESTINATION_BYTE_EXTENT_KIND;
-  return destination;
+Object_View View_Of_Extent (u32 address, Type *type) {
+  return (Object_View){ .kind    = VIEW_EXTENT_KIND,
+                        .type    = type,
+                        .address = address,
+                        .shared  = Type_Shared_Access (type) };
 }
 
-Assignment_Destination Share_Destination (Assignment_Destination destination,
-                                          Shared_Access_Kind shared) {
-  destination.shared = Stronger_Shared_Access (destination.shared, shared);
-  return destination;
+Object_View View_Of_Address (u32 address, Type *type) {
+  if (Is_Record (type) or (Is_Array_Like (type) and Has_Static_Size (type)))
+    return View_Of_Extent (address, type);
+  return (Object_View){ .kind    = VIEW_WORD_KIND,
+                        .type    = type,
+                        .address = address,
+                        .shared  = Type_Shared_Access (type) };
 }
 
-Assignment_Destination Find_Component_Destination (u32 address,
-                                                   const Component_Info *component,
-                                                   Type *component_type) {
-  if (component and Component_Is_Bit_Granular (component)) {
-    Assignment_Destination destination = {
-      .kind        = DESTINATION_BIT_WINDOW_KIND,
-      .address     = address,
-      .target_type = component_type,
-      .window      = Get_Locus (address, component),
-    };
-    return destination;
+Object_View View_Of_Component (u32 address, const Component_Info *component,
+                               Type *type) {
+  if (not (component and Component_Is_Bit_Granular (component)))
+    return View_Of_Address (address, type);
+  return (Object_View){ .kind    = VIEW_BIT_WINDOW_KIND,
+                        .type    = type,
+                        .address = address,
+                        .window  = Get_Locus (address, component) };
+}
+
+Object_View View_Of_Packed_Element (Type *array_type, u32 base,
+                                    u32 element_index, Rep index_rep) {
+  return (Object_View){ .kind              = VIEW_PACKED_ELEMENT_KIND,
+                        .type              = array_type->array.element_type,
+                        .address           = base,
+                        .packed_array      = array_type,
+                        .element_index     = element_index,
+                        .element_index_rep = index_rep };
+}
+
+Object_View View_Of_Fat (u32 fat, Type *array_type) {
+  return (Object_View){ .kind    = VIEW_FAT_KIND,
+                        .type    = array_type,
+                        .address = fat,
+                        .shared  = Type_Shared_Access (array_type) };
+}
+
+Object_View View_Of_Run (Element_Interval run, Type *array_type) {
+  return (Object_View){ .kind    = VIEW_RUN_KIND,
+                        .type    = array_type,
+                        .address = run.base,
+                        .run     = run,
+                        .shared  = Type_Shared_Access (array_type) };
+}
+
+Object_View Shared_View (Object_View view, Shared_Access_Kind shared) {
+  view.shared = Stronger_Shared_Access (view.shared, shared);
+  return view;
+}
+
+Object_View Named_View (Object_View view, Node *name) {
+  view.name = name;
+  return Shared_View (view, Name_Shared_Access (name));
+}
+
+Object_View View_Of (Node *name) {
+  if (name->kind == NK_IDENTIFIER and name->symbol) {
+    Symbol *object  = name->symbol;
+    Symbol *renamed = Unalias (object);
+    Type   *packed  = Renaming_Names_A_Packed_Element (renamed);
+    Symbol *part    = Renaming_Names_Part_Of_An_Object (renamed);
+    Type   *type    = object->type ? object->type : name->type;
+    Object_View view;
+    if (packed)
+      return Named_View (View_Of_Packed_Element (
+                           packed, Emit_Symbol_Address (renamed),
+                           Emit_Rename_Element_Start (renamed),
+                           Pick_Size_Rep ()), name);
+    if (part and Elements_Are_Reached_By_Index (part->type))
+      return Named_View (View_Of_Run (
+                           Emit_Renamed_View_Interval (
+                             part, Pick_Interval_Rep (part->type)),
+                           part->type), name);
+    if (renamed->renamed_object and
+        Renamed_Name_Is_Fixed (renamed->renamed_object) and
+        not Get_Slice_Range (renamed->renamed_object))
+      return View_Of (renamed->renamed_object);
+    if (Is_Record (type))
+      view = View_Of_Extent (Emit_Symbol_Address (object), type);
+    else if (Is_Constrained_Array (type) and
+             Strided_Object_Is_Held_By_Pointer (type))
+      view = View_Of_Run (Emit_Element_Interval_Of_Value (
+                            Wrap (Emit_Symbol_Address (object), REP_PTR),
+                            type, Pick_Size_Rep ()), type);
+    else if (Is_Constrained_Array (type) and Has_Dynamic_Bounds (type)) {
+      view = View_Of_Fat (Emit_Load_Fat_Pointer (object).reg, type);
+      view.adopts_aggregate = not Assignment_Is_Controlled (type);
+    } else if (Is_Constrained_Array (type))
+      view = View_Of_Extent (Emit_Symbol_Address (object), type);
+    else if (Is_Unconstrained_Array (type) or Is_String (type))
+      view = View_Of_Fat (Emit_Load_Fat_Pointer (object).reg, type);
+    else
+      view = View_Of_Address (Emit_Symbol_Address (object), type);
+    view.owner = object;
+    return Named_View (view, name);
   }
-  return Find_Object_Destination (address, component_type);
+
+  if (Is_Dereference (name) and Is_Access (name->unary.operand->type)) {
+    Type  *designated = name->unary.operand->type->access.designated_type;
+    Value  pointer    = Lower_Dereference (name);
+    if (Is_Array_Like (designated) and Rep_Is_Fat_Pointer (pointer.rep))
+      return Named_View (View_Of_Fat (pointer.reg, designated), name);
+    u32 address = Emit_Array_Value_Base (pointer);
+    return Named_View (Is_Record (designated) or Is_Array_Like (designated)
+                         ? View_Of_Extent (address, designated)
+                         : View_Of_Address (address, designated), name);
+  }
+
+  if (name->kind == NK_SELECTED) {
+    Node           *prefix      = name->selected.prefix;
+    Type           *record_type = Get_Prefix_Record_View (prefix->type).view;
+    i32             slot        = Is_Record (record_type)
+                                    ? Find_Component_Slot (name, record_type)
+                                    : -1;
+    Component_Info *component   = slot >= 0
+                                    ? &record_type->record.components[slot]
+                                    : NULL;
+    Type           *type        = component and component->component_type
+                                    ? component->component_type : name->type;
+    if (Is_Array_Like (type) and Is_Dynamic_Size (type) and
+        Has_Dynamic_Bounds (type)) {
+      Object_View view;
+      if (component) {
+        u32 base = Emit_Record_Prefix_Base (
+          prefix, Get_Prefix_Record_View (prefix->type));
+        u32 data = Emit_Record_Field_Ptr (base, record_type, (u32) slot,
+                                          component->byte_offset);
+        view = View_Of_Fat (Emit_Disc_Dependent_Fat_Pointer (
+                              data, base, record_type, type).reg, type);
+        Bind_Index_Bound_Discriminants (type, record_type, base, &view.held);
+      } else {
+        view = View_Of_Fat (Emit_Load_Fat_Pointer_From_Temp (
+                              Lower_Lvalue (name)).reg, type);
+      }
+      return Named_View (view, name);
+    }
+    u32 address = Lower_Lvalue (name);
+    if ((Is_Record (type) or Assignment_Is_Controlled (type)) and
+        not (component and Component_Is_Bit_Granular (component)))
+      return Named_View (View_Of_Extent (address, type), name);
+    return Named_View (View_Of_Component (address, component, type), name);
+  }
+
+  if (name->kind == NK_APPLY and name->apply.prefix) {
+    Node *dropped = NULL;
+    while (Get_Slice_Range (name) and Get_Slice_Range (name->apply.prefix)) {
+      if (not dropped) dropped = name->apply.prefix;
+      Node *collapsed = Node_New (NK_APPLY, name->location);
+      *collapsed = *name;
+      collapsed->apply.prefix = name->apply.prefix->apply.prefix;
+      name = collapsed;
+    }
+    Prefix_View prefix     = Make_Prefix_View (name->apply.prefix->type);
+    Type       *array_type = prefix.view;
+    if (Is_Array_Like (array_type)) {
+      Type *element     = array_type->array.element_type;
+      Node *slice_range = Get_Slice_Range (name);
+      if (slice_range)
+        return Named_View (View_Of_Run (
+                             Emit_Element_Interval_Of_Slice (
+                               name, prefix, slice_range, dropped),
+                             array_type), name);
+      if (Is_Bit_Packed_Array (array_type) or
+          Element_Size_Is_Run_Time (array_type)) {
+        Array_Lvalue_Base addressing = Emit_Array_Lvalue_Base (name, prefix);
+        u32 index = Emit_View_Element_Index (
+          addressing,
+          Emit_Flat_Element_Index (
+            &name->apply.arguments, array_type, addressing.has_dynamic_low,
+            addressing.fat, addressing.dynamic_low, addressing.dynamic_high,
+            addressing.bound_rep, name->apply.prefix),
+          Pick_Address_Rep ());
+        if (Is_Bit_Packed_Array (array_type))
+          return Named_View (View_Of_Packed_Element (
+                               array_type, addressing.base, index,
+                               Pick_Size_Rep ()), name);
+        u32 address = Emit_Dynamic_Stride_Element_Address (
+          addressing.base, index, Pick_Size_Rep ());
+        if (Is_Array_Like (element))
+          return Named_View (View_Of_Fat (
+                               Emit_Fat_Pointer_For_Lvalue (address,
+                                                            element).reg,
+                               element), name);
+        Object_View view = View_Of_Extent (address, element);
+        view.stride = Emit_Dynamic_Stride_Header_Load (addressing.base);
+        return Named_View (view, name);
+      }
+      u32 address = Lower_Lvalue (name);
+      if (Is_Array_Like (element))
+        return Named_View (View_Of_Fat (
+                             Emit_Fat_Pointer_For_Lvalue (address, element).reg,
+                             element), name);
+      return Named_View (Is_Record (element)
+                           ? View_Of_Extent (address, element)
+                           : View_Of_Address (address, element), name);
+    }
+  }
+
+  return Named_View (View_Of_Address (Lower_Lvalue (name), name->type), name);
 }
 
-Assignment_Destination Find_Packed_Destination (Type *array_type,
-                                                u32 base,
-                                                u32 element_index,
-                                                Rep index_rep) {
-  Assignment_Destination destination = {
-    .kind              = DESTINATION_PACKED_ELEMENT_KIND,
-    .address           = base,
-    .target_type       = array_type->array.element_type,
-    .packed_array_type = array_type,
-    .element_index     = element_index,
-    .element_index_rep = index_rep,
-  };
-  return destination;
+Allocated_Array_Bounds Bounds_Of_View (Object_View view) {
+  if (view.kind == VIEW_FAT_KIND)
+    return Bounds_From_Value (view.address, view.type,
+                              Pick_Bound_Rep (view.type));
+  if (view.kind == VIEW_RUN_KIND and view.run.low)
+    return One_Dimension_Bounds (view.run.low, view.run.high, view.run.rep);
+  return (Allocated_Array_Bounds){ 0 };
 }
 
-Value Emit_Assignment_Scalar_Value (Value value,
-                                    Type *value_type,
-                                    Type *target_type,
-                                    Type *source_range_type,
-                                    Node *source) {
+Value Emit_Scalar_Transfer_Value (Value value,
+                                  Type *value_type,
+                                  Type *target_type,
+                                  Type *source_range_type,
+                                  Node *source,
+                                  Transfer_Kind kind) {
   Rep target_rep = target_type ? To_Rep (target_type)
                                     : Pick_Arith_Rep ();
   bool crosses_float = Is_Float_Representation (value_type) or
@@ -93283,50 +94454,290 @@ Value Emit_Assignment_Scalar_Value (Value value,
   if (checked and crosses_float)
     Emit_Constraint_Check_For (Wrap (converted, target_rep), target_type,
                                source_range_type, source);
-  Emit_Predicate_Check (Wrap (converted, target_rep), target_type, target_type);
+  if (kind == TRANSFER_INITIALIZE_KIND)
+    Emit_Allocator_Bounds_Agreement (target_type, source, converted,
+                                     target_rep);
+  else
+    Emit_Predicate_Check (Wrap (converted, target_rep), target_type,
+                          target_type);
   return Wrap (converted, target_rep);
 }
 
-void Emit_Store_To_Destination (Assignment_Destination destination,
-                                Value value, Type *value_type,
-                                Type *source_range_type, Node *source) {
-  switch (destination.kind) {
-    case DESTINATION_REPRESENTATION_KIND: {
-      Value stored = Emit_Assignment_Scalar_Value (
-        value, value_type, destination.target_type, source_range_type, source);
-      Shared_Access_Kind shared =
-        Shared_Access_For_Rep (destination.shared, stored.rep);
-      Emit ("  store %s%s %s, ptr %s%s%s  ; assignment\n",
-         Shared_Access_Property_Table[shared].qualifier,
-         Spell_Rep (stored.rep),  REG (stored.reg),  REG (destination.address),
-         Shared_Access_Ordering (shared, stored.rep),  Alias_Tag (stored.rep));
-      return;
+Value Emit_View_Load (Object_View view, Rep rep) {
+  switch (view.kind) {
+    case VIEW_NONE_KIND:
+      return NO_VALUE;
+    case VIEW_PACKED_ELEMENT_KIND:
+      return Emit_Packed_Element_Load (view.packed_array, view.address,
+                                       view.element_index,
+                                       view.element_index_rep);
+    case VIEW_WORD_KIND:
+    case VIEW_BIT_WINDOW_KIND: {
+      Shared_Access_Kind shared = Shared_Access_For_Rep (view.shared, rep);
+      return Wrap (Emit_Result ("load %s%s, ptr %s%s\n",
+                     Shared_Access_Property_Table[shared].qualifier,
+                     Spell_Rep (rep),  REG (view.address),
+                     Shared_Access_Ordering (shared, rep)), rep);
     }
-    case DESTINATION_BIT_WINDOW_KIND: {
-      Value stored = Emit_Assignment_Scalar_Value (
-        value, value_type, destination.target_type, source_range_type, source);
-      destination.window.is_volatile = destination.shared != SHARED_ACCESS_PLAIN;
-      Emit_Locus_Store (destination.window, stored, destination.target_type);
-      return;
-    }
-    case DESTINATION_PACKED_ELEMENT_KIND:
-      Emit_Predicate_Check (value, value_type, destination.target_type);
-      Emit_Packed_Element_Store (destination.packed_array_type,
-                                 destination.address,
-                                 destination.element_index,
-                                 destination.element_index_rep, value);
-      return;
-    case DESTINATION_BYTE_EXTENT_KIND: {
-      Emit_Predicate_Check (value, value_type, destination.target_type);
-      u32 source = Emit_Array_Value_Base (value);
-      Emit_Shared_Move (destination.address, destination.shared,
-                        source, SHARED_ACCESS_PLAIN,
-                        Emit_Object_Copy_Extent (destination.target_type,
-                                                 source, Pick_Size_Rep ()),
-                        destination.target_type);
-      return;
-    }
+    case VIEW_EXTENT_KIND:
+      return Wrap (view.address, REP_PTR);
+    case VIEW_FAT_KIND:
+      return Wrap (view.address, REP_FAT);
+    case VIEW_RUN_KIND:
+      return Wrap (Emit_Element_Pointer (
+                     view.run.base, view.run.start,
+                     (u32) Measure_Element_Storage (view.type), view.run.rep),
+                   REP_PTR);
   }
+  return NO_VALUE;
+}
+
+void Emit_View_Store (Object_View view, Value value, const char *what) {
+  switch (view.kind) {
+    case VIEW_NONE_KIND:
+      return;
+    case VIEW_WORD_KIND: {
+      Shared_Access_Kind shared = Shared_Access_For_Rep (view.shared, value.rep);
+      Emit ("  store %s%s %s, ptr %s%s%s  ; %s\n",
+         Shared_Access_Property_Table[shared].qualifier,
+         Spell_Rep (value.rep),  REG (value.reg),  REG (view.address),
+         Shared_Access_Ordering (shared, value.rep),  Alias_Tag (value.rep),
+         what);
+      return;
+    }
+    case VIEW_BIT_WINDOW_KIND:
+      view.window.is_volatile = view.shared != SHARED_ACCESS_PLAIN;
+      Emit_Locus_Store (view.window, value, view.type);
+      return;
+    case VIEW_PACKED_ELEMENT_KIND:
+      Emit_Packed_Element_Store (view.packed_array, view.address,
+                                 view.element_index, view.element_index_rep,
+                                 value);
+      return;
+    case VIEW_EXTENT_KIND:
+    case VIEW_FAT_KIND:
+    case VIEW_RUN_KIND:
+      Emit_Transfer_Value (view, value, view.type, NULL, TRANSFER_ASSIGN_KIND);
+      return;
+  }
+}
+
+void Emit_Extent_Transfer (Object_View view, Value value, Type *source_type,
+                           Node *source, Transfer_Kind kind) {
+  Rep     szt   = Pick_Size_Rep ();
+  Type   *type  = view.type;
+  u32     data  = Emit_Array_Value_Base (value);
+  Symbol *owner = view.name ? Assignment_Storage_Owner (view.name)
+                            : view.owner;
+
+  if (kind == TRANSFER_INITIALIZE_KIND) {
+    Emit_Initial_Value_Length_Check (type, source, value);
+    if (Is_Record (type) and type->record.has_disc_constraints)
+      Emit_Discriminant_Constraint_Walk (type, data,
+        (Disc_Check_Policy){ .value     = { .absent = DISC_ABSENT_ZERO },
+                             .reporting = DISC_RAISE_SUPPRESSIBLE });
+  } else {
+    if (view.owner and Is_Array_Like (type)) {
+      Rep bound_rep = Pick_Bound_Rep (type);
+      if (Rep_Is_Fat_Pointer (value.rep))
+        Emit_Static_Bounds_Length_Check (type, value.reg, bound_rep);
+      else if (Is_Array_Like (source_type)) {
+        Rep lrep    = Pick_Length_Rep (bound_rep);
+        u32 checked = type->array.index_count;
+        if (source_type->array.index_count < checked)
+          checked = source_type->array.index_count;
+        for (u32 d = 0; d < checked; d++)
+          Emit_Length_Check (Emit_Index_Length (source_type, d, bound_rep, lrep),
+                             Emit_Index_Length (type, d, bound_rep, lrep),
+                             lrep, type);
+      }
+    }
+    if (view.name)
+      Emit_Assignment_Discriminant_Checks (view.name, type, view.address, data);
+    Emit_Predicate_Check (value, source_type, type);
+  }
+
+  u32 copied = view.stride ? view.stride
+                           : Emit_Object_Copy_Extent (type, data, szt);
+  if (view.stride)
+    Emit_Element_Fits_Its_Stride_Check (type, data, view.stride);
+  else
+    Emit_Value_Fits_Its_Storage_Check (owner, type, copied, szt);
+
+  if (kind == TRANSFER_ASSIGN_KIND and Assignment_Is_Controlled (type))
+    Emit_Controlled_Assignment (
+      (Controlled_Run){ .type = type }, view.address, data, copied,
+      Assignment_May_Overlap (view.name, source));
+  else
+    Emit_Shared_Move (view.address, view.shared, data,
+                      source ? Name_Shared_Access (source) : SHARED_ACCESS_PLAIN,
+                      copied, type);
+  if (kind == TRANSFER_INITIALIZE_KIND)
+    Emit_Adjust_After_Copy (type, view.address, value.reg);
+}
+
+void Emit_Fat_Transfer (Object_View view, Value value, Type *source_type,
+                        Node *source) {
+  Type *type       = view.type;
+  Rep   bound_rep  = Pick_Bound_Rep (type);
+  Rep   szt        = Pick_Size_Rep ();
+  u32   dimensions = type->array.index_count;
+  u32   target_fat = view.address;
+
+  if (view.adopts_aggregate and source and source->kind == NK_AGGREGATE and
+      not Expression_Produces_Fat_Pointer (source, source_type)) {
+    Emit_Predicate_Check (value, source_type, type);
+    Emit_Store_To_Symbol (view.owner, REP_FAT, value.reg,
+                          "array assignment (dynamic constrained)");
+    return;
+  }
+
+  u32 target_data = Emit_Extract_Fat_Data (target_fat);
+  u32 copied      = Emit_Array_Byte_Size (type, target_fat).reg;
+
+  if (not Rep_Is_Fat_Pointer (value.rep) and source and
+      source->kind == NK_AGGREGATE and Is_Unconstrained_Array (source_type))
+    value = Emit_Load_Fat_Pointer_From_Temp (value.reg);
+  if (not Rep_Is_Fat_Pointer (value.rep) and Is_Array_Like (source_type))
+    value = Emit_Fat_Pointer_For_Lvalue (value.reg, source_type);
+
+  u32 source_data = value.reg;
+  if (Rep_Is_Fat_Pointer (value.rep)) {
+    Emit_Null_Exempt_Length_Check (
+      Emit_Fat_Pointer_Length (value.reg, bound_rep, szt).reg,
+      Emit_Fat_Total_Elements (value.reg, bound_rep, dimensions, szt),
+      Emit_Fat_Pointer_Length (target_fat, bound_rep, szt).reg,
+      Emit_Fat_Total_Elements (target_fat, bound_rep, dimensions, szt),
+      szt, type);
+    source_data = Emit_Extract_Fat_Data (value.reg);
+  }
+  if (Predicate_Checks_Enabled (type))
+    Emit_Predicate_Check (
+      Wrap (Emit_Build_Fat_Pointer (source_data,
+                                    Emit_Extract_Fat_Bounds (target_fat)),
+            REP_FAT),
+      type, type);
+
+  if (Assignment_Is_Controlled (type->array.element_type)) {
+    Emit_Controlled_Assignment (
+      (Controlled_Run){ .type  = type,
+                        .count = Emit_Fat_Total_Elements (target_fat, bound_rep,
+                                                          dimensions, szt) },
+      target_data, source_data, copied,
+      Assignment_May_Overlap (view.name, source));
+    return;
+  }
+  Emit_Shared_Move (target_data, view.shared, source_data,
+                    source ? Name_Shared_Access (source) : SHARED_ACCESS_PLAIN,
+                    copied, type);
+}
+
+void Emit_Run_Transfer (Object_View view, Element_Interval origin,
+                        Node *source) {
+  Type            *type = view.type;
+  Element_Interval into = view.run;
+  bool             may_overlap = Assignment_May_Overlap (view.name, source);
+
+  if (Element_Size_Is_Run_Time (type)) {
+    if (Predicate_Checks_Enabled (type))
+      Emit_Predicate_Check (Wrap (Emit_Strided_Run_Object (origin), REP_PTR),
+                            type, type);
+    Emit_Assign_Dynamic_Stride_Slice (type, into, origin, may_overlap);
+    return;
+  }
+
+  if (origin.length)
+    Emit_Length_Check (origin.length, into.length, into.rep, type);
+
+  if (Is_Bit_Packed_Array (type)) {
+    u32 stage_bytes = Emit_Array_Allocation_Bytes (type, into.length, into.rep);
+    u32 stage_64    = Emit_Extend_To_I64 (stage_bytes, into.rep).reg;
+    u32 stage       = Emit_Object_Storage (stage_64, "packed slice staging");
+    u32 zero        = Emit_Int_Const (0, into.rep).reg;
+    Emit_Packed_Element_Copy (type, stage, zero, origin.base, origin.start,
+                              into.length, into.rep);
+    Emit_Packed_Element_Copy (type, into.base, into.start, stage, zero,
+                              into.length, into.rep);
+    return;
+  }
+
+  u32 element_size = (u32) Measure_Element_Storage (type);
+  u32 into_pointer = Emit_Element_Pointer (into.base, into.start,
+                                           element_size, into.rep);
+  u32 from_pointer = Emit_Element_Pointer (origin.base, origin.start,
+                                           element_size, origin.rep);
+  u32 byte_length  = into.length;
+  if (element_size != 1)
+    byte_length = Emit_Result ("mul %s %s, %u  ; * element size\n",
+      Spell_Rep (into.rep),  REG (into.length),  element_size);
+  byte_length = Emit_Extend_To_I64 (byte_length, into.rep).reg;
+
+  if (Assignment_Is_Controlled (type->array.element_type)) {
+    Emit_Controlled_Assignment (
+      (Controlled_Run){ .type  = type,
+                        .count = Emit_Extend_To_I64 (into.length,
+                                                     into.rep).reg },
+      into_pointer, from_pointer, byte_length, may_overlap);
+    return;
+  }
+  Emit_Shared_Move (into_pointer, view.shared, from_pointer,
+                    source ? Name_Shared_Access (source) : SHARED_ACCESS_PLAIN,
+                    byte_length, type);
+}
+
+void Emit_Transfer_Value (Object_View view, Value value, Type *source_type,
+                          Node *source, Transfer_Kind kind) {
+  switch (view.kind) {
+    case VIEW_NONE_KIND:
+      return;
+    case VIEW_WORD_KIND:
+    case VIEW_BIT_WINDOW_KIND: {
+      Value stored = Emit_Scalar_Transfer_Value (
+        value, source_type, view.type,
+        source ? Known_Value_Subtype (source) : NULL, source, kind);
+      if (source and view.owner and Expression_Chooses_An_Arm (source))
+        Emit_Accessibility_Check_Into (source, view.name, view.type);
+      Emit_View_Store (view, stored, "assignment");
+      return;
+    }
+    case VIEW_PACKED_ELEMENT_KIND:
+      Emit_Predicate_Check (value, source_type, view.type);
+      Emit_View_Store (view, value, "assignment");
+      return;
+    case VIEW_EXTENT_KIND:
+      Emit_Extent_Transfer (view, value, source_type, source, kind);
+      return;
+    case VIEW_FAT_KIND:
+      Emit_Fat_Transfer (view, value, source_type, source);
+      return;
+    case VIEW_RUN_KIND:
+      Emit_Run_Transfer (view, Emit_Element_Interval_Of_Value (
+                                 value, source_type ? source_type : view.type,
+                                 view.run.rep), source);
+      return;
+  }
+}
+
+void Emit_Transfer (Object_View view, Node *source, Transfer_Kind kind) {
+  bool applies = Source_Has_Others_Aggregate (source);
+  if (applies) cg->applicable_index = Bounds_Of_View (view);
+  if (view.kind == VIEW_RUN_KIND) {
+    Node *slice_range      = Get_Slice_Range (view.name);
+    u32   bound_cache_mark = cg->bound_cache_count;
+    if (slice_range)
+      Retype_Aggregate_Source_For_Slice (source, slice_range, view.run);
+    Element_Interval origin = Emit_Element_Interval_Of_Source (
+      source, view.type, view.run.rep);
+    if (applies) Retract_Applicable_Index ();
+    Emit_Run_Transfer (view, origin, source);
+    if (slice_range and bound_cache_mark < cg->bound_cache_count)
+      cg->bound_cache_count = bound_cache_mark;
+    return;
+  }
+  Value value = Lower_Expression (source);
+  if (applies) Retract_Applicable_Index ();
+  Release_Disc_Bindings (&view.held);
+  Emit_Transfer_Value (view, value, source->type, source, kind);
 }
 
 void Fill_Lvalue_Base_From_Fat (Array_Lvalue_Base *ab, u32 fat,
@@ -99252,9 +100663,9 @@ void Lower_Stream_Attribute_Call (Node *attribute) {
       return;
     }
     u32 target = Lower_Lvalue (item_node);
-    Emit_Store_To_Destination (Find_Object_Destination (target, item_type),
-                               Emit_Stream_Read_Scalar (view, stream.reg),
-                               view, NULL, NULL);
+    Emit_Transfer_Value (View_Of_Address (target, item_type),
+                         Emit_Stream_Read_Scalar (view, stream.reg),
+                         view, NULL, TRANSFER_ASSIGN_KIND);
     return;
   }
   Value       item   = Lower_Expression (item_node);
@@ -99479,11 +100890,60 @@ void Emit_Controlled_Object_Op (Symbol *sym, Type *t,
   Emit_Controlled_Op (t, Emit_Symbol_Address (sym), op);
 }
 
-Symbol *Collection_Head_Of (Type *access_type) {
+Type *Collection_View_Of (Type *access_type) {
   for (Type *view = access_type; view; view = Next_Collection_View (view))
-    if (Is_Access (view) and view->access.collection)
-      return view->access.collection->object_decl.names.items[0]->symbol;
+    if (Is_Access (view) and view->access.collection) return view;
   return NULL;
+}
+
+Symbol *Collection_Head_Of (Type *access_type) {
+  Type *view = Collection_View_Of (access_type);
+  return view and not view->access.unique_owner
+           ? view->access.collection->object_decl.names.items[0]->symbol
+           : NULL;
+}
+
+void Emit_Open_Collection_Head (Symbol *head) {
+  Emit ("  store i32 0, ptr %s  ; the collection's lock, free\n",
+        REG (Emit_Symbol_Field_Addr (head, POINTER_ALLOC_SIZE)));
+  if (Collection_Sync_Of (head) == SYNC_TASKS) {
+    u32 shared = head->collection_born_shared
+      ? Emit_Result ("load atomic i8, ptr @__ada_tasks_started monotonic,"
+                     " align 1  ; a task may already reach it\n")
+      : Emit_Result ("add i8 0, 0  ; no task can reach it yet\n");
+    Emit ("  store atomic i8 %s, ptr %s monotonic, align 1\n",  REG (shared),
+          REG (Emit_Symbol_Field_Addr (head, COLLECTION_HEAD_SHARED_OFFSET)));
+  }
+  Type *root = Get_Collection_Root (head->type);
+  if (not root or not root->access.inline_region) return;
+  u32 cell = Emit_Frame_Slot ("alloca [%llu x i8], align 16"
+                              "  ; the collection's inline region\n",
+                              (unsigned long long)
+                                Inline_Region_Cell_Bytes (root));
+  Emit ("  store i64 0, ptr %s  ; no slot of the inline region is live\n",
+        REG (cell));
+  Emit ("  store ptr %s, ptr %s  ; where the inline region lies\n",
+        REG (cell),
+        REG (Emit_Symbol_Field_Addr (head, COLLECTION_HEAD_REGION_OFFSET)));
+}
+
+Sync_Kind Collection_Sync_Of (Symbol *head) {
+  if (not head) return SYNC_NONE;
+  return head->collection_sync ? (Sync_Kind) (head->collection_sync - 1)
+                               : SYNC_GLOBAL;
+}
+
+const char *Chain_Operation (Symbol *head, const char *name) {
+  Sync_Kind sync = Collection_Sync_Of (head);
+  return Arena_Format ("@__ada_chain_%s%s", name,
+                       sync == SYNC_NONE  ? "_local"
+                     : sync == SYNC_TASKS ? "_shared"
+                     :                      "");
+}
+
+const char *Pool_Operation (Symbol *head, const char *name) {
+  return Arena_Format ("@__ada_pool_%s%s", name,
+                       Collection_Sync_Of (head) == SYNC_NONE ? "_local" : "");
 }
 
 bool Collection_Carries_A_Coextension_Mask (Type *access_type) {
@@ -99498,23 +100958,34 @@ u32 Collection_Header_Bytes (Type *access_type) {
 bool Collection_Node_Has_An_Owner_Word (Type *access_type) {
   Type *root = Get_Collection_Root (access_type);
   return root and Is_Anonymous_Access (root) and
-         not Is_Access_Discriminant_Type (root);
+         not Is_Access_Discriminant_Type (root) and
+         not root->access.owner_word_dropped;
 }
 
-bool Collection_Shape_Is_Compact (Type *access_type) {
-  Type *root      = access_type ? Get_Collection_Root (access_type) : NULL;
-  Type *container = root ? root->access.component_of : NULL;
-  Type *held      = container ? Seat_Designated (root) : NULL;
-  return held and not Container_Is_Limited (container) and
-         Get_Collection_Block_Bytes (root) != 0 and
+bool Collection_Shape_Fits_A_Region (Type *root, Type *held) {
+  return root and held and Get_Collection_Block_Bytes (root) != 0 and
          not Needs_Finalization (held) and not Has_Task_Component (held) and
          not Is_Protected (held) and not Record_Owns_A_Coextension (held, 0) and
          not Container_Holds_Owned_Seats (held);
 }
 
+bool Collection_Shape_Is_Compact (Type *access_type) {
+  Type *root      = access_type ? Get_Collection_Root (access_type) : NULL;
+  Type *container = root ? root->access.component_of : NULL;
+  if (root and not container and root->access.compact_owner)
+    return Collection_Shape_Fits_A_Region (root, Seat_Designated (root));
+  return container and not Container_Is_Limited (container) and
+         Collection_Shape_Fits_A_Region (root, Seat_Designated (root));
+}
+
 bool Collection_Is_Compact (Type *access_type) {
   return Collection_Head_Of (access_type) and
          Collection_Shape_Is_Compact (access_type);
+}
+
+u64 Inline_Region_Cell_Bytes (Type *root) {
+  return INLINE_REGION_HEADER_BYTES +
+         INLINE_REGION_SLOTS * Get_Collection_Block_Bytes (root);
 }
 
 const char *Compact_Pool_Of (Symbol *head) {
@@ -99523,10 +100994,13 @@ const char *Compact_Pool_Of (Symbol *head) {
                                       (int) mangled.length, mangled.data);
   if (not head->collection_record_defined) {
     head->collection_record_defined = true;
-    Emit_String_Const ("%s = linkonce_odr global " POOL_STORAGE_TYPE
+    Emit_String_Const ("%s = linkonce_odr %sglobal " POOL_STORAGE_TYPE
                        " " POOL_RESERVATION_DEFAULT
                        "  ; compact collection of %.*s\n",
-                       name,  (int) mangled.length,  mangled.data);
+                       name,
+                       Collection_Sync_Of (head) == SYNC_NONE
+                         ? "thread_local " : "",
+                       (int) mangled.length,  mangled.data);
   }
   return name;
 }
@@ -99611,11 +101085,13 @@ u32 Emit_Collection_Node_Link (Type *access_type, u32 raw, u64 owned) {
           REG (owned_slot));
   }
   Symbol *head = Collection_Head_Of (access_type);
+  Emit_Call_Void ("void @__ada_stat_add (ptr @__ada_stat.header_bytes, i64 %u)",
+                  Collection_Header_Bytes (access_type));
   if (Collection_Node_Has_An_Owner_Word (access_type))
     Emit ("  store ptr null, ptr %s  ; no component owns it yet\n",
           REG (Emit_Result ("getelementptr i8, ptr %s, i64 16\n",  REG (raw))));
   if (head) {
-    Emit_Call_Void ("void @__ada_chain_link (ptr %s, ptr %s)",
+    Emit_Call_Void ("void %s (ptr %s, ptr %s)", Chain_Operation (head, "link"),
                     REG (Emit_Symbol_Address (head)),  REG (raw));
   } else {
     Emit ("  store ptr null, ptr %s  ; a node no collection holds yet\n",
@@ -99629,6 +101105,11 @@ u32 Emit_Collection_Node_Link (Type *access_type, u32 raw, u64 owned) {
 
 u32 Emit_Collected_Allocate (Type *access_type, Type *created_subtype,
                              u32 byte_count, bool collected, u64 owned) {
+  if (not collected and Access_Type_Allocates_In_The_Frame (access_type))
+    return Emit_Frame_Slot ("alloca [%llu x i8], align 16"
+                            "  ; a unique owner's object, in the frame\n",
+                            (unsigned long long) Get_Collection_Block_Bytes (
+                                                   access_type));
   if (not collected and not Coextension_Carries_Its_Own_Mask (access_type))
     return Emit_Collection_Allocate (access_type, created_subtype, byte_count);
   if (not collected) {
@@ -99641,10 +101122,22 @@ u32 Emit_Collected_Allocate (Type *access_type, Type *created_subtype,
     return Emit_Result ("getelementptr i8, ptr %s, i64 8\n",  REG (raw));
   }
   const char *pool = NULL;
-  if (Emit_Compact_Pool_Name (access_type, &pool))
-    return Emit_Call_Result ("ptr @__ada_pool_allocate (ptr %s, i64 %s)"
-                             "  ; a compact collection",  pool,
-                             REG (byte_count));
+  if (Emit_Compact_Pool_Name (access_type, &pool)) {
+    Symbol *head = Collection_Head_Of (access_type);
+    Type   *root = Get_Collection_Root (access_type);
+    if (root->access.inline_region)
+      return Emit_Call_Result ("ptr @__ada_region_inline_allocate"
+                               " (ptr %s, ptr %s, i64 %llu, i64 %s)"
+                               "  ; a compact collection, inline while small",
+                               REG (Emit_Symbol_Address (head)),  pool,
+                               (unsigned long long)
+                                 Get_Collection_Block_Bytes (root),
+                               REG (byte_count));
+    return Emit_Call_Result ("ptr %s (ptr %s, i64 %s)"
+                             "  ; a compact collection",
+                             Pool_Operation (head, "allocate"),
+                             pool,  REG (byte_count));
+  }
   u32 total = Emit_Result ("add i64 %s, %u  ; collection node\n",
                            REG (byte_count),
                            Collection_Header_Bytes (access_type));
@@ -99681,10 +101174,16 @@ u32 Emit_Data_Past_The_Bounds (Type *access_type, u32 bounds) {
 }
 
 u32 Emit_Collection_Node_Unlink (Type *access_type, u32 payload) {
-  u32 node = Emit_Result ("getelementptr i8, ptr %s, i64 -%u\n",
-                          REG (payload),
-                          Collection_Header_Bytes (access_type));
-  Emit_Call_Void ("void @__ada_chain_unlink (ptr %s)",  REG (node));
+  u32     node = Emit_Result ("getelementptr i8, ptr %s, i64 -%u\n",
+                              REG (payload),
+                              Collection_Header_Bytes (access_type));
+  Symbol *head = Collection_Head_Of (access_type);
+  if (Collection_Sync_Of (head) == SYNC_NONE)
+    Emit_Call_Void ("void @__ada_chain_unlink_local (ptr %s)",  REG (node));
+  else
+    Emit_Call_Void ("void %s (ptr %s, ptr %s)",
+                    Chain_Operation (head, "unlink"),
+                    REG (Emit_Symbol_Address (head)),  REG (node));
   return node;
 }
 
@@ -99710,13 +101209,13 @@ void Emit_Collected_Object_Op (Type *access_type, Type *designated,
     Emit_Controlled_Op (designated, payload, op);
 }
 
-Chain_Drain Open_Chain_Drain (u32 chain, u32 header_bytes) {
+Chain_Drain Open_Chain_Drain (u32 chain, u32 header_bytes,
+                              const char *detach) {
   Chain_Drain drain = { Emit_Label (), Emit_Label (), 0, 0 };
   u32         body  = Emit_Label ();
   Emit_Branch_If_Needed (drain.loop);
   Emit_Label_Here (drain.loop);
-  drain.node = Emit_Call_Result ("ptr @__ada_chain_detach (ptr %s)",
-                                 REG (chain));
+  drain.node = Emit_Call_Result ("ptr %s (ptr %s)", detach, REG (chain));
   Emit_Branch_Weighted (Emit_Icmp_Null_Ptr ("ne", drain.node), body,
                         drain.done, BRANCH_ARMS_EVEN, NULL);
   Emit_Label_Here (body);
@@ -99733,8 +101232,21 @@ void Close_Chain_Drain (const Chain_Drain *drain) {
 void Emit_Collection_Sweep (Symbol *head) {
   Type *access_type = head->type;
   Type *designated  = Get_Designated (access_type);
-  Chain_Drain drain = Open_Chain_Drain (Emit_Symbol_Address (head),
-                                        Collection_Header_Bytes (access_type));
+  Emit_Call_Void ("void @__ada_stat_bump (ptr @__ada_stat.sweeps)");
+  u32         chain  = Emit_Symbol_Address (head);
+  const char *detach = Chain_Operation (head, "detach");
+  if (Collection_Sync_Of (head) != SYNC_NONE and
+      Collection_Sweep_Runs_No_Code (access_type)) {
+    u32 queue = Emit_Frame_Slot ("alloca ptr  ; the whole chain, taken once\n");
+    Emit_Call_Void ("void %s (ptr %s, ptr %s)",
+                    Chain_Operation (head, "take_all"),  REG (chain),
+                    REG (queue));
+    chain  = queue;
+    detach = "@__ada_chain_detach_local";
+  }
+  Chain_Drain drain = Open_Chain_Drain (chain,
+                                        Collection_Header_Bytes (access_type),
+                                        detach);
   Emit_Collected_Object_Op (access_type, designated, drain.payload,
                             CONTROLLED_FINALIZE);
   Emit_Owned_Coextensions_Of (access_type, designated, drain.payload, 0);
@@ -100249,8 +101761,11 @@ Finalizable_Entry *Register_Library_Finalizable_Object (Symbol *object,
 
 Finalizable_Kind Object_Finalizable_Kind (Node *declaration, Type *t) {
   if (declaration->kind == NK_OBJECT_DECL and
-      declaration->object_decl.is_collection)
-    return FINALIZABLE_COLLECTION;
+      declaration->object_decl.is_collection) {
+    Type *view = Collection_View_Of (t);
+    return view and view->access.unique_owner ? FINALIZABLE_NONE
+                                              : FINALIZABLE_COLLECTION;
+  }
   return Needs_Finalization (t) ? FINALIZABLE_OBJECT : FINALIZABLE_NONE;
 }
 
@@ -100355,6 +101870,13 @@ bool Collection_Storage_Frees_Each_Object (Collection_Storage_Kind storage) {
 bool Collection_Node_Is_Individually_Freed (Type *access_type) {
   return Collection_Storage_Frees_Each_Object (
            Classify_Collection_Storage (access_type));
+}
+
+bool Collection_Sweep_Runs_No_Code (Type *access_type) {
+  Type *designated = Get_Designated (access_type);
+  return not Needs_Finalization (designated) and
+         not Collection_Carries_A_Coextension_Mask (access_type) and
+         not Container_Holds_Owned_Seats (Seat_Designated (access_type));
 }
 
 bool Coextension_Storage_Is_Reclaimable (Type *access_type) {
@@ -100741,6 +102263,10 @@ Walk_Verdict Owned_Use_Visit (Node *node, void *context) {
         default:
           return WALK_INTO;
       }
+    case NK_UNARY_OP:
+      return node->unary.op == TK_ALL and
+             Owned_Path_Of (node->unary.operand, owner).kind == OWNED_PATH_SEAT
+               ? WALK_OVER : WALK_INTO;
     case NK_IDENTIFIER:
       return node->symbol == owner ? Owned_Use_Escapes (walk) : WALK_OVER;
     default:
@@ -100933,7 +102459,542 @@ void Settle_Allocation_Owners (Node *body) {
   Owned_Body owned = Owned_Body_Of (body);
   if (not owned.statements) return;
   Walk_Owned_Body (owned, Allocation_Owner_Visit, &owned);
+  Walk_Owned_Body (owned, Unique_Owner_Visit, &owned);
+  Settle_Owner_Words (owned);
   Walk_Owned_Body (owned, Read_Only_Result_Visit, NULL);
+  Settle_Collection_Syncs (owned);
+}
+
+Walk_Verdict Publication_Visit (Node *node, void *context) {
+  u8 *published = context;
+  if (Is_Body_Stub (node)) {
+    *published |= PUBLISHED_OTHERWISE;
+    return WALK_DONE;
+  }
+  switch (node->kind) {
+    case NK_TASK_BODY:
+      Settle_Task_Reach (node);
+      *published |= PUBLISHED_BY_TASKS;
+      return WALK_INTO;
+    case NK_TASK_SPEC:
+    case NK_PROTECTED_SPEC: case NK_PROTECTED_BODY:
+      *published |= PUBLISHED_BY_TASKS;
+      return WALK_INTO;
+    case NK_OBJECT_DECL: {
+      Symbol *sym = node->object_decl.names.count
+                      ? node->object_decl.names.items[0]->symbol : NULL;
+      if (sym and (Has_Task_Component (sym->type) or
+                   Type_Has_Protected_Part (sym->type)))
+        *published |= PUBLISHED_BY_TASKS;
+      return WALK_INTO;
+    }
+    case NK_ATTRIBUTE:
+      if (node->attribute.kind == ATTRIBUTE_ACCESS or
+          node->attribute.kind == ATTRIBUTE_UNCHECKED_ACCESS or
+          node->attribute.kind == ATTRIBUTE_ADDRESS) {
+        *published |= PUBLISHED_OTHERWISE;
+        return WALK_DONE;
+      }
+      return WALK_INTO;
+    case NK_APPLY: {
+      Symbol *callee = node->apply.resolution == APPLY_CALL and node->symbol
+                         ? Unalias_Operation (node->symbol) : NULL;
+      bool    foreign = callee and callee->is_imported;
+      bool    unchecked = callee and
+                          callee->intrinsic == INTRINSIC_UNCHECKED_CONVERSION;
+      for (u32 i = 0; foreign and i < node->apply.arguments.count; i++) {
+        Node *actual = Unwrap_Association (node->apply.arguments.items[i]);
+        if (actual and actual->type and Is_Access (actual->type)) unchecked = true;
+      }
+      if (unchecked) {
+        *published |= PUBLISHED_OTHERWISE;
+        return WALK_DONE;
+      }
+      return WALK_INTO;
+    }
+    case NK_GENERIC_INST: {
+      Symbol *instance = node->symbol;
+      Symbol *template = instance ? instance->generic_template : NULL;
+      if (not instance or instance->convention == CONVENTION_INTRINSIC)
+        return WALK_OVER;
+      bool body_unseen = template and not instance->instance_body and
+                         Declaration_Requires_Body (template->declaration);
+      u8   inner       = 0;
+      Walk_Tree (instance->instance_spec, Publication_Visit, &inner);
+      Walk_Tree (instance->instance_body, Publication_Visit, &inner);
+      if (body_unseen or inner) {
+        *published |= PUBLISHED_OTHERWISE;
+        return WALK_DONE;
+      }
+      return WALK_OVER;
+    }
+    default:
+      return WALK_INTO;
+  }
+}
+
+u8 Body_Publication (Owned_Body body) {
+  u8 published = 0;
+  Walk_Owned_Body (body, Publication_Visit, &published);
+  return published;
+}
+
+void Note_Pending_Completion (Collection_Sync_Walk *walk, Node *node) {
+  Symbol *unit = node->symbol;
+  if (not unit) return;
+  if (Declaration_Requires_Body (node)) {
+    if (walk->pending_count < COLLECTION_PENDING_BODIES)
+      walk->pending[walk->pending_count++] = unit;
+    else
+      walk->overflowed = true;
+    return;
+  }
+  bool completes = Is_Body_Stub (node) or
+                   Node_In_Any_Class (node, NODE_CLASS_SUBPROGRAM_BODY) or
+                   node->kind == NK_PACKAGE_BODY or
+                   node->kind == NK_TASK_BODY or
+                   node->kind == NK_PROTECTED_BODY or
+                   node->kind == NK_SUBPROGRAM_RENAMING;
+  if (not completes) return;
+  Symbol *typed = node->kind == NK_TASK_BODY ? Task_Type_Symbol_Of_Body (node)
+                                             : NULL;
+  for (u32 i = 0; i < walk->pending_count; i++)
+    if (walk->pending[i] == unit or (typed and walk->pending[i] == typed)) {
+      walk->pending[i] = walk->pending[--walk->pending_count];
+      return;
+    }
+}
+
+Walk_Verdict Collection_Sync_Visit (Node *node, void *context) {
+  Collection_Sync_Walk *walk = context;
+  if (node->kind == NK_OBJECT_DECL and node->object_decl.is_collection) {
+    Symbol *head = node->object_decl.names.count
+                     ? node->object_decl.names.items[0]->symbol : NULL;
+    Type   *root = head ? Get_Collection_Root (head->type) : NULL;
+    if (head) {
+      head->collection_sync        = 1 + (root ? walk->kind : SYNC_COLLECTION);
+      head->collection_born_shared = walk->pending_count or walk->overflowed;
+    }
+    if (head and root)
+      root->access.inline_region =
+        head->collection_sync == 1 + SYNC_NONE and
+        Collection_Shape_Is_Compact (head->type) and
+        Get_Collection_Block_Bytes (root) != 0 and
+        Place_Temporary ((i128) Inline_Region_Cell_Bytes (root),
+                         TEMPORARY_DECLARED_OBJECT) == TEMPORARY_IN_FRAME;
+    return WALK_OVER;
+  }
+  Note_Pending_Completion (walk, node);
+  return Node_In_Any_Class (node, NODE_CLASS_UNIT_BOUNDARY) ? WALK_OVER
+                                                            : WALK_INTO;
+}
+
+void Settle_Collection_Syncs (Owned_Body body) {
+  u8 published = Body_Publication (body);
+  Collection_Sync_Walk walk = {
+    .kind = published & PUBLISHED_OTHERWISE ? SYNC_COLLECTION
+          : published & PUBLISHED_BY_TASKS  ? SYNC_TASKS
+          :                                   SYNC_NONE };
+  Walk_Owned_Body (body, Collection_Sync_Visit, &walk);
+}
+
+Symbol *Task_Type_Symbol_Of_Body (Node *task_body) {
+  Symbol *unit = task_body->symbol;
+  if (not unit or unit->kind == SYMBOL_TYPE) return unit;
+  return unit->type and Is_Task (unit->type) ? unit->type->defining_symbol
+                                             : NULL;
+}
+
+bool Symbol_Lies_Outside_The_Task (Symbol *sym, const Task_Reach_Walk *walk) {
+  if (not sym) return false;
+  for (Symbol *p = sym; p; p = p->parent)
+    if (p == walk->body or p == walk->type) return false;
+  return Region_Lies_In_A_Subprogram_Or_Task (sym->parent);
+}
+
+Walk_Verdict Task_Reach_Visit (Node *node, void *context) {
+  Task_Reach_Walk *walk = context;
+  if (Is_Body_Stub (node) or
+      Symbol_Lies_Outside_The_Task (node->symbol, walk) or
+      (node->type and
+       Symbol_Lies_Outside_The_Task (node->type->defining_symbol, walk))) {
+    walk->reaches = true;
+    return WALK_DONE;
+  }
+  return WALK_INTO;
+}
+
+void Settle_Task_Reach (Node *task_body) {
+  Task_Reach_Walk walk = { .body = task_body->symbol,
+                           .type = Task_Type_Symbol_Of_Body (task_body) };
+  if (not walk.body) return;
+  Walk_Tree (task_body, Task_Reach_Visit, &walk);
+  if (walk.type and walk.type->declaration)
+    Walk_Tree (walk.type->declaration, Task_Reach_Visit, &walk);
+  Task_Reach reach = walk.reaches ? TASK_REACHES_ITS_FRAMES
+                                  : TASK_REACHES_ONLY_ITSELF;
+  walk.body->task_reach = (u8) reach;
+  if (walk.type) walk.type->task_reach = (u8) reach;
+}
+
+bool Task_Type_Reaches_Its_Frames (Type *task_type) {
+  Node   *spec    = task_type ? Task_Specification_Of (task_type) : NULL;
+  Symbol *named[] = { spec ? spec->symbol : NULL,
+                      task_type ? task_type->defining_symbol : NULL };
+  for (u32 i = 0; i < Count_Of (named); i++)
+    if (named[i] and named[i]->task_reach != TASK_REACH_UNKNOWN)
+      return named[i]->task_reach == TASK_REACHES_ITS_FRAMES;
+  Symbol *unit = named[0] ? named[0] : named[1];
+  return not unit or Region_Lies_In_A_Subprogram_Or_Task (unit->parent);
+}
+
+void Emit_Share_Collections_With (Type *task_type, bool any_task) {
+  if (not any_task and not Task_Type_Reaches_Its_Frames (task_type)) return;
+  bool own = true;
+  for (Symbol *level = cg->current_function; level;
+       level = Find_Enclosing_Subprogram (level), own = false) {
+    if (not level->scope) continue;
+    For_Each_Frame_Symbol (level->scope, head) {
+      if (not head or not head->is_collection_head or
+          Collection_Sync_Of (head) != SYNC_TASKS or
+          not (own ? head->extern_emitted : Is_Uplevel_Access (head)))
+        continue;
+      u32 flag = Emit_Result ("getelementptr i8, ptr %s, i64 %u\n",
+                              REG (Emit_Symbol_Address (head)),
+                              COLLECTION_HEAD_SHARED_OFFSET);
+      Emit ("  store atomic i8 1, ptr %s monotonic, align 1"
+            "  ; a task that can reach this collection runs from now on\n",
+            REG (flag));
+    }
+  }
+}
+
+Walk_Verdict Owner_Write_Visit (Node *node, void *context) {
+  Owner_Scan *scan   = context;
+  Node       *value  = NULL;
+  bool        writes = false;
+  if (node->kind == NK_OBJECT_DECL) {
+    for (u32 i = 0; i < node->object_decl.names.count; i++)
+      if (node->object_decl.names.items[i]->symbol == scan->owner) {
+        writes = true;
+        value  = node->object_decl.init;
+      }
+  } else if (node->kind == NK_ASSIGNMENT) {
+    Node *target = node->assignment.target;
+    if (target and target->kind == NK_IDENTIFIER and
+        target->symbol == scan->owner) {
+      writes = true;
+      value  = node->assignment.value;
+    }
+  }
+  if (writes and value) {
+    Node *bare = Peel_Qualifications (value);
+    if (not bare or (bare->kind != NK_ALLOCATOR and bare->kind != NK_NULL)) {
+      scan->verdict = false;
+      return WALK_DONE;
+    }
+  }
+  return Node_In_Any_Class (node, NODE_CLASS_UNIT_BOUNDARY) ? WALK_OVER
+                                                            : WALK_INTO;
+}
+
+Walk_Verdict Owner_Move_Visit (Node *node, void *context) {
+  Owner_Scan *scan  = context;
+  bool        moves =
+    (node->kind == NK_ASSIGNMENT and node->assignment.moves_its_value and
+     Moved_Owner_Name (node->assignment.value, scan->owner)) or
+    (node->kind == NK_OBJECT_DECL and node->object_decl.moves_its_value and
+     Moved_Owner_Name (node->object_decl.init, scan->owner));
+  if (moves) {
+    scan->verdict = false;
+    return WALK_DONE;
+  }
+  return Node_In_Any_Class (node, NODE_CLASS_UNIT_BOUNDARY) ? WALK_OVER
+                                                            : WALK_INTO;
+}
+
+bool Owner_Writes_Only_Allocators (Owned_Body body, Symbol *owner) {
+  Owner_Scan scan = { .owner = owner, .verdict = true };
+  Walk_Owned_Body (body, Owner_Write_Visit, &scan);
+  return scan.verdict;
+}
+
+bool Owner_Value_Is_Moved (Owned_Body body, Symbol *owner) {
+  Owner_Scan scan = { .owner = owner, .verdict = true };
+  Walk_Owned_Body (body, Owner_Move_Visit, &scan);
+  return not scan.verdict;
+}
+
+bool Owner_Allocations_Are_Unique (Owned_Body body, Symbol *owner) {
+  Type *view       = owner ? Collection_View_Of (owner->type) : NULL;
+  Type *designated = view ? Get_Designated (view) : NULL;
+  Type *held       = designated ? Get_Underlying (designated) : NULL;
+  return owner->allocations_unborrowed and held and
+         Classify_Owned_Path (owner->type, 0).kind == OWNED_PATH_SEAT and
+         Is_Anonymous_Access (view) and not view->access.component_of and
+         not Is_Access_Discriminant_Type (view) and
+         not Has_Task_Component (held) and not Is_Protected (held) and
+         not Needs_Finalization (held) and
+         not Record_Owns_A_Coextension (held, 0) and
+         not Container_Holds_Owned_Seats (held) and
+         Owner_Writes_Only_Allocators (body, owner) and
+         not Owner_Value_Is_Moved (body, owner);
+}
+
+Walk_Verdict Owner_Read_By_Allocator_Visit (Node *node, void *context) {
+  Owner_Scan *scan  = context;
+  Node       *value = NULL;
+  if (node->kind == NK_OBJECT_DECL) {
+    for (u32 i = 0; i < node->object_decl.names.count; i++)
+      if (node->object_decl.names.items[i]->symbol == scan->owner)
+        value = node->object_decl.init;
+  } else if (node->kind == NK_ASSIGNMENT) {
+    Node *target = node->assignment.target;
+    if (target and target->kind == NK_IDENTIFIER and
+        target->symbol == scan->owner)
+      value = node->assignment.value;
+  }
+  if (value and Names_The_Owner (value, scan->owner)) {
+    scan->verdict = false;
+    return WALK_DONE;
+  }
+  return Node_In_Any_Class (node, NODE_CLASS_UNIT_BOUNDARY) ? WALK_OVER
+                                                            : WALK_INTO;
+}
+
+bool Owner_Allocators_Read_The_Owner (Owned_Body body, Symbol *owner) {
+  Owner_Scan scan = { .owner = owner, .verdict = true };
+  Walk_Owned_Body (body, Owner_Read_By_Allocator_Visit, &scan);
+  return not scan.verdict;
+}
+
+bool Owner_Allocations_Fit_The_Frame (Owned_Body body, Symbol *owner) {
+  Type *view = Collection_View_Of (owner->type);
+  Type *root = view ? Get_Collection_Root (view) : NULL;
+  Type *held = root ? Seat_Designated (root) : NULL;
+  return held and Get_Collection_Block_Bytes (root) != 0 and
+         Place_Temporary ((i128) held->size, TEMPORARY_DECLARED_OBJECT) ==
+           TEMPORARY_IN_FRAME and
+         not Owner_Allocators_Read_The_Owner (body, owner);
+}
+
+bool Access_Type_Allocates_In_The_Frame (Type *access_type) {
+  Type *root = access_type ? Get_Collection_Root (access_type) : NULL;
+  return root and Is_Access (root) and root->access.stack_owner and
+         cg->function_body_open;
+}
+
+void Settle_Unique_Owner (Owned_Body body, Symbol *owner) {
+  if (not Owner_Allocations_Are_Unique (body, owner)) return;
+  Type *view = Collection_View_Of (owner->type);
+  Type *root = Get_Collection_Root (view);
+  if (Owner_Allocations_Fit_The_Frame (body, owner)) {
+    view->access.unique_owner = true;
+    root->access.stack_owner  = true;
+  } else if (not Collection_Shape_Fits_A_Region (root, Seat_Designated (root)))
+    view->access.unique_owner = true;
+}
+
+Walk_Verdict Unique_Owner_Visit (Node *node, void *context) {
+  switch (node->kind) {
+    case NK_OBJECT_DECL:
+      for (u32 i = 0; i < node->object_decl.names.count; i++) {
+        Symbol *sym = node->object_decl.names.items[i]->symbol;
+        if (Object_May_Own_Its_Allocations (sym, node))
+          Settle_Unique_Owner (*(Owned_Body *) context, sym);
+      }
+      return WALK_OVER;
+    case NK_RETURN: case NK_DECLARE_EXPR: case NK_ACCEPT:
+      return WALK_OVER;
+    default:
+      return Node_In_Any_Class (node, NODE_CLASS_UNIT_BOUNDARY)
+               ? WALK_OVER : WALK_INTO;
+  }
+}
+
+Type *Owner_Word_Root (Type *type) {
+  Type *root = type ? Get_Collection_Root (type) : NULL;
+  return root and Is_Access (root) ? root : NULL;
+}
+
+bool Root_Carries_An_Owner_Word_Now (Type *root) {
+  if (not root) return false;
+  return root->access.owner_word_candidate
+           ? root->access.owner_word_needed
+           : Collection_Node_Has_An_Owner_Word (root);
+}
+
+void Need_An_Owner_Word (Type *root, bool *changed) {
+  if (not root or not root->access.owner_word_candidate) return;
+  root->access.owner_chain_needed = true;
+  if (root->access.owner_word_needed) return;
+  root->access.owner_word_needed = true;
+  *changed = true;
+}
+
+void Need_A_Chain (Type *root) {
+  if (root and root->access.owner_word_candidate)
+    root->access.owner_chain_needed = true;
+}
+
+void Join_Owner_Word_Roots (Type *a, Type *b, bool *changed) {
+  if (Root_Carries_An_Owner_Word_Now (a)) Need_An_Owner_Word (b, changed);
+  if (Root_Carries_An_Owner_Word_Now (b)) Need_An_Owner_Word (a, changed);
+  if (a and not a->access.owner_word_candidate) Need_A_Chain (b);
+  if (b and not b->access.owner_word_candidate) Need_A_Chain (a);
+}
+
+Walk_Verdict Nested_Owner_Name_Visit (Node *node, void *context) {
+  Symbol *sym = node->kind == NK_IDENTIFIER or node->kind == NK_SELECTED
+                  ? node->symbol : NULL;
+  if (sym and (sym->kind == SYMBOL_VARIABLE or sym->kind == SYMBOL_CONSTANT))
+    Need_An_Owner_Word (Owner_Word_Root (sym->type), context);
+  return WALK_INTO;
+}
+
+Walk_Verdict Owner_Word_Visit (Node *node, void *context) {
+  Type *target = NULL;
+  Node *value  = NULL;
+  bool  moves  = false;
+  if (Node_In_Any_Class (node, NODE_CLASS_UNIT_BOUNDARY) or
+      node->kind == NK_SUBPROGRAM_RENAMING) {
+    Walk_Tree (node, Nested_Owner_Name_Visit, context);
+    return WALK_OVER;
+  }
+  switch (node->kind) {
+    case NK_RETURN:
+      value = node->return_stmt.expression;
+      break;
+    case NK_ASSIGNMENT:
+      target = Owner_Word_Root (node->assignment.target->type);
+      value  = node->assignment.value;
+      moves  = node->assignment.moves_its_value;
+      break;
+    case NK_OBJECT_DECL:
+      if (node->object_decl.names.count and
+          node->object_decl.names.items[0]->symbol)
+        target = Owner_Word_Root (node->object_decl.names.items[0]->symbol->type);
+      value = node->object_decl.init;
+      moves = node->object_decl.moves_its_value;
+      break;
+    default:
+      return WALK_INTO;
+  }
+  Node *bare = value ? Peel_Qualifications (Unwrap_Association (value)) : NULL;
+  if (not bare or bare->kind == NK_ALLOCATOR or bare->kind == NK_NULL)
+    return WALK_INTO;
+  Type *source = Owner_Word_Root (bare->type);
+  if (node->kind == NK_RETURN) {
+    Need_An_Owner_Word (source, context);
+    return WALK_INTO;
+  }
+  Join_Owner_Word_Roots (target, source, context);
+  if (moves) {
+    Need_A_Chain (target);
+    Need_A_Chain (source);
+  }
+  return WALK_INTO;
+}
+
+Walk_Verdict Owner_Word_Root_Visit (Node *node, void *context) {
+  bool settle = *(bool *) context;
+  switch (node->kind) {
+    case NK_OBJECT_DECL:
+      for (u32 i = 0; i < node->object_decl.names.count; i++) {
+        Symbol *sym  = node->object_decl.names.items[i]->symbol;
+        Type   *root = Object_May_Own_Its_Allocations (sym, node)
+                         ? Owner_Word_Root (sym->type) : NULL;
+        if (not root or not Is_Anonymous_Access (root) or
+            Is_Access_Discriminant_Type (root) or root->access.component_of or
+            Classify_Owned_Path (sym->type, 0).kind != OWNED_PATH_SEAT)
+          continue;
+        if (settle) {
+          root->access.owner_word_dropped   = not root->access.owner_word_needed;
+          root->access.compact_owner        = not root->access.owner_chain_needed and
+                                              not root->access.unique_owner;
+          root->access.owner_word_candidate = false;
+        } else {
+          root->access.owner_word_candidate = true;
+          root->access.owner_word_needed    = false;
+          root->access.owner_word_dropped   = false;
+          root->access.compact_owner        = false;
+          root->access.owner_chain_needed   =
+            not Collection_Shape_Fits_A_Region (root, Seat_Designated (root));
+        }
+      }
+      return WALK_OVER;
+    case NK_RETURN: case NK_DECLARE_EXPR: case NK_ACCEPT:
+      return WALK_OVER;
+    default:
+      return Node_In_Any_Class (node, NODE_CLASS_UNIT_BOUNDARY)
+               ? WALK_OVER : WALK_INTO;
+  }
+}
+
+void Settle_Owner_Words (Owned_Body body) {
+  bool settle  = false;
+  bool changed = true;
+  Walk_Owned_Body (body, Owner_Word_Root_Visit, &settle);
+  while (changed) {
+    changed = false;
+    Walk_Owned_Body (body, Owner_Word_Visit, &changed);
+  }
+  settle = true;
+  Walk_Owned_Body (body, Owner_Word_Root_Visit, &settle);
+}
+
+Allocation_Plan Plan_Of_Access_Type (Type *access_type, Owned_Body body,
+                                     Symbol *owner) {
+  Allocation_Plan plan = { .sync = SYNC_GLOBAL };
+  Type *view = Collection_View_Of (access_type);
+  if (view and view->access.unique_owner) {
+    plan.shape  = OWNER_UNIQUE;
+    plan.sync   = SYNC_NONE;
+    plan.reason = Get_Collection_Root (view)->access.stack_owner
+      ? "unborrowed, written only by allocators, never moved; static size, in the frame"
+      : "unborrowed, written only by allocators, never moved";
+  } else if (Collection_Is_Compact (access_type)) {
+    plan.shape  = OWNER_REGION;
+    plan.sync   = Collection_Sync_Of (Collection_Head_Of (access_type));
+    plan.reason =
+      not Get_Collection_Root (access_type)->access.compact_owner
+        ? "component of a nonlimited container in a compact region"
+      : owner and owner->allocations_unborrowed and
+        Owner_Writes_Only_Allocators (body, owner)
+        ? "unborrowed, freed early: a compact region by size class"
+        : "borrowed or lent within its master: a compact region";
+  } else if (Collection_Head_Of (access_type)) {
+    plan.shape  = OWNER_CHAIN;
+    plan.sync   = Collection_Sync_Of (Collection_Head_Of (access_type));
+    plan.header = (u8) Collection_Header_Bytes (access_type);
+    plan.reason =
+      not owner                       ? "a collection chain"
+      : not owner->allocations_unborrowed ? "borrowed, or escapes its owner"
+      : Owner_Value_Is_Moved (body, owner) ? "its value is moved to another owner"
+      : not Owner_Writes_Only_Allocators (body, owner)
+                                      ? "written by something other than an allocator"
+      :                                 "designated type needs finalization, a task, a coextension or owned seats";
+  } else {
+    plan.shape  = OWNER_UNIQUE;
+    plan.reason = "no collection: plain heap";
+  }
+  return plan;
+}
+
+const char *Owner_Shape_Name (const Allocation_Plan *plan,
+                              Type *access_type) {
+  Type *root = access_type ? Get_Collection_Root (access_type) : NULL;
+  switch (plan->shape) {
+    case OWNER_UNIQUE: return plan->sync != SYNC_NONE ? "plain heap"
+                            : root and root->access.stack_owner
+                                ? "unique owner, in the frame"
+                                : "unique owner, no header";
+    case OWNER_REGION: return root and root->access.inline_region
+                                ? "compact region, inline"
+                                : "compact region";
+    case OWNER_CHAIN:  return "collection chain";
+  }
+  return "";
 }
 
 u32 Emit_Owned_Seat_Address (u32 base, const Owned_Seat *seat) {
@@ -101049,6 +103110,7 @@ void Emit_Free_Owned_Allocation (Type *access_type, u32 value, u32 arrived) {
   u32   data       = Emit_Value_Discriminant_Data (access_type, value);
   if (Is_Protected (designated))
     Emit_Call_Void ("void @__ada_prot_finalize(ptr %s)",  REG (data));
+  if (Access_Type_Allocates_In_The_Frame (access_type)) return;
   if (not Collection_Head_Of (access_type)) {
     Emit_Free_Coextension (access_type, value);
     return;
@@ -101062,9 +103124,20 @@ void Emit_Free_Owned_Allocation (Type *access_type, u32 value, u32 arrived) {
       headed, native, BRANCH_ARMS_EVEN, NULL);
     Emit_Label_Here (native);
     if (not Pool_Detects_Double_Free ()) Emit_Next_Call_Cannot_Raise ();
-    Emit_Call_Void ("void @__ada_pool_free (ptr %s, ptr %s, i64 %u)"
-                    "  ; its owner no longer holds it",  pool,
-                    REG (payload),  designated->size);
+    Symbol *head = Collection_Head_Of (access_type);
+    Type   *root = Get_Collection_Root (access_type);
+    if (root->access.inline_region)
+      Emit_Call_Void ("void @__ada_region_inline_free"
+                      " (ptr %s, ptr %s, ptr %s, i64 %llu, i64 %u)"
+                      "  ; its owner no longer holds it",
+                      REG (Emit_Symbol_Address (head)),  pool,  REG (payload),
+                      (unsigned long long) Get_Collection_Block_Bytes (root),
+                      designated->size);
+    else
+      Emit_Call_Void ("void %s (ptr %s, ptr %s, i64 %u)"
+                      "  ; its owner no longer holds it",
+                      Pool_Operation (head, "free"),
+                      pool,  REG (payload),  designated->size);
     Emit_Branch_If_Needed (past);
     Emit_Label_Here (headed);
     Emit_Call_Void ("void @__ada_deallocate (ptr %s, i64 0)"
@@ -101193,6 +103266,8 @@ bool Layouts_Agree (Type *from, Type *into) {
   Type *source = from ? Get_Collection_Root (from) : NULL;
   return source and into and Is_Access (source) and Is_Access (into) and
          Type_Needs_Fat_Pointer (source) == Type_Needs_Fat_Pointer (into) and
+         Collection_Node_Has_An_Owner_Word (source) ==
+         Collection_Node_Has_An_Owner_Word (into) and
          Collection_Header_Bytes (source) == Collection_Header_Bytes (into);
 }
 
@@ -101210,8 +103285,9 @@ void Emit_Link_Handed_Over (Type *holder, u32 handed) {
   u32 node = Emit_Result ("getelementptr i8, ptr %s, i64 -%u"
                           "  ; the node it was handed\n",  REG (handed),
                           Collection_Header_Bytes (holder));
-  Emit_Call_Void ("void @__ada_chain_link (ptr %s, ptr %s)"
+  Emit_Call_Void ("void %s (ptr %s, ptr %s)"
                   "  ; it joins the collection of its new owner",
+                  Chain_Operation (Collection_Head_Of (holder), "link"),
                   REG (Emit_Symbol_Address (Collection_Head_Of (holder))),
                   REG (node));
   Emit_Close_Null_Skip (past);
@@ -101488,7 +103564,7 @@ void Emit_Release_Seat (const Owned_Seat *seat, void *context) {
   Emit_Label_Here (owned);
   if (queued) {
     u32 node = Emit_Collection_Node_Unlink (access, payload);
-    Emit_Call_Void ("void @__ada_chain_link (ptr %s, ptr %s)"
+    Emit_Call_Void ("void @__ada_chain_link_local (ptr %s, ptr %s)"
                     "  ; it goes with the container that owns it",
                     REG (release->queue),  REG (node));
   } else {
@@ -101546,7 +103622,8 @@ void Emit_Release_Container (Type *type, u32 base) {
   }
   Emit_Release_Seats_At (type, base, kind, queue);
   if (not kind) return;
-  Chain_Drain drain = Open_Chain_Drain (queue, Collection_Header_Bytes (carrier));
+  Chain_Drain drain = Open_Chain_Drain (queue, Collection_Header_Bytes (carrier),
+                                        "@__ada_chain_detach_local");
   Emit_Deallocated_Object_Finalization (carrier, kind, drain.payload);
   Emit_Owned_Coextensions_Of (carrier, kind, drain.payload, 0);
   Emit_Release_Seats_At (kind, drain.payload, kind, queue);
@@ -104340,615 +106417,609 @@ Value Lower_Expression_Into (Node *expression, Build_Target target,
                              bool *in_place) {
   bool  taken;
   Value value = Lower_Expression_Toward (expression, target, &taken);
-  if (not taken and target.address)
-    Emit_Value_Into_Storage (&target, value, expression);
+  if (not taken and target.address) {
+    Object_View into = View_Of_Extent (target.address, target.type);
+    into.shared = Build_Target_Shared_Access (&target);
+    into.owner  = target.object;
+    Emit_Transfer_Value (into, value, expression->type, expression,
+                         TRANSFER_INITIALIZE_KIND);
+  }
   if (in_place) *in_place = taken;
   return value;
 }
 
-void Emit_Value_Into_Storage (const Build_Target *target, Value value,
-                              Node *source) {
-  Type *type = target->type;
-  Rep   szt  = Pick_Size_Rep ();
-  u32   data = Emit_Array_Value_Base (value);
-  Emit_Initial_Value_Length_Check (type, source, value);
-  if (Is_Record (type) and type->record.has_disc_constraints)
-    Emit_Discriminant_Constraint_Walk (type, data,
-      (Disc_Check_Policy){ .value     = { .absent = DISC_ABSENT_ZERO },
-                           .reporting = DISC_RAISE_SUPPRESSIBLE });
-  u32 copied = Emit_Object_Copy_Extent (type, data, szt);
-  Emit_Value_Fits_Its_Storage_Check (target->object, type, copied, szt);
-  Emit_Shared_Move (target->address, Build_Target_Shared_Access (target),
-                    data, SHARED_ACCESS_PLAIN, copied, type);
-  Emit_Adjust_After_Copy (type, target->address, value.reg);
+Value Lower_Integer_Literal (Node *node) {
+  const Big_Integer *big = node->integer_lit.big_value;
+  i128 value = (i128) node->integer_lit.value;
+  u128 wide;
+  if (big and not Big_Integer_To_Int128 (big, &value) and
+      Big_Integer_To_Uint128 (big, &wide))
+    return Emit_Literal_Register ((i128) wide, Make_Int_Rep (128, false));
+  return Emit_Literal_Register (
+    value, Universal_Integer_Literal_Rep (value, node->type));
+}
+
+Value Lower_Real_Literal (Node *node) {
+  Rep rep = Make_Float_Rep (64);
+  return Wrap (Emit_Constant_Register (Make_Float_Operand (node->real_lit.value, rep)),
+                  rep);
+}
+
+Value Lower_String_Literal (Node *node) {
+  u32 str_id = cg->string_id++;
+  u32 len    = node->string_val.text.length;
+
+  String_Literal_Codes lit = Get_String_Literal_Codes (node, len);
+  u32 data_ptr = Emit_String_Literal_Data (str_id, len, lit.codes,
+                                           lit.elem_rep);
+
+  if (lit.out_of_range) {
+    Rep raise_bt = Pick_Bound_Rep (node->type);
+    Emit_Raise_And_Continue ("string literal value not in component subtype");
+    return Emit_Fat_Pointer (data_ptr, 1, (i128) len, raise_bt);
+  }
+
+  Emit_String_Component_Subtype_Checks (&lit, len);
+
+  Type_Bound  low        = Get_String_Low_Bound (node);
+  Type  *index_type = (Is_Array_Like (node->type) and
+                            node->type->array.index_count > 0)
+                             ? node->type->array.indices[0].index_type : NULL;
+  return Emit_Positional_Literal_Bounds (data_ptr, &low, len, index_type,
+                                         Pick_Bound_Rep (node->type));
+}
+
+Value Lower_Character_Literal (Node *node) {
+  i64 ch = 0;
+  if (node->symbol and node->symbol->kind == SYMBOL_LITERAL) {
+    ch = node->symbol->frame_offset;
+  } else if (node->string_val.text.length >= 2) {
+    ch = (unsigned char)node->string_val.text.data[1];
+
+    Type *etype = node->type;
+    while (etype and (etype->parent_type or etype->base_type))
+      etype = etype->parent_type ? etype->parent_type : etype->base_type;
+    if (etype and etype->kind == TYPE_ENUMERATION and
+      etype->enumeration.literals and etype->enumeration.literal_count > 0) {
+      i64 position = Find_Character_Position (etype, node->string_val.text.data[1]);
+      if (position >= 0) ch = position;
+    }
+  }
+  return Emit_Literal_Register (ch, node->type ? To_Rep (node->type)
+                                               : Make_Int_Rep (8, false));
+}
+
+Value Lower_Null_Literal (Node *node) {
+  if (Type_Needs_Fat_Pointer (node->type))
+    return Wrap (Emit_Null_Fat_Pointer (), REP_FAT);
+  return Wrap (Emit_Result ("inttoptr " PTR_INT_TYPE " 0 to ptr\n"),
+               REP_PTR);
+}
+
+Value Lower_Selected_Component (Node *node) {
+  Type *prefix_type = node->selected.prefix->type;
+
+  Prefix_View view = Get_Prefix_Record_View (prefix_type);
+  Type *record_type = view.view;
+
+  if (node->symbol and node->symbol->protected_owner and
+      node->symbol->kind == SYMBOL_FUNCTION)
+    return Lower_Call (node, node->symbol, (Node_List){ 0 });
+
+  if (Task_Unit_Of_Discriminant (node->symbol))
+    return Emit_Task_Discriminant_Value (
+      Emit_Task_Discriminant_Block_Of (
+        Emit_Task_Null_Checked (
+          Emit_Task_Control_Block_For_Prefix (node->selected.prefix),
+          node->selected.prefix)),
+      node->symbol);
+
+  if (not Is_Record (record_type)) {
+    if (not node->symbol)
+      Die (node->location, "Generate_Selected: '%.*s' not found in package",
+                   (int) node->selected.selector.length,
+                   node->selected.selector.data);
+    Node *name  = Identifier_New (node->selected.selector, node->symbol,
+                                  node->symbol->type, node->location);
+    Value named = Lower_Identifier (name);
+    node->accessibility_level_reg = name->accessibility_level_reg;
+    return named;
+  }
+
+  i32 slot = Find_Component_Slot (node, record_type);
+  if (slot < 0)
+    Die (node->location, "Generate_Selected: no component '%.*s' in record",
+                 (int) node->selected.selector.length,
+                 node->selected.selector.data);
+  Component_Info *component  = &record_type->record.components[slot];
+  Type      *field_type = component->component_type;
+
+  u32 base = Emit_Record_Prefix_Base (node->selected.prefix, view);
+  Emit_Variant_Present_Check (base, record_type, component);
+
+  if (Is_Array_Like (field_type) and Type_Needs_Fat_Pointer_Load (field_type)) {
+    u32 pointer = Emit_Record_Field_Ptr (base, record_type, (u32) slot,
+                                              component->byte_offset);
+    if (Component_Bounds_Depend_On_Discriminants (field_type))
+      return Emit_Disc_Dependent_Fat_Pointer (pointer, base, record_type,
+                                              field_type);
+    return Emit_Load_Fat_Pointer_From_Temp (pointer);
+  }
+
+  if (Is_Composite (field_type))
+    return Wrap (Emit_Record_Field_Ptr (base, record_type, (u32) slot,
+                                           component->byte_offset),
+                    To_Rep (field_type));
+
+  return Emit_Shared_Component_Load (base, record_type, (u32) slot,
+                                     Name_Shared_Access (node));
+}
+
+Value Lower_Binary_Operation (Node *node) {
+  Symbol *call_target = Unalias_Operation (node->symbol);
+
+  if (call_target and call_target->kind == SYMBOL_FUNCTION and
+    not call_target->is_predefined) {
+    Value result = Lower_Call (node, node->symbol, (Node_List){
+      .items = (Node *[]){ node->binary.left, node->binary.right },
+      .count = 2 });
+    if (node->binary.op == TK_NE and call_target->name.length == 1 and
+        call_target->name.data[0] == '=') {
+      u32 neg = Emit_Result ("xor %s %s, 1\n",
+            Spell_Rep (result.rep),  REG (result.reg));
+      return Wrap (neg, result.rep);
+    }
+    return result;
+  }
+
+  if (call_target and call_target != node->symbol and call_target->is_predefined) {
+    Token_Kind override = Token_From_Op_Name (call_target->name);
+    bool inequality_of_equality =
+      node->binary.op == TK_NE and override == TK_EQ;
+    if (override != TK_EOF and override != node->binary.op and
+        not inequality_of_equality) {
+      Node tmp  = *node;
+      tmp.binary.op    = override;
+      return Emit_Binary_Op_Predefined (&tmp);
+    }
+  }
+
+  return Emit_Binary_Op_Predefined (node);
+}
+
+Value Lower_Unary_Operation (Node *node) {
+  Symbol *peeled = Resolve_Subprogram_Rename (node->symbol);
+
+  if (peeled and peeled->kind == SYMBOL_FUNCTION and peeled->is_predefined and
+      node->symbol and node->symbol != peeled) {
+    Token_Kind override = Token_From_Op_Name (peeled->name);
+    if (override == TK_PLUS or override == TK_MINUS or
+        override == TK_ABS  or override == TK_NOT)
+      node->unary.op = override;
+  }
+
+  if (peeled and peeled->kind == SYMBOL_FUNCTION and
+    not peeled->is_predefined)
+    return Lower_Call (node, node->symbol, (Node_List){
+      .items = &node->unary.operand, .count = 1 });
+  Value operand_v = Lower_Expression (node->unary.operand);
+  u32 operand = operand_v.reg;
+  u32 t = Emit_Temp ();
+  Type *op_type_info = node->unary.operand->type;
+  Type *res_type = node->type ? node->type : op_type_info;
+  bool is_float = Is_Float_Representation (op_type_info);
+
+  Rep float_type = Pick_Float_Rep (op_type_info);
+
+  Rep unary_int_type = is_float ? Pick_Arith_Rep () : operand_v.rep;
+  Rep result_type = is_float ? float_type : unary_int_type;
+  switch (node->unary.op) {
+    case TK_MINUS:
+      if (is_float) {
+        Emit ("  %s = fsub %s 0.0, %s\n",  REG (t),  Spell_Rep (float_type),  REG (operand));
+      } else if (Is_Unsigned (res_type)) {
+        Rep arith = Modular_Arith_Rep (res_type, unary_int_type);
+        return Lower_Modular_Arithmetic (
+          TK_MINUS, Emit_Int_Const (0, arith).reg,
+          Emit_Convert (operand, unary_int_type, arith).reg,
+          arith, res_type);
+      } else {
+        t = Emit_Checked_Negation (operand, unary_int_type, res_type, node);
+      }
+      break;
+    case TK_PLUS:
+      return operand_v;
+    case TK_NOT:
+      {
+        if (Is_Unsigned (res_type)) {
+          result_type = To_Rep (res_type);
+          operand     = Emit_Convert (operand, unary_int_type, result_type).reg;
+          Emit ("  %s = sub %s %s, %s  ; modular NOT\n",
+             REG (t),  Spell_Rep (result_type),  Spell_Modular_Top (res_type),
+             REG (operand));
+        } else if (Is_Boolean_Array (res_type)) {
+          if (Rep_Is_Fat_Pointer (operand_v.rep))
+            return Emit_Bool_Array_Op_Fat (operand, 0, true, res_type, "xor");
+          return Emit_Bool_Array_Op (operand, 0, true, res_type, "xor");
+
+        } else {
+          Rep op_type = operand_v.rep;
+          operand = Emit_Convert (operand, op_type, Make_Int_Rep (1, false)).reg;
+          if (Rep_Is_Int (op_type) and Get_Bits (op_type) == 1) {
+            Emit ("  %s = xor i1 %s, 1\n",  REG (t),  REG (operand));
+          } else {
+            u32 flipped = Emit_Result ("xor i1 %s, 1\n",  REG (operand));
+            Emit ("  %s = zext i1 %s to %s\n",  REG (t),  REG (flipped),  Spell_Rep (op_type));
+          }
+        }
+      }
+      break;
+    case TK_ABS:
+      {
+        if (not is_float and Rep_Is_Int (unary_int_type) and
+            (unary_int_type.is_unsigned or Is_Unsigned (res_type))) {
+          Emit ("  %s = add %s 0, %s\n",
+             REG (t),  Spell_Rep (result_type),  REG (operand));
+          break;
+        }
+        u32 neg;
+        I1  cmp;
+        if (is_float) {
+          neg = Emit_Result ("fsub %s 0.0, %s\n",  Spell_Rep (float_type),  REG (operand));
+          cmp = Emit_Fcmp_Zero ("olt", float_type, operand);
+        } else {
+          neg = Emit_Checked_Negation (operand, unary_int_type, res_type, node);
+          cmp = Emit_Icmp_Const ("slt", unary_int_type, operand, 0);
+        }
+        Emit ("  %s = select i1 %s, %s %s, %s %s\n",
+           REG (t),  REG (cmp.reg),  Spell_Rep (result_type),  REG (neg),
+               Spell_Rep (result_type),  REG (operand));
+      }
+      break;
+
+    case TK_ALL:
+      {
+        Emit_Access_Check (Wrap_As (operand, node->unary.operand->type),
+                           node->unary.operand->type);
+        Type *designated = node->type;
+        if (not designated and node->unary.operand and Is_Access (node->unary.operand->type))
+          designated = node->unary.operand->type->access.designated_type;
+
+        if (Is_Composite (designated)) {
+          Rep deref_rep = Type_Needs_Fat_Pointer (node->unary.operand->type)
+                             ? REP_FAT : To_Rep (designated);
+          return Wrap (operand, deref_rep);
+        }
+
+        Rep type_rep = designated ? To_Rep (designated) : Pick_Arith_Rep ();
+        Shared_Access_Kind shared =
+          Shared_Access_For_Rep (Type_Shared_Access (designated), type_rep);
+        Emit ("  %s = load %s%s, ptr %s%s  ; .ALL dereference\n",
+           REG (t),  Shared_Access_Property_Table[shared].qualifier,
+           Spell_Rep (type_rep),  REG (operand),
+           Shared_Access_Ordering (shared, type_rep));
+        result_type = type_rep;
+
+      }
+      break;
+    default:
+      fprintf (stderr, "internal error: unhandled unary operator %d in codegen\n",
+          node->unary.op);
+      abort ();
+  }
+  return Wrap (t, result_type);
+}
+
+Value Lower_Aggregate (Node *node) {
+  bool saved_rows_slide = cg->agg_dimension_rows_slide;
+  Type *agg_type = node->type;
+  bool is_array = agg_type and Is_Array_Like (agg_type);
+  cg->agg_dimension_rows_slide = cg->in_assignment_rhs and is_array and
+    (cg->in_agg_component == 0 or
+     (agg_type->array.is_dimension_row and saved_rows_slide));
+  Value result = Lower_Aggregate_Body (node);
+  cg->agg_dimension_rows_slide = saved_rows_slide;
+  return result;
+}
+
+Value Lower_Qualified_Expression (Node *node) {
+  bool saved_in_qualified = cg->in_qualified_expr;
+  cg->in_qualified_expr = true;
+  Value result = Lower_Expression (node->qualified.expression);
+  cg->in_qualified_expr = saved_in_qualified;
+
+  Type *src_type = node->qualified.expression ? node->qualified.expression->type : NULL;
+  Type *dst_type = node->qualified.subtype_mark ? node->qualified.subtype_mark->type : NULL;
+  if (not dst_type) return result;
+  result       = Coerce_Real_To_Fixed (result, dst_type, To_Rep (dst_type));
+  Rep src_llvm = result.rep;
+
+  if (Has_Scalar_Representation (dst_type)) {
+    Emit_Constraint_Check ((Value){ result.reg, src_llvm }, dst_type,
+                           Known_Value_Subtype (node->qualified.expression));
+  }
+
+  if (Is_Record (dst_type) and src_type)
+    Emit_Qualified_Disc_Checks (result.reg, dst_type);
+
+  if (Is_Constrained_Array (dst_type) and Is_Array_Like (src_type) and
+      Rep_Is_Fat_Pointer (src_llvm) and
+      dst_type->array.index_count == src_type->array.index_count)
+    Emit_Qualified_Array_Bounds_Checks (result.reg, dst_type);
+
+  if (not Rep_Is_Fat_Pointer (src_llvm))
+    Emit_Qualified_Aggregate_Bounds_Check (node->qualified.expression, dst_type);
+
+  if (Is_Access (dst_type))
+    Emit_Access_Subtype_Constraint_Check (result.reg, src_llvm, dst_type,
+      "qualified expr access constraint");
+
+  if (src_type and (src_type != dst_type or Is_Array_Like (dst_type))) {
+    Rep dst_llvm = To_Rep (dst_type);
+    if (not Reps_Equal (src_llvm, dst_llvm)) {
+      result = (Is_Array_Like (src_type) and
+                Rep_Is_Fat_Pointer (dst_llvm) and
+                not Rep_Is_Fat_Pointer (src_llvm))
+                 ? Emit_Fat_Pointer_For_Lvalue (result.reg, src_type)
+                 : Emit_Convert (result.reg, src_llvm, dst_llvm);
+    }
+  }
+
+  Emit_Predicate_Check (result, dst_type, dst_type);
+  return result;
+}
+
+Value Lower_Allocator (Node *node) {
+  Type *access_type = node->type;
+  if (not access_type)
+    Die (node->location,
+                 "Generate_Allocator: allocator has no access type");
+
+  u32 coextension_owner       = cg->coextension_owner_depth;
+  cg->coextension_owner_depth = 0;
+
+  Type   *allocator_subtype = Get_Written_Subtype (node);
+  Type   *target_subtype    = Get_Designated (access_type);
+  Type   *created_subtype   =
+    Derive_Created_Subtype (allocator_subtype, target_subtype);
+  Node *initial_value     = node->allocator.expression;
+  Rep     work              = Pick_Size_Rep ();
+  if (cg->secondary_stack_depth > 0)
+    Allocator_Component_Rides_The_Secondary_Stack (node, true);
+  bool         is_fat_pointer    = Type_Needs_Fat_Pointer (access_type);
+  bool elaborates_its_subtype = Allocator_Elaborates_Its_Subtype (node) and
+                                created_subtype == allocator_subtype;
+  if (elaborates_its_subtype)
+    Elaborate_Allocator_Constraint (created_subtype);
+
+  Emit_Access_Designated_Subtype_Compatibility (allocator_subtype);
+  Region made_in = Region_Allocated_In (access_type);
+  Result_Bound value_bound =
+    Bound_Of_An_Allocated_Value (node, initial_value, made_in);
+  if (not is_fat_pointer and not initial_value)
+    Emit_Allocated_Array_Bound_Agreement (node, allocator_subtype, target_subtype);
+
+  bool collected   = Collection_Head_Of (access_type) != NULL or
+                     node->allocator.handed_over;
+  bool of_the_call = not collected and
+                     Allocator_Belongs_To_The_Call (node);
+  char master_argument[OPERAND_MAX];
+  u32  call_master = Spell_Allocator_Master (created_subtype, access_type,
+                                             of_the_call, master_argument);
+
+  if (is_fat_pointer and initial_value and
+      Is_Array_Like (initial_value->type)) {
+    Rep   bound_rep    = Pick_Bound_Rep (created_subtype);
+    Type *value_type   = initial_value->type;
+    Build_Target outer = cg->build_target;
+    cg->build_target   = (Build_Target){
+      .heap_for       = Needs_Finalization (created_subtype)
+                          ? NULL : Allocated_Aggregate_Of (initial_value),
+      .heap_access    = access_type,
+      .heap_collected = collected };
+    u32 nesting        = cg->in_agg_component;
+    cg->in_agg_component = 0;
+    Value value        =
+      Lower_Bounded_Expression (initial_value, value_bound);
+    cg->in_agg_component = nesting;
+    u32 heap_bounds    = cg->build_target.taken
+                           ? cg->build_target.heap_block : 0;
+    cg->build_target   = outer;
+    Emit_Allocated_Value_Accessibility_Check (initial_value, access_type,
+                                              value_bound);
+    Emit_Predicate_Check (value, value_type, target_subtype);
+    bool       value_is_fat = Rep_Is_Fat_Pointer (value.rep);
+
+    Allocated_Array_Plan plan = Plan_Allocated_Array (
+      created_subtype, value_type, value_is_fat, value.reg,
+      bound_rep, work);
+    if (heap_bounds) {
+      u32 built = Emit_Data_Past_The_Bounds (access_type, heap_bounds);
+      if (of_the_call)
+        Register_Allocated_For_The_Call (
+          created_subtype, built, heap_bounds,
+          Emit_Extend_To_I64 (plan.elements, work).reg, initial_value, 0);
+      cg->coextension_owner_depth = coextension_owner;
+      return Emit_Fat_Alloc_Return (built, heap_bounds, plan.bounds.low,
+                                    plan.bounds.high,
+                                    plan.bounds.dimension_count,
+                                    bound_rep, target_subtype);
+    }
+    u32 copied   = Emit_Extend_To_I64 (
+      Emit_Array_Storage_Bytes (value_type, plan.elements, work), work).reg;
+    u32 source   = Emit_Array_Value_Base (value);
+    bool held_by_a_value = Is_Value_Discriminant_Type (access_type);
+    bool finalized       = collected or of_the_call or held_by_a_value;
+    u32 elements = finalized
+      ? Emit_Extend_To_I64 (plan.elements, work).reg : 0;
+
+    u32 bounds  = Emit_Allocated_Bounds_And_Data (access_type,
+                                                  plan.reserved, collected);
+    u32 address = Emit_Data_Past_The_Bounds (access_type, bounds);
+    Emit_Memcpy (address, source, copied);
+    if (finalized and Needs_Finalization (created_subtype) and
+        not (held_by_a_value and Adopt_Anonymous_Controlled_Object (source)))
+      Emit_Controlled_Elements (created_subtype, address, elements,
+                                CONTROLLED_ADJUST);
+    if (of_the_call)
+      Register_Allocated_For_The_Call (created_subtype, address, bounds,
+                                       elements, initial_value, 0);
+    cg->coextension_owner_depth = coextension_owner;
+    return Emit_Fat_Alloc_Return (address, bounds, plan.bounds.low,
+                                  plan.bounds.high,
+                                  plan.bounds.dimension_count, bound_rep,
+                                  target_subtype);
+  }
+
+  if (is_fat_pointer and not initial_value and
+      Is_Array_Like (created_subtype) and
+      created_subtype->array.index_count > 0) {
+    Rep bound_rep = Pick_Bound_Rep (created_subtype);
+    Allocated_Array_Plan plan = Plan_Allocated_Array (
+      created_subtype, created_subtype, false, 0, bound_rep, work);
+    u32 bounds   = Emit_Allocated_Bounds_And_Data (access_type,
+                                                   plan.reserved, collected);
+    u32 address  = Emit_Data_Past_The_Bounds (access_type, bounds);
+    u32 elements = Emit_Extend_To_I64 (plan.elements, work).reg;
+
+    Emit_Implicit_Initial_Value (address, created_subtype, elements,
+                                 plan.reserved);
+    Emit_Controlled_Elements (created_subtype, address, elements,
+                              CONTROLLED_INITIALIZE);
+    if (of_the_call)
+      Register_Allocated_For_The_Call (created_subtype, address, bounds,
+                                       elements, NULL, call_master);
+    Emit_Created_Task_Activation (
+      created_subtype->array.element_type, address, plan.elements,
+      (u32) Measure_Element_Storage (created_subtype),
+      master_argument);
+
+    cg->coextension_owner_depth = coextension_owner;
+    Value made = Emit_Fat_Alloc_Return (address, bounds, plan.bounds.low,
+                                        plan.bounds.high,
+                                        plan.bounds.dimension_count,
+                                        bound_rep, target_subtype);
+    if (Has_Component_Defaults (created_subtype))
+      Emit_Predicate_Check (made, created_subtype, allocator_subtype);
+    return made;
+  }
+
+  Value value     = { 0 };
+  u32   owned_bit = 0;
+  u64   owned     = Coextension_Mask_For (created_subtype, initial_value,
+                                          &owned_bit);
+  u32   address   = 0;
+  bool  in_place  = initial_value and
+    Allocated_Object_Is_Built_In_Place (created_subtype, collected);
+  if (in_place) {
+    Freeze_Disc_Constraint_Preeval (created_subtype);
+    address = Emit_Collected_Allocate (
+      access_type, created_subtype,
+      Emit_Allocated_Byte_Count (created_subtype), collected, owned);
+    Result_Bound bound = Push_Result_Level_Bound (value_bound);
+    value = Lower_Expression_Into (initial_value, (Build_Target){
+      .address = address, .type = created_subtype }, NULL);
+    Pop_Result_Level_Bound (bound);
+  } else if (initial_value) {
+    Build_Target outer = cg->build_target;
+    cg->build_target   = (Build_Target){
+      .heap_for       = Is_Record (created_subtype) and
+                        not created_subtype->record.has_disc_constraints and
+                        not Needs_Finalization (created_subtype) and
+                        not Has_Task_Component (created_subtype)
+                          ? Allocated_Aggregate_Of (initial_value) : NULL,
+      .heap_access    = access_type,
+      .heap_created   = created_subtype,
+      .heap_owned     = owned,
+      .heap_collected = collected };
+    u32 nesting          = cg->in_agg_component;
+    cg->in_agg_component = 0;
+    value = Lower_Bounded_Expression (initial_value, value_bound);
+    cg->in_agg_component = nesting;
+    if (cg->build_target.taken) address = cg->build_target.heap_block;
+    cg->build_target   = outer;
+    in_place           = address != 0;
+  }
+  if (initial_value) {
+    Emit_Allocated_Value_Accessibility_Check (initial_value, access_type,
+                                              value_bound);
+    if (Has_Scalar_Representation (allocator_subtype))
+      Emit_Constraint_Check (value, allocator_subtype,
+                             Known_Value_Subtype (initial_value));
+    Emit_Access_Designated_Disc_Check (value.reg, value.rep, allocator_subtype);
+    if (not Rep_Is_Fat_Pointer (value.rep))
+      Emit_Qualified_Aggregate_Bounds_Check (initial_value, allocator_subtype);
+    Emit_Allocated_Value_Bound_Agreement (value, initial_value->type,
+                                          target_subtype);
+    if (created_subtype != target_subtype)
+      Emit_Predicate_Check (value, initial_value->type, target_subtype);
+  }
+
+  u32 byte_count = 0;
+  if (not in_place) {
+    Freeze_Disc_Constraint_Preeval (created_subtype);
+    u32 given_size = (initial_value and not Rep_Is_Fat_Pointer (value.rep))
+      ? Emit_Disc_Record_Instance_Size (created_subtype, value.reg,
+                                        Pick_Size_Rep ())
+      : 0;
+    byte_count = given_size ? given_size
+                            : Emit_Allocated_Byte_Count (created_subtype);
+    address    = Emit_Collected_Allocate (access_type, created_subtype,
+                                          byte_count, collected, owned);
+  }
+  Emit_Allocated_Coextensions_Handed_Over (access_type, collected, address,
+                                           initial_value);
+
+  if (in_place) {
+    Emit_Predicate_Check (value, initial_value->type, created_subtype);
+    Emit_Access_Designated_Disc_Check (value.reg, value.rep, target_subtype);
+  } else if (initial_value) {
+    Emit_Predicate_Check (value, initial_value->type, created_subtype);
+    Emit_Transfer_Value (View_Of_Address (address, created_subtype), value,
+                         initial_value->type, initial_value,
+                         TRANSFER_INITIALIZE_KIND);
+    Emit_Access_Designated_Disc_Check (value.reg, value.rep, target_subtype);
+  } else {
+    i128 elements = Is_Array_Like (created_subtype)
+                      ? Count_Elements (created_subtype) : 0;
+    Emit_Implicit_Initial_Value (
+      address, created_subtype,
+      elements > 0 ? Emit_Int_Const (elements, Pick_Size_Rep ()).reg : 0,
+      byte_count);
+    Emit_Controlled_Op (created_subtype, address, CONTROLLED_INITIALIZE);
+    if (Is_Composite (allocator_subtype) and
+        Has_Component_Defaults (allocator_subtype))
+      Emit_Predicate_Check (Wrap (address, REP_PTR), created_subtype,
+                            allocator_subtype);
+  }
+
+  if (of_the_call)
+    Register_Allocated_For_The_Call (created_subtype, address, address, 0,
+                                     initial_value, call_master);
+  Emit_Allocated_Object_Start (created_subtype, address, master_argument);
+  Emit_Tag_Owned_Seats (created_subtype, address, initial_value);
+
+  if (Is_Record (target_subtype) and
+      target_subtype->record.has_disc_constraints and
+      (initial_value or (Is_Record (allocator_subtype) and
+                         allocator_subtype->record.has_discriminants)))
+    Emit_Disc_Match_Checks (target_subtype, address,
+                            "allocator disc constraint");
+
+  if (elaborates_its_subtype)
+    Release_Allocator_Constraint (created_subtype);
+  cg->coextension_owner_depth = coextension_owner;
+  return Wrap (address, To_Rep (access_type));
 }
 
 Value Lower_Expression_Body (Node *node) {
   switch (node->kind) {
-    case NK_INTEGER:    {
-      const Big_Integer *big = node->integer_lit.big_value;
-      i128 value = (i128) node->integer_lit.value;
-      u128 wide;
-      if (big and not Big_Integer_To_Int128 (big, &value) and
-          Big_Integer_To_Uint128 (big, &wide))
-        return Emit_Literal_Register ((i128) wide, Make_Int_Rep (128, false));
-      return Emit_Literal_Register (
-        value, Universal_Integer_Literal_Rep (value, node->type));
-    }
-    case NK_REAL:       {
-      Rep rep = Make_Float_Rep (64);
-      return Wrap (Emit_Constant_Register (Make_Float_Operand (node->real_lit.value, rep)),
-                      rep);
-    }
-    case NK_STRING:     {
-      u32 str_id = cg->string_id++;
-      u32 len    = node->string_val.text.length;
-
-      String_Literal_Codes lit = Get_String_Literal_Codes (node, len);
-      u32 data_ptr = Emit_String_Literal_Data (str_id, len, lit.codes,
-                                               lit.elem_rep);
-
-      if (lit.out_of_range) {
-        Rep raise_bt = Pick_Bound_Rep (node->type);
-        Emit_Raise_And_Continue ("string literal value not in component subtype");
-        return Emit_Fat_Pointer (data_ptr, 1, (i128) len, raise_bt);
-      }
-
-      Emit_String_Component_Subtype_Checks (&lit, len);
-
-      Type_Bound  low        = Get_String_Low_Bound (node);
-      Type  *index_type = (Is_Array_Like (node->type) and
-                                node->type->array.index_count > 0)
-                                 ? node->type->array.indices[0].index_type : NULL;
-      return Emit_Positional_Literal_Bounds (data_ptr, &low, len, index_type,
-                                             Pick_Bound_Rep (node->type));
-    }
-    case NK_CHARACTER:  {
-      i64 ch = 0;
-      if (node->symbol and node->symbol->kind == SYMBOL_LITERAL) {
-        ch = node->symbol->frame_offset;
-      } else if (node->string_val.text.length >= 2) {
-        ch = (unsigned char)node->string_val.text.data[1];
-
-        Type *etype = node->type;
-        while (etype and (etype->parent_type or etype->base_type))
-          etype = etype->parent_type ? etype->parent_type : etype->base_type;
-        if (etype and etype->kind == TYPE_ENUMERATION and
-          etype->enumeration.literals and etype->enumeration.literal_count > 0) {
-          i64 position = Find_Character_Position (etype, node->string_val.text.data[1]);
-          if (position >= 0) ch = position;
-        }
-      }
-      return Emit_Literal_Register (ch, node->type ? To_Rep (node->type)
-                                                   : Make_Int_Rep (8, false)); }
-    case NK_NULL:
-      if (Type_Needs_Fat_Pointer (node->type))
-        return Wrap (Emit_Null_Fat_Pointer (), REP_FAT);
-      return Wrap (Emit_Result ("inttoptr " PTR_INT_TYPE " 0 to ptr\n"),
-                   REP_PTR);
-    case NK_IF_EXPR:    return Lower_If_Expression (node);
-    case NK_CASE_EXPR:  return Lower_Case_Expression (node);
-    case NK_QUANTIFIED: return Lower_Quantified_Expression (node);
-    case NK_REDUCTION:  return Lower_Reduction_Expression (node);
-    case NK_DECLARE_EXPR:    return Lower_Declare_Expression (node);
-    case NK_RAISE_EXPR:      return Lower_Raise_Expression (node);
-    case NK_DELTA_AGGREGATE: return Lower_Delta_Aggregate (node);
-    case NK_IDENTIFIER: return Lower_Identifier (node);
-    case NK_SELECTED:   {
-      Type *prefix_type = node->selected.prefix->type;
-
-      Prefix_View view = Get_Prefix_Record_View (prefix_type);
-      Type *record_type = view.view;
-
-      if (node->symbol and node->symbol->protected_owner and
-          node->symbol->kind == SYMBOL_FUNCTION)
-        return Lower_Call (node, node->symbol, (Node_List){ 0 });
-
-      if (Task_Unit_Of_Discriminant (node->symbol))
-        return Emit_Task_Discriminant_Value (
-          Emit_Task_Discriminant_Block_Of (
-            Emit_Task_Null_Checked (
-              Emit_Task_Control_Block_For_Prefix (node->selected.prefix),
-              node->selected.prefix)),
-          node->symbol);
-
-      if (not Is_Record (record_type)) {
-        if (not node->symbol)
-          Die (node->location, "Generate_Selected: '%.*s' not found in package",
-                       (int) node->selected.selector.length,
-                       node->selected.selector.data);
-        Node *name  = Identifier_New (node->selected.selector, node->symbol,
-                                      node->symbol->type, node->location);
-        Value named = Lower_Identifier (name);
-        node->accessibility_level_reg = name->accessibility_level_reg;
-        return named;
-      }
-
-      i32 slot = Find_Component_Slot (node, record_type);
-      if (slot < 0)
-        Die (node->location, "Generate_Selected: no component '%.*s' in record",
-                     (int) node->selected.selector.length,
-                     node->selected.selector.data);
-      Component_Info *component  = &record_type->record.components[slot];
-      Type      *field_type = component->component_type;
-
-      u32 base = Emit_Record_Prefix_Base (node->selected.prefix, view);
-      Emit_Variant_Present_Check (base, record_type, component);
-
-      if (Is_Array_Like (field_type) and Type_Needs_Fat_Pointer_Load (field_type)) {
-        u32 pointer = Emit_Record_Field_Ptr (base, record_type, (u32) slot,
-                                                  component->byte_offset);
-        if (Component_Bounds_Depend_On_Discriminants (field_type))
-          return Emit_Disc_Dependent_Fat_Pointer (pointer, base, record_type,
-                                                  field_type);
-        return Emit_Load_Fat_Pointer_From_Temp (pointer);
-      }
-
-      if (Is_Composite (field_type))
-        return Wrap (Emit_Record_Field_Ptr (base, record_type, (u32) slot,
-                                               component->byte_offset),
-                        To_Rep (field_type));
-
-      return Emit_Shared_Component_Load (base, record_type, (u32) slot,
-                                         Name_Shared_Access (node));
-    }
-    case NK_ATTRIBUTE:  return Lower_Attribute (node);
-    case NK_BINARY_OP:  {
-      Symbol *call_target = Unalias_Operation (node->symbol);
-
-      if (call_target and call_target->kind == SYMBOL_FUNCTION and
-        not call_target->is_predefined) {
-        Value result = Lower_Call (node, node->symbol, (Node_List){
-          .items = (Node *[]){ node->binary.left, node->binary.right },
-          .count = 2 });
-        if (node->binary.op == TK_NE and call_target->name.length == 1 and
-            call_target->name.data[0] == '=') {
-          u32 neg = Emit_Result ("xor %s %s, 1\n",
-                Spell_Rep (result.rep),  REG (result.reg));
-          return Wrap (neg, result.rep);
-        }
-        return result;
-      }
-
-      if (call_target and call_target != node->symbol and call_target->is_predefined) {
-        Token_Kind override = Token_From_Op_Name (call_target->name);
-        bool inequality_of_equality =
-          node->binary.op == TK_NE and override == TK_EQ;
-        if (override != TK_EOF and override != node->binary.op and
-            not inequality_of_equality) {
-          Node tmp  = *node;
-          tmp.binary.op    = override;
-          return Emit_Binary_Op_Predefined (&tmp);
-        }
-      }
-
-      return Emit_Binary_Op_Predefined (node);
-    }
-    case NK_UNARY_OP:   {
-      Symbol *peeled = Resolve_Subprogram_Rename (node->symbol);
-
-      if (peeled and peeled->kind == SYMBOL_FUNCTION and peeled->is_predefined and
-          node->symbol and node->symbol != peeled) {
-        Token_Kind override = Token_From_Op_Name (peeled->name);
-        if (override == TK_PLUS or override == TK_MINUS or
-            override == TK_ABS  or override == TK_NOT)
-          node->unary.op = override;
-      }
-
-      if (peeled and peeled->kind == SYMBOL_FUNCTION and
-        not peeled->is_predefined)
-        return Lower_Call (node, node->symbol, (Node_List){
-          .items = &node->unary.operand, .count = 1 });
-      Value operand_v = Lower_Expression (node->unary.operand);
-      u32 operand = operand_v.reg;
-      u32 t = Emit_Temp ();
-      Type *op_type_info = node->unary.operand->type;
-      Type *res_type = node->type ? node->type : op_type_info;
-      bool is_float = Is_Float_Representation (op_type_info);
-
-      Rep float_type = Pick_Float_Rep (op_type_info);
-
-      Rep unary_int_type = is_float ? Pick_Arith_Rep () : operand_v.rep;
-      Rep result_type = is_float ? float_type : unary_int_type;
-      switch (node->unary.op) {
-        case TK_MINUS:
-          if (is_float) {
-            Emit ("  %s = fsub %s 0.0, %s\n",  REG (t),  Spell_Rep (float_type),  REG (operand));
-          } else if (Is_Unsigned (res_type)) {
-            Rep arith = Modular_Arith_Rep (res_type, unary_int_type);
-            return Lower_Modular_Arithmetic (
-              TK_MINUS, Emit_Int_Const (0, arith).reg,
-              Emit_Convert (operand, unary_int_type, arith).reg,
-              arith, res_type);
-          } else {
-            t = Emit_Checked_Negation (operand, unary_int_type, res_type, node);
-          }
-          break;
-        case TK_PLUS:
-          return operand_v;
-        case TK_NOT:
-          {
-            if (Is_Unsigned (res_type)) {
-              result_type = To_Rep (res_type);
-              operand     = Emit_Convert (operand, unary_int_type, result_type).reg;
-              Emit ("  %s = sub %s %s, %s  ; modular NOT\n",
-                 REG (t),  Spell_Rep (result_type),  Spell_Modular_Top (res_type),
-                 REG (operand));
-            } else if (Is_Boolean_Array (res_type)) {
-              if (Rep_Is_Fat_Pointer (operand_v.rep))
-                return Emit_Bool_Array_Op_Fat (operand, 0, true, res_type, "xor");
-              return Emit_Bool_Array_Op (operand, 0, true, res_type, "xor");
-
-            } else {
-              Rep op_type = operand_v.rep;
-              operand = Emit_Convert (operand, op_type, Make_Int_Rep (1, false)).reg;
-              if (Rep_Is_Int (op_type) and Get_Bits (op_type) == 1) {
-                Emit ("  %s = xor i1 %s, 1\n",  REG (t),  REG (operand));
-              } else {
-                u32 flipped = Emit_Result ("xor i1 %s, 1\n",  REG (operand));
-                Emit ("  %s = zext i1 %s to %s\n",  REG (t),  REG (flipped),  Spell_Rep (op_type));
-              }
-            }
-          }
-          break;
-        case TK_ABS:
-          {
-            if (not is_float and Rep_Is_Int (unary_int_type) and
-                (unary_int_type.is_unsigned or Is_Unsigned (res_type))) {
-              Emit ("  %s = add %s 0, %s\n",
-                 REG (t),  Spell_Rep (result_type),  REG (operand));
-              break;
-            }
-            u32 neg;
-            I1  cmp;
-            if (is_float) {
-              neg = Emit_Result ("fsub %s 0.0, %s\n",  Spell_Rep (float_type),  REG (operand));
-              cmp = Emit_Fcmp_Zero ("olt", float_type, operand);
-            } else {
-              neg = Emit_Checked_Negation (operand, unary_int_type, res_type, node);
-              cmp = Emit_Icmp_Const ("slt", unary_int_type, operand, 0);
-            }
-            Emit ("  %s = select i1 %s, %s %s, %s %s\n",
-               REG (t),  REG (cmp.reg),  Spell_Rep (result_type),  REG (neg),
-                   Spell_Rep (result_type),  REG (operand));
-          }
-          break;
-
-        case TK_ALL:
-          {
-            Emit_Access_Check (Wrap_As (operand, node->unary.operand->type),
-                               node->unary.operand->type);
-            Type *designated = node->type;
-            if (not designated and node->unary.operand and Is_Access (node->unary.operand->type))
-              designated = node->unary.operand->type->access.designated_type;
-
-            if (Is_Composite (designated)) {
-              Rep deref_rep = Type_Needs_Fat_Pointer (node->unary.operand->type)
-                                 ? REP_FAT : To_Rep (designated);
-              return Wrap (operand, deref_rep);
-            }
-
-            Rep type_rep = designated ? To_Rep (designated) : Pick_Arith_Rep ();
-            Shared_Access_Kind shared =
-              Shared_Access_For_Rep (Type_Shared_Access (designated), type_rep);
-            Emit ("  %s = load %s%s, ptr %s%s  ; .ALL dereference\n",
-               REG (t),  Shared_Access_Property_Table[shared].qualifier,
-               Spell_Rep (type_rep),  REG (operand),
-               Shared_Access_Ordering (shared, type_rep));
-            result_type = type_rep;
-
-          }
-          break;
-        default:
-          fprintf (stderr, "internal error: unhandled unary operator %d in codegen\n",
-              node->unary.op);
-          abort ();
-      }
-      return Wrap (t, result_type);
-    }
-    case NK_APPLY:      return Lower_Apply (node);
-    case NK_AGGREGATE:  {
-      bool saved_rows_slide = cg->agg_dimension_rows_slide;
-      Type *agg_type = node->type;
-      bool is_array = agg_type and Is_Array_Like (agg_type);
-      cg->agg_dimension_rows_slide = cg->in_assignment_rhs and is_array and
-        (cg->in_agg_component == 0 or
-         (agg_type->array.is_dimension_row and saved_rows_slide));
-      Value result = Lower_Aggregate_Body (node);
-      cg->agg_dimension_rows_slide = saved_rows_slide;
-      return result;
-    }
-    case NK_QUALIFIED:  {
-      bool saved_in_qualified = cg->in_qualified_expr;
-      cg->in_qualified_expr = true;
-      Value result = Lower_Expression (node->qualified.expression);
-      cg->in_qualified_expr = saved_in_qualified;
-
-      Type *src_type = node->qualified.expression ? node->qualified.expression->type : NULL;
-      Type *dst_type = node->qualified.subtype_mark ? node->qualified.subtype_mark->type : NULL;
-      if (not dst_type) return result;
-      result       = Coerce_Real_To_Fixed (result, dst_type, To_Rep (dst_type));
-      Rep src_llvm = result.rep;
-
-      if (Has_Scalar_Representation (dst_type)) {
-        Emit_Constraint_Check ((Value){ result.reg, src_llvm }, dst_type,
-                               Known_Value_Subtype (node->qualified.expression));
-      }
-
-      if (Is_Record (dst_type) and src_type)
-        Emit_Qualified_Disc_Checks (result.reg, dst_type);
-
-      if (Is_Constrained_Array (dst_type) and Is_Array_Like (src_type) and
-          Rep_Is_Fat_Pointer (src_llvm) and
-          dst_type->array.index_count == src_type->array.index_count)
-        Emit_Qualified_Array_Bounds_Checks (result.reg, dst_type);
-
-      if (not Rep_Is_Fat_Pointer (src_llvm))
-        Emit_Qualified_Aggregate_Bounds_Check (node->qualified.expression, dst_type);
-
-      if (Is_Access (dst_type))
-        Emit_Access_Subtype_Constraint_Check (result.reg, src_llvm, dst_type,
-          "qualified expr access constraint");
-
-      if (src_type and (src_type != dst_type or Is_Array_Like (dst_type))) {
-        Rep dst_llvm = To_Rep (dst_type);
-        if (not Reps_Equal (src_llvm, dst_llvm)) {
-          result = (Is_Array_Like (src_type) and
-                    Rep_Is_Fat_Pointer (dst_llvm) and
-                    not Rep_Is_Fat_Pointer (src_llvm))
-                     ? Emit_Fat_Pointer_For_Lvalue (result.reg, src_type)
-                     : Emit_Convert (result.reg, src_llvm, dst_llvm);
-        }
-      }
-
-      Emit_Predicate_Check (result, dst_type, dst_type);
-      return result;
-    }
-    case NK_ALLOCATOR:  {
-      Type *access_type = node->type;
-      if (not access_type)
-        Die (node->location,
-                     "Generate_Allocator: allocator has no access type");
-
-      u32 coextension_owner       = cg->coextension_owner_depth;
-      cg->coextension_owner_depth = 0;
-
-      Type   *allocator_subtype = Get_Written_Subtype (node);
-      Type   *target_subtype    = Get_Designated (access_type);
-      Type   *created_subtype   =
-        Derive_Created_Subtype (allocator_subtype, target_subtype);
-      Node *initial_value     = node->allocator.expression;
-      Rep     work              = Pick_Size_Rep ();
-      if (cg->secondary_stack_depth > 0)
-        Allocator_Component_Rides_The_Secondary_Stack (node, true);
-      bool         is_fat_pointer    = Type_Needs_Fat_Pointer (access_type);
-      bool elaborates_its_subtype = Allocator_Elaborates_Its_Subtype (node) and
-                                    created_subtype == allocator_subtype;
-      if (elaborates_its_subtype)
-        Elaborate_Allocator_Constraint (created_subtype);
-
-      Emit_Access_Designated_Subtype_Compatibility (allocator_subtype);
-      Region made_in = Region_Allocated_In (access_type);
-      Result_Bound value_bound =
-        Bound_Of_An_Allocated_Value (node, initial_value, made_in);
-      if (not is_fat_pointer and not initial_value)
-        Emit_Allocated_Array_Bound_Agreement (node, allocator_subtype, target_subtype);
-
-      bool collected   = Collection_Head_Of (access_type) != NULL or
-                         node->allocator.handed_over;
-      bool of_the_call = not collected and
-                         Allocator_Belongs_To_The_Call (node);
-      char master_argument[OPERAND_MAX];
-      u32  call_master = Spell_Allocator_Master (created_subtype, access_type,
-                                                 of_the_call, master_argument);
-
-      if (is_fat_pointer and initial_value and
-          Is_Array_Like (initial_value->type)) {
-        Rep   bound_rep    = Pick_Bound_Rep (created_subtype);
-        Type *value_type   = initial_value->type;
-        Build_Target outer = cg->build_target;
-        cg->build_target   = (Build_Target){
-          .heap_for       = Needs_Finalization (created_subtype)
-                              ? NULL : Allocated_Aggregate_Of (initial_value),
-          .heap_access    = access_type,
-          .heap_collected = collected };
-        u32 nesting        = cg->in_agg_component;
-        cg->in_agg_component = 0;
-        Value value        =
-          Lower_Bounded_Expression (initial_value, value_bound);
-        cg->in_agg_component = nesting;
-        u32 heap_bounds    = cg->build_target.taken
-                               ? cg->build_target.heap_block : 0;
-        cg->build_target   = outer;
-        Emit_Allocated_Value_Accessibility_Check (initial_value, access_type,
-                                                  value_bound);
-        Emit_Predicate_Check (value, value_type, target_subtype);
-        bool       value_is_fat = Rep_Is_Fat_Pointer (value.rep);
-
-        Allocated_Array_Plan plan = Plan_Allocated_Array (
-          created_subtype, value_type, value_is_fat, value.reg,
-          bound_rep, work);
-        if (heap_bounds) {
-          u32 built = Emit_Data_Past_The_Bounds (access_type, heap_bounds);
-          if (of_the_call)
-            Register_Allocated_For_The_Call (
-              created_subtype, built, heap_bounds,
-              Emit_Extend_To_I64 (plan.elements, work).reg, initial_value, 0);
-          cg->coextension_owner_depth = coextension_owner;
-          return Emit_Fat_Alloc_Return (built, heap_bounds, plan.bounds.low,
-                                        plan.bounds.high,
-                                        plan.bounds.dimension_count,
-                                        bound_rep, target_subtype);
-        }
-        u32 copied   = Emit_Extend_To_I64 (
-          Emit_Array_Storage_Bytes (value_type, plan.elements, work), work).reg;
-        u32 source   = Emit_Array_Value_Base (value);
-        bool held_by_a_value = Is_Value_Discriminant_Type (access_type);
-        bool finalized       = collected or of_the_call or held_by_a_value;
-        u32 elements = finalized
-          ? Emit_Extend_To_I64 (plan.elements, work).reg : 0;
-
-        u32 bounds  = Emit_Allocated_Bounds_And_Data (access_type,
-                                                      plan.reserved, collected);
-        u32 address = Emit_Data_Past_The_Bounds (access_type, bounds);
-        Emit_Memcpy (address, source, copied);
-        if (finalized and Needs_Finalization (created_subtype) and
-            not (held_by_a_value and Adopt_Anonymous_Controlled_Object (source)))
-          Emit_Controlled_Elements (created_subtype, address, elements,
-                                    CONTROLLED_ADJUST);
-        if (of_the_call)
-          Register_Allocated_For_The_Call (created_subtype, address, bounds,
-                                           elements, initial_value, 0);
-        cg->coextension_owner_depth = coextension_owner;
-        return Emit_Fat_Alloc_Return (address, bounds, plan.bounds.low,
-                                      plan.bounds.high,
-                                      plan.bounds.dimension_count, bound_rep,
-                                      target_subtype);
-      }
-
-      if (is_fat_pointer and not initial_value and
-          Is_Array_Like (created_subtype) and
-          created_subtype->array.index_count > 0) {
-        Rep bound_rep = Pick_Bound_Rep (created_subtype);
-        Allocated_Array_Plan plan = Plan_Allocated_Array (
-          created_subtype, created_subtype, false, 0, bound_rep, work);
-        u32 bounds   = Emit_Allocated_Bounds_And_Data (access_type,
-                                                       plan.reserved, collected);
-        u32 address  = Emit_Data_Past_The_Bounds (access_type, bounds);
-        u32 elements = Emit_Extend_To_I64 (plan.elements, work).reg;
-
-        Emit_Implicit_Initial_Value (address, created_subtype, elements,
-                                     plan.reserved);
-        Emit_Controlled_Elements (created_subtype, address, elements,
-                                  CONTROLLED_INITIALIZE);
-        if (of_the_call)
-          Register_Allocated_For_The_Call (created_subtype, address, bounds,
-                                           elements, NULL, call_master);
-        Emit_Created_Task_Activation (
-          created_subtype->array.element_type, address, plan.elements,
-          (u32) Measure_Element_Storage (created_subtype),
-          master_argument);
-
-        cg->coextension_owner_depth = coextension_owner;
-        Value made = Emit_Fat_Alloc_Return (address, bounds, plan.bounds.low,
-                                            plan.bounds.high,
-                                            plan.bounds.dimension_count,
-                                            bound_rep, target_subtype);
-        if (Has_Component_Defaults (created_subtype))
-          Emit_Predicate_Check (made, created_subtype, allocator_subtype);
-        return made;
-      }
-
-      Value value     = { 0 };
-      u32   owned_bit = 0;
-      u64   owned     = Coextension_Mask_For (created_subtype, initial_value,
-                                              &owned_bit);
-      u32   address   = 0;
-      bool  in_place  = initial_value and
-        Allocated_Object_Is_Built_In_Place (created_subtype, collected);
-      if (in_place) {
-        Freeze_Disc_Constraint_Preeval (created_subtype);
-        address = Emit_Collected_Allocate (
-          access_type, created_subtype,
-          Emit_Allocated_Byte_Count (created_subtype), collected, owned);
-        Result_Bound bound = Push_Result_Level_Bound (value_bound);
-        value = Lower_Expression_Into (initial_value, (Build_Target){
-          .address = address, .type = created_subtype }, NULL);
-        Pop_Result_Level_Bound (bound);
-      } else if (initial_value) {
-        Build_Target outer = cg->build_target;
-        cg->build_target   = (Build_Target){
-          .heap_for       = Is_Record (created_subtype) and
-                            not created_subtype->record.has_disc_constraints and
-                            not Needs_Finalization (created_subtype) and
-                            not Has_Task_Component (created_subtype)
-                              ? Allocated_Aggregate_Of (initial_value) : NULL,
-          .heap_access    = access_type,
-          .heap_created   = created_subtype,
-          .heap_owned     = owned,
-          .heap_collected = collected };
-        u32 nesting          = cg->in_agg_component;
-        cg->in_agg_component = 0;
-        value = Lower_Bounded_Expression (initial_value, value_bound);
-        cg->in_agg_component = nesting;
-        if (cg->build_target.taken) address = cg->build_target.heap_block;
-        cg->build_target   = outer;
-        in_place           = address != 0;
-      }
-      if (initial_value) {
-        Emit_Allocated_Value_Accessibility_Check (initial_value, access_type,
-                                                  value_bound);
-        if (Has_Scalar_Representation (allocator_subtype))
-          Emit_Constraint_Check (value, allocator_subtype,
-                                 Known_Value_Subtype (initial_value));
-        Emit_Access_Designated_Disc_Check (value.reg, value.rep, allocator_subtype);
-        if (not Rep_Is_Fat_Pointer (value.rep))
-          Emit_Qualified_Aggregate_Bounds_Check (initial_value, allocator_subtype);
-        Emit_Allocated_Value_Bound_Agreement (value, initial_value->type,
-                                              target_subtype);
-        if (created_subtype != target_subtype)
-          Emit_Predicate_Check (value, initial_value->type, target_subtype);
-      }
-
-      u32 byte_count = 0;
-      if (not in_place) {
-        Freeze_Disc_Constraint_Preeval (created_subtype);
-        u32 given_size = (initial_value and not Rep_Is_Fat_Pointer (value.rep))
-          ? Emit_Disc_Record_Instance_Size (created_subtype, value.reg,
-                                            Pick_Size_Rep ())
-          : 0;
-        byte_count = given_size ? given_size
-                                : Emit_Allocated_Byte_Count (created_subtype);
-        address    = Emit_Collected_Allocate (access_type, created_subtype,
-                                              byte_count, collected, owned);
-      }
-      Emit_Allocated_Coextensions_Handed_Over (access_type, collected, address,
-                                               initial_value);
-
-      if (in_place) {
-        Emit_Predicate_Check (value, initial_value->type, created_subtype);
-        Emit_Access_Designated_Disc_Check (value.reg, value.rep, target_subtype);
-      } else if (initial_value) {
-        Emit_Store_To_Destination (
-          Find_Object_Destination (address, created_subtype),
-          value, initial_value->type, NULL, initial_value);
-        Emit_Access_Designated_Disc_Check (value.reg, value.rep, target_subtype);
-        Emit_Adjust_After_Copy (created_subtype, address, value.reg);
-      } else {
-        i128 elements = Is_Array_Like (created_subtype)
-                          ? Count_Elements (created_subtype) : 0;
-        Emit_Implicit_Initial_Value (
-          address, created_subtype,
-          elements > 0 ? Emit_Int_Const (elements, Pick_Size_Rep ()).reg : 0,
-          byte_count);
-        Emit_Controlled_Op (created_subtype, address, CONTROLLED_INITIALIZE);
-        if (Is_Composite (allocator_subtype) and
-            Has_Component_Defaults (allocator_subtype))
-          Emit_Predicate_Check (Wrap (address, REP_PTR), created_subtype,
-                                allocator_subtype);
-      }
-
-      if (of_the_call)
-        Register_Allocated_For_The_Call (created_subtype, address, address, 0,
-                                         initial_value, call_master);
-      Emit_Allocated_Object_Start (created_subtype, address, master_argument);
-      Emit_Tag_Owned_Seats (created_subtype, address, initial_value);
-
-      if (Is_Record (target_subtype) and
-          target_subtype->record.has_disc_constraints and
-          (initial_value or (Is_Record (allocator_subtype) and
-                             allocator_subtype->record.has_discriminants)))
-        Emit_Disc_Match_Checks (target_subtype, address,
-                                "allocator disc constraint");
-
-      if (elaborates_its_subtype)
-        Release_Allocator_Constraint (created_subtype);
-      cg->coextension_owner_depth = coextension_owner;
-      return Wrap (address, To_Rep (access_type));
-    }
+#define EXPRESSION_LOWERING_ARM(kind, lower) case kind: return lower (node);
+    EXPRESSION_LOWERING_LIST (EXPRESSION_LOWERING_ARM)
+#undef EXPRESSION_LOWERING_ARM
     default:
       Die (node->location, "unsupported expression kind %d in codegen",
-             (int)node->kind);
+           (int) node->kind);
   }
 }
 
@@ -105145,20 +107216,6 @@ void Retype_Aggregate_Source_For_Slice (Node *source,
   }
 }
 
-void Lower_Slice_Assignment (Node *node, Node *target,
-                             Prefix_View prefix,
-                             Node *slice_range,
-                             Node *dropped_prefix) {
-  Element_Interval destination = Emit_Element_Interval_Of_Slice (
-    target, prefix, slice_range, dropped_prefix);
-  u32 bound_cache_mark = cg->bound_cache_count;
-  Retype_Aggregate_Source_For_Slice (node->assignment.value, slice_range,
-                                     destination);
-  Lower_Run_Assignment (node, target, prefix.view, destination);
-  if (bound_cache_mark < cg->bound_cache_count)
-    cg->bound_cache_count = bound_cache_mark;
-}
-
 bool Source_Has_Others_Aggregate (Node *source) {
   if (source and (source->kind == NK_IF_EXPR or source->kind == NK_CASE_EXPR)) {
     for (u32 i = 0; i < Count_Dependent_Expressions (source); i++)
@@ -105167,144 +107224,6 @@ bool Source_Has_Others_Aggregate (Node *source) {
     return false;
   }
   return Aggregate_Has_Others (source);
-}
-
-void Lower_Run_Assignment (Node *node, Node *target, Type *array_type,
-                           Element_Interval destination) {
-  Node *source = node->assignment.value;
-
-  if (destination.low and Source_Has_Others_Aggregate (source))
-    cg->applicable_index = One_Dimension_Bounds (destination.low,
-                                                 destination.high,
-                                                 destination.rep);
-  Element_Interval origin = Emit_Element_Interval_Of_Source (
-    source, array_type, destination.rep);
-  Retract_Applicable_Index ();
-
-  if (Element_Size_Is_Run_Time (array_type)) {
-    Emit_Assign_Dynamic_Stride_Slice (array_type, destination, origin,
-                                      Assignment_May_Overlap (target, source));
-    return;
-  }
-
-  if (origin.length)
-    Emit_Length_Check (origin.length, destination.length, destination.rep,
-                       array_type);
-
-  if (Is_Bit_Packed_Array (array_type)) {
-    u32 stage_bytes = Emit_Array_Allocation_Bytes (array_type,
-                                                   destination.length,
-                                                   destination.rep);
-    u32 stage_64 = Emit_Extend_To_I64 (stage_bytes, destination.rep).reg;
-    u32 stage = Emit_Object_Storage (stage_64, "packed slice staging");
-    u32 zero = Emit_Int_Const (0, destination.rep).reg;
-    Emit_Packed_Element_Copy (array_type, stage, zero,
-                              origin.base, origin.start, destination.length,
-                              destination.rep);
-    Emit_Packed_Element_Copy (array_type, destination.base, destination.start,
-                              stage, zero, destination.length,
-                              destination.rep);
-    return;
-  }
-
-  u32 element_size = (u32) Measure_Element_Storage (array_type);
-  u32 destination_pointer = Emit_Element_Pointer (
-    destination.base, destination.start, element_size, destination.rep);
-  u32 source_pointer = Emit_Element_Pointer (
-    origin.base, origin.start, element_size, origin.rep);
-
-  u32 byte_length = destination.length;
-  if (element_size != 1)
-    byte_length = Emit_Result ("mul %s %s, %u  ; * element size\n",
-      Spell_Rep (destination.rep),  REG (destination.length),  element_size);
-  byte_length = Emit_Extend_To_I64 (byte_length, destination.rep).reg;
-
-  Type *element_type = array_type->array.element_type;
-  if (Assignment_Is_Controlled (element_type)) {
-    Emit_Controlled_Assignment (
-      (Controlled_Run){ .type  = array_type,
-                        .count = Emit_Extend_To_I64 (destination.length,
-                                                     destination.rep).reg },
-      destination_pointer, source_pointer, byte_length,
-      Assignment_May_Overlap (target, source));
-    return;
-  }
-
-  Emit_Shared_Move (destination_pointer, Name_Shared_Access (target),
-                    source_pointer, Name_Shared_Access (source),
-                    byte_length, array_type);
-}
-
-void Lower_Array_Element_Assignment (Node *node,
-                                     Node *target,
-                                     Prefix_View prefix) {
-  Type *array_type = prefix.view;
-  Node *source = node->assignment.value;
-
-  if (Is_Bit_Packed_Array (array_type)) {
-    Array_Lvalue_Base addressing =
-      Emit_Array_Lvalue_Base (target, prefix);
-    u32 flat_index = Emit_Flat_Element_Index (
-      &target->apply.arguments, array_type, addressing.has_dynamic_low,
-      addressing.fat, addressing.dynamic_low, addressing.dynamic_high,
-      addressing.bound_rep, target->apply.prefix);
-    Emit_Store_To_Destination (
-      Find_Packed_Destination (array_type, addressing.base,
-                                  Emit_View_Element_Index (
-                                    addressing, flat_index,
-                                    Pick_Address_Rep ()),
-                                  Pick_Size_Rep ()),
-      Lower_Expression (source), source->type, NULL, source);
-    return;
-  }
-
-  if (Element_Size_Is_Run_Time (array_type)) {
-    Array_Lvalue_Base addressing = Emit_Array_Lvalue_Base (target, prefix);
-    u32 flat_index = Emit_Flat_Element_Index (
-      &target->apply.arguments, array_type, addressing.has_dynamic_low,
-      addressing.fat, addressing.dynamic_low, addressing.dynamic_high,
-      addressing.bound_rep, target->apply.prefix);
-    u32 element = Emit_Dynamic_Stride_Element_Address (
-      addressing.base,
-      Emit_View_Element_Index (addressing, flat_index, Pick_Address_Rep ()),
-      Pick_Size_Rep ());
-    Type *strided_element = array_type->array.element_type;
-    if (Is_Array_Like (strided_element)) {
-      u32 held = Emit_Fat_Pointer_For_Lvalue (element, strided_element).reg;
-      Emit_Fat_Array_Assignment (target, source, strided_element, held,
-                                 Lower_Expression (source));
-      return;
-    }
-    u32 stride  = Emit_Dynamic_Stride_Header_Load (addressing.base);
-    Value value = Lower_Expression (source);
-    u32 from = Emit_Array_Value_Base (value);
-    Emit_Element_Fits_Its_Stride_Check (strided_element, from, stride);
-    Emit_Predicate_Check (value, source->type, strided_element);
-    if (Assignment_Is_Controlled (strided_element))
-      Emit_Controlled_Assignment ((Controlled_Run){ .type = strided_element },
-                                  element, from, stride,
-                                  Assignment_May_Overlap (target, source));
-    else
-      Emit_Memmove (element, from, stride);
-    return;
-  }
-
-  u32   address      = Lower_Lvalue (target);
-  Type *element_type = array_type->array.element_type;
-  if (Is_Record (element_type))
-    Emit_Object_Assignment (node, target, element_type, address,
-                            Lower_Expression (source));
-  else if (Is_Array_Like (element_type))
-    Emit_Fat_Array_Assignment (
-      target, source, element_type,
-      Emit_Fat_Pointer_For_Lvalue (address, element_type).reg,
-      Lower_Expression (source));
-  else
-    Emit_Store_To_Destination (
-      Share_Destination (Find_Object_Destination (address, element_type),
-                         Name_Shared_Access (target)),
-      Lower_Expression (source), source->type,
-      Known_Value_Subtype (source), source);
 }
 
 void Emit_Static_Bounds_Length_Check (Type *array_type, u32 source_fat,
@@ -105324,52 +107243,6 @@ void Emit_Static_Bounds_Length_Check (Type *array_type, u32 source_fat,
     Emit_Fat_Total_Elements (source_fat, bound_rep, dimensions, szt),
     Emit_Int_Const (first, szt).reg,
     Emit_Int_Const (total, szt).reg, szt, array_type);
-}
-
-void Emit_Fat_Array_Assignment (Node *target, Node *source, Type *array_type,
-                                u32 target_fat, Value value) {
-  Rep bound_rep   = Pick_Bound_Rep (array_type);
-  Rep szt         = Pick_Size_Rep ();
-  u32 dimensions  = array_type->array.index_count;
-  u32 target_data = Emit_Extract_Fat_Data (target_fat);
-  u32 copied      = Emit_Array_Byte_Size (array_type, target_fat).reg;
-
-  if (not Rep_Is_Fat_Pointer (value.rep) and source->kind == NK_AGGREGATE and
-      Is_Unconstrained_Array (source->type))
-    value = Emit_Load_Fat_Pointer_From_Temp (value.reg);
-  if (not Rep_Is_Fat_Pointer (value.rep) and Is_Array_Like (source->type))
-    value = Emit_Fat_Pointer_For_Lvalue (value.reg, source->type);
-
-  u32 source_data = value.reg;
-  if (Rep_Is_Fat_Pointer (value.rep)) {
-    Emit_Null_Exempt_Length_Check (
-      Emit_Fat_Pointer_Length (value.reg, bound_rep, szt).reg,
-      Emit_Fat_Total_Elements (value.reg, bound_rep, dimensions, szt),
-      Emit_Fat_Pointer_Length (target_fat, bound_rep, szt).reg,
-      Emit_Fat_Total_Elements (target_fat, bound_rep, dimensions, szt),
-      szt, array_type);
-    source_data = Emit_Extract_Fat_Data (value.reg);
-  }
-  if (Predicate_Checks_Enabled (array_type))
-    Emit_Predicate_Check (
-      Wrap (Emit_Build_Fat_Pointer (source_data,
-                                    Emit_Extract_Fat_Bounds (target_fat)),
-            REP_FAT),
-      array_type, array_type);
-
-  Type *element = array_type->array.element_type;
-  if (Assignment_Is_Controlled (element)) {
-    Emit_Controlled_Assignment (
-      (Controlled_Run){ .type  = array_type,
-                        .count = Emit_Fat_Total_Elements (target_fat, bound_rep,
-                                                          dimensions, szt) },
-      target_data, source_data, copied,
-      Assignment_May_Overlap (target, source));
-    return;
-  }
-  Emit_Shared_Move (target_data, Name_Shared_Access (target),
-                    source_data, Name_Shared_Access (source),
-                    copied, array_type);
 }
 
 Value Emit_Clone_Coextension (Type *discriminant_type, u32 value) {
@@ -105446,110 +107319,6 @@ void Emit_Clone_Into_Field (Type *record, u32 index, u32 field) {
   Emit ("  store %s %s, ptr %s  ; .%.*s is this object's own\n",
         Spell_Rep (To_Rep (disc)),  REG (mine.reg),  REG (field),
         (int) discriminant->name.length,  discriminant->name.data);
-}
-
-void Emit_Object_Assignment (Node *node, Node *target, Type *type,
-                             u32 destination, Value value) {
-  Rep szt    = Pick_Size_Rep ();
-  u32 source = Emit_Array_Value_Base (value);
-  Emit_Assignment_Discriminant_Checks (target, type, destination, source);
-  Emit_Predicate_Check (value, node->assignment.value->type, type);
-  u32 copied = Emit_Object_Copy_Extent (type, source, szt);
-  Emit_Value_Fits_Its_Storage_Check (Assignment_Storage_Owner (target), type,
-                                     copied, szt);
-  if (Assignment_Is_Controlled (type))
-    Emit_Controlled_Assignment (
-      (Controlled_Run){ .type = type }, destination, source, copied,
-      Assignment_May_Overlap (target, node->assignment.value));
-  else
-    Emit_Shared_Move (destination, Name_Shared_Access (node->assignment.target),
-                      source, Name_Shared_Access (node->assignment.value),
-                      copied, type);
-}
-
-void Lower_Constrained_Array_Assignment (Node *node,
-                                         Symbol *target_symbol,
-                                         Type *array_type) {
-  Node *source = node->assignment.value;
-  bool source_is_fat_expression =
-    Expression_Produces_Fat_Pointer (source, source->type);
-  bool target_is_fat = Has_Dynamic_Bounds (array_type);
-
-  Value value = Lower_Expression (source);
-  Rep bound_rep = Pick_Bound_Rep (array_type);
-  u32 dimension_count = array_type->array.index_count;
-
-  if (not source_is_fat_expression and target_is_fat and
-      source->kind == NK_AGGREGATE and
-      not Assignment_Is_Controlled (array_type)) {
-    Emit_Predicate_Check (value, source->type, array_type);
-    Emit_Store_To_Symbol (target_symbol, REP_FAT, value.reg,
-                          "array assignment (dynamic constrained)");
-    return;
-  }
-
-  if (target_is_fat and not source_is_fat_expression and
-      not Rep_Is_Fat_Pointer (value.rep) and Is_Array_Like (source->type))
-    value = Emit_Fat_Pointer_For_Lvalue (value.reg, source->type);
-
-  if (source_is_fat_expression or Rep_Is_Fat_Pointer (value.rep)) {
-    if (target_is_fat)
-      Emit_Fat_Array_Assignment (node->assignment.target, source, array_type,
-                                 Emit_Load_Fat_Pointer (target_symbol).reg,
-                                 value);
-    else {
-      Emit_Static_Bounds_Length_Check (array_type, value.reg, bound_rep);
-      if (Assignment_Is_Controlled (array_type))
-        Emit_Object_Assignment (node, node->assignment.target, array_type,
-                                Emit_Symbol_Address (target_symbol),
-                                Fat_Ptr_As_Value (value.reg));
-      else {
-        Emit_Predicate_Check (value, array_type, array_type);
-        Emit_Fat_To_Array_Memcpy (value.reg,
-                                  Emit_Symbol_Address (target_symbol),
-                                  array_type);
-      }
-    }
-    return;
-  }
-
-  if (target_is_fat) {
-    Emit_Predicate_Check (value, source->type, array_type);
-    Emit ("  store " FAT_PTR_TYPE " %s, ptr %s"
-          "  ; array assignment (dynamic constrained)\n",
-       REG (Fat_Ptr_As_Value (value.reg).reg),
-       REG (Emit_Symbol_Address (target_symbol)));
-    return;
-  }
-
-  Type *source_type = source->type;
-  if (Is_Array_Like (source_type)) {
-    u32 checked_dimensions = dimension_count;
-    if (source_type->array.index_count < checked_dimensions)
-      checked_dimensions = source_type->array.index_count;
-    for (u32 d = 0; d < checked_dimensions; d++) {
-      Rep lrep          = Pick_Length_Rep (bound_rep);
-      u32 target_length = Emit_Index_Length (array_type,  d, bound_rep, lrep);
-      u32 source_length = Emit_Index_Length (source_type, d, bound_rep, lrep);
-      Emit_Length_Check (source_length, target_length, lrep, array_type);
-    }
-  }
-  u32                target_address = Emit_Symbol_Address (target_symbol);
-  Shared_Access_Kind into           = Name_Shared_Access (node->assignment.target);
-  Shared_Access_Kind from           = Name_Shared_Access (source);
-  if (Assignment_Is_Controlled (array_type)) {
-    Emit_Object_Assignment (node, node->assignment.target, array_type,
-                            target_address, value);
-    return;
-  }
-  Emit_Predicate_Check (value, array_type, array_type);
-  if (Has_Static_Size (array_type) and
-      Move_Is_Plain (into, from, array_type))
-    Emit_Byte_Move (target_address, value.reg, array_type->size,
-                    "array assignment");
-  else
-    Emit_Shared_Move (target_address, into, value.reg, from,
-                      Emit_Composite_Byte_Size (array_type), array_type);
 }
 
 Node *Peel_Qualifications (Node *expression) {
@@ -105631,36 +107400,11 @@ void Bind_Index_Bound_Discriminants (Type *component_type, Type *record_type,
   }
 }
 
-void Lower_Dynamic_Array_Component_Assignment (Node *target, Node *source,
-                                               Type *record_type, i32 slot,
-                                               Type *component_type) {
-  Disc_Bindings held       = { 0 };
-  u32           target_fat = 0;
-
-  if (slot >= 0) {
-    Node *prefix = target->selected.prefix;
-    u32   base   = Emit_Record_Prefix_Base (prefix,
-                     Get_Prefix_Record_View (prefix->type));
-    u32   data   = Emit_Record_Field_Ptr (base, record_type, (u32) slot,
-                     record_type->record.components[slot].byte_offset);
-    target_fat   = Emit_Disc_Dependent_Fat_Pointer (data, base, record_type,
-                     component_type).reg;
-    Bind_Index_Bound_Discriminants (component_type, record_type, base, &held);
-  } else {
-    target_fat = Emit_Load_Fat_Pointer_From_Temp (Lower_Lvalue (target)).reg;
-  }
-
-  Value value = Lower_Expression (source);
-  Release_Disc_Bindings (&held);
-  Emit_Fat_Array_Assignment (target, source, component_type, target_fat, value);
-}
-
 void Lower_Assignment_Body (Node *node, Node *target) {
-  Shared_Access_Kind shared = Name_Shared_Access (target);
+  Node *source = node->assignment.value;
   Emit_Location (node->location);
   if (node->region_escape) Emit_Region_Escape_Raise (node->region_escape);
-  Emit_Accessibility_Check_Into (node->assignment.value, target,
-                                 target ? target->type : NULL);
+  Emit_Accessibility_Check_Into (source, target, target ? target->type : NULL);
 
   if (target->symbol)
     Emit ("  ; ASSIGN %.*s :=\n",
@@ -105679,33 +107423,6 @@ void Lower_Assignment_Body (Node *node, Node *target) {
     target = Identifier_New (target->selected.selector, target->symbol,
                              target->type, target->location);
 
-  if (target->kind == NK_IDENTIFIER and target->symbol) {
-    Symbol *renamed = Unalias (target->symbol);
-    Type *packed_element = Renaming_Names_A_Packed_Element (renamed);
-    if (packed_element) {
-      Emit_Store_To_Destination (
-        Find_Packed_Destination (packed_element, Emit_Symbol_Address (renamed),
-                                 Emit_Rename_Element_Start (renamed),
-                                 Pick_Size_Rep ()),
-        Lower_Expression (node->assignment.value),
-        node->assignment.value->type,
-        Known_Value_Subtype (node->assignment.value),
-        node->assignment.value);
-      return;
-    }
-    Symbol *view    = Renaming_Names_Part_Of_An_Object (renamed);
-    if (view and Elements_Are_Reached_By_Index (view->type)) {
-      Lower_Run_Assignment (node, target, view->type,
-        Emit_Renamed_View_Interval (view, Pick_Interval_Rep (view->type)));
-      return;
-    }
-    if (renamed->renamed_object and
-        Renamed_Name_Is_Fixed (renamed->renamed_object) and
-        not Get_Slice_Range (renamed->renamed_object))
-      target = renamed->renamed_object;
-  }
-
-  Node *source = node->assignment.value;
   if (Delta_Updates_Its_Own_Base (node->assignment.target, source)) {
     Lower_Delta_Self_Update (target, node->assignment.target, source);
     return;
@@ -105715,159 +107432,14 @@ void Lower_Assignment_Body (Node *node, Node *target) {
       .address = Lower_Lvalue (target), .type = target->symbol->type }, NULL);
     return;
   }
-  Type *source_range_type = Known_Value_Subtype (source);
   if (Assignment_Is_Controlled (target->type) and
       Same_Whole_Object (target, source))
     return;
 
-  if (target->kind == NK_APPLY and target->apply.prefix) {
-    Node *dropped_prefix = NULL;
-    while (Get_Slice_Range (target) and Get_Slice_Range (target->apply.prefix)) {
-      if (not dropped_prefix) dropped_prefix = target->apply.prefix;
-      Node *collapsed = Node_New (NK_APPLY, target->location);
-      *collapsed = *target;
-      collapsed->apply.prefix = target->apply.prefix->apply.prefix;
-      target = collapsed;
-    }
-
-    Prefix_View view = Make_Prefix_View (target->apply.prefix->type);
-    Node *slice_range = Get_Slice_Range (target);
-
-    if (Is_Array_Like (view.view)) {
-      if (slice_range)
-        Lower_Slice_Assignment (node, target, view, slice_range,
-                                dropped_prefix);
-      else
-        Lower_Array_Element_Assignment (node, target, view);
-      return;
-    }
-  }
-
-  if (Is_Dereference (target) and Is_Access (target->unary.operand->type)) {
-    Type *access_type = target->unary.operand->type;
-    Type *designated  = access_type->access.designated_type;
-    Value pointer     = Lower_Dereference (target);
-    u32   address     = Emit_Array_Value_Base (pointer);
-    bool  through_fat = Is_Array_Like (designated) and
-                        Rep_Is_Fat_Pointer (pointer.rep);
-    u32   target_fat  = through_fat ? pointer.reg : 0;
-
-    if (through_fat and Aggregate_Has_Others (source))
-      cg->applicable_index = Bounds_From_Value (target_fat, designated,
-                                                Pick_Bound_Rep (designated));
-    Value value = Lower_Expression (source);
-    Retract_Applicable_Index ();
-
-    if (not Is_Record (designated) and not Is_Array_Like (designated))
-      Emit_Store_To_Destination (
-        Share_Destination (Find_Object_Destination (address, designated),
-                           shared),
-        value, source->type, source_range_type, source);
-    else if (through_fat)
-      Emit_Fat_Array_Assignment (target, source, designated, target_fat, value);
-    else
-      Emit_Object_Assignment (node, target, designated, address, value);
-    return;
-  }
-
-  if (target->kind == NK_SELECTED) {
-    Type *prefix_type = target->selected.prefix->type;
-    Component_Info *component = NULL;
-    Type *component_type = NULL;
-
-    Type *record_type = Get_Prefix_Record_View (prefix_type).view;
-    i32   slot        = Is_Record (record_type)
-                          ? Find_Component_Slot (target, record_type) : -1;
-    if (slot >= 0) {
-      component      = &record_type->record.components[slot];
-      component_type = component->component_type;
-    }
-    if (not component_type) component_type = target->type;
-    if (not component_type and source) component_type = source->type;
-
-    if (Is_Array_Like (component_type) and Is_Dynamic_Size (component_type) and
-        Has_Dynamic_Bounds (component_type)) {
-      Lower_Dynamic_Array_Component_Assignment (target, source, record_type,
-                                                slot, component_type);
-      return;
-    }
-
-    u32   address = Lower_Lvalue (target);
-    Value value   = Lower_Expression (source);
-
-    if ((Is_Record (component_type) or
-         Assignment_Is_Controlled (component_type)) and
-        not (component and Component_Is_Bit_Granular (component)))
-      Emit_Object_Assignment (node, target, component_type, address, value);
-    else
-      Emit_Store_To_Destination (
-        Share_Destination (
-          Find_Component_Destination (address, component, component_type),
-          shared),
-        value, source ? source->type : NULL, source_range_type, source);
-    return;
-  }
-
-  Symbol *target_symbol = target->symbol;
-  if (not target_symbol) {
-    fprintf (stderr, "warning: assignment target has no symbol at %s:%u\n",
-        target->location.filename ? target->location.filename : "<unknown>",
-        target->location.line);
-    return;
-  }
-
-  Type *target_type = target_symbol->type;
-  if (not target_type) target_type = target->type;
-  if (not target_type and source) target_type = source->type;
-
-  if (Is_Record (target_type)) {
-    Emit_Object_Assignment (node, node->assignment.target, target_type,
-                            Emit_Symbol_Address (target_symbol),
-                            Lower_Expression (node->assignment.value));
-    return;
-  }
-  if (Is_Constrained_Array (target_type)) {
-    if (Strided_Object_Is_Held_By_Pointer (target_type)) {
-      Rep szt = Pick_Size_Rep ();
-      u32 into = Emit_Symbol_Address (target_symbol);
-      Element_Interval destination =
-        Emit_Element_Interval_Of_Value (Wrap (into, REP_PTR), target_type, szt);
-      Element_Interval origin =
-        Emit_Element_Interval_Of_Source (source, target_type, szt);
-      if (Predicate_Checks_Enabled (target_type))
-        Emit_Predicate_Check (Wrap (Emit_Strided_Run_Object (origin), REP_PTR),
-                              target_type, target_type);
-      Emit_Assign_Dynamic_Stride_Slice (target_type, destination, origin,
-        Assignment_May_Overlap (node->assignment.target, source));
-      return;
-    }
-    Lower_Constrained_Array_Assignment (node, target_symbol, target_type);
-    return;
-  }
-  if ((not Is_Constrained_Array (target_type) and Is_String (target_type)) or
-      Is_Unconstrained_Array (target_type)) {
-    Rep bound_rep  = Pick_Bound_Rep (target_type);
-    u32 target_fat = Emit_Load_Fat_Pointer (target_symbol).reg;
-
-    if (Aggregate_Has_Others (source))
-      cg->applicable_index =
-        Bounds_From_Value (target_fat, target_type, bound_rep);
-    Value value = Lower_Expression (source);
-    Retract_Applicable_Index ();
-    Emit_Fat_Array_Assignment (target, source, target_type, target_fat, value);
-    return;
-  }
-
-  Value value = Lower_Expression (source);
-  if (Expression_Chooses_An_Arm (source))
-    Emit_Accessibility_Check_Into (source, target, target_type);
-  Emit_Store_To_Destination (
-    Share_Destination (
-      Find_Object_Destination (Emit_Symbol_Address (target_symbol),
-                               target_type),
-      shared),
-    value, source->type, source_range_type, source);
-  Emit_Level_Word_Of_Assigned_Value (target_symbol, Accessibility_Of (source));
+  Object_View view = View_Of (target);
+  Emit_Transfer (view, source, TRANSFER_ASSIGN_KIND);
+  if (view.owner)
+    Emit_Level_Word_Of_Assigned_Value (view.owner, Accessibility_Of (source));
 }
 
 void Emit_Return_Cleanups (Symbol *moved, Value result) {
@@ -108315,358 +109887,313 @@ void Emit_Selective_Wait_Expiry_Poll (u32 deadline_slot,
                         retry_label, BRANCH_ARMS_EVEN, NULL);
 }
 
+void Lower_Call_Statement (Node *node) {
+  Emit_Location (node->location);
+  Node *target = node->assignment.target;
+  if (target->symbol) {
+    Note_Separate_Boundary_Callee (target->symbol);
+    Emit ("  ; CALL %.*s\n",
+          (int) target->symbol->name.length, target->symbol->name.data);
+  }
+  if (target->kind == NK_APPLY) {
+    Lower_Expression (target);
+    return;
+  }
+  if (target->kind == NK_ATTRIBUTE) {
+    Lower_Stream_Attribute_Call (target);
+    return;
+  }
+  Symbol *denoted = Resolve_Subprogram_Rename (target->symbol);
+  if (denoted and (Is_Subprogram (denoted) or
+                   denoted->kind == SYMBOL_ENTRY))
+    Lower_Apply (Call_Without_Actual_Part (
+      target, target->symbol,
+      denoted->kind == SYMBOL_ENTRY ? APPLY_ENTRY_CALL : APPLY_CALL));
+}
+
+void Lower_If_Statement (Node *node) {
+  Emit_Location (node->location);
+  Emit ("  ; IF statement\n");
+  u32 end_label = Emit_Label ();
+  Emit ("  ; -- evaluate condition\n");
+  u32 next_label = Lower_If_Part (node, end_label,
+                                  "IF cond -> THEN / ELSE", true);
+
+  for (u32 i = 0; i < node->if_stmt.elsif_parts.count; i++) {
+    Node *elsif = node->if_stmt.elsif_parts.items[i];
+    Emit ("\n  ; -- ELSIF #%u\n", i + 1);
+    Emit_Location (elsif->location);
+    Emit_Label_Here (next_label);
+    next_label = Lower_If_Part (elsif, end_label, "ELSIF cond", false);
+  }
+  Emit_Label_Here (next_label);
+  if (node->if_stmt.else_stmts.count > 0) {
+    Emit ("  ; -- ELSE branch\n");
+    Lower_Statement_List (&node->if_stmt.else_stmts);
+  }
+  Emit_Branch_If_Needed (end_label);
+  Emit ("  ; -- END IF\n");
+  Emit_Label_Here (end_label);
+}
+
+void Lower_Loop_Statement (Node *node) {
+  Lower_Iteration (node, &(Loop_Body){ .lower = Lower_Loop_Statements });
+}
+
+void Lower_Case_Statement (Node *node) {
+  if (node->case_stmt.lowered_as) {
+    Lower_Statement (node->case_stmt.lowered_as);
+    return;
+  }
+  Emit_Location (node->location);
+  Emit ("  ; CASE statement\n");
+  Emit ("  ; -- evaluate selector expression\n");
+  Value selector   = Lower_Expression (node->case_stmt.expression);
+  Emit_Statement_Temps_Flush ();
+  u32   end_label  = Emit_Label ();
+  u32  *alt_labels = Lower_Case_Dispatch (node, selector, end_label);
+  u32   num_alts   = node->case_stmt.alternatives.count;
+
+  Emit ("  ; -- CASE alternative bodies\n");
+  for (u32 i = 0; i < num_alts; i++) {
+    Node *alt = node->case_stmt.alternatives.items[i];
+    Emit ("  ; -- alternative #%u body (L%u)\n", i + 1, alt_labels[i]);
+    Emit_Label_Here (alt_labels[i]);
+    if (alt->association.expression and
+      alt->association.expression->kind == NK_BLOCK) {
+      Lower_Statement_List (&alt->association.expression->block_stmt.statements);
+    }
+    Emit_Branch_If_Needed (end_label);
+  }
+  Emit ("  ; -- END CASE (L%u)\n", end_label);
+  Emit_Label_Here (end_label);
+}
+
+void Lower_Null_Statement (Node *node) {
+}
+
+void Lower_Block_Statement (Node *node) {
+  Emit_Location (node->location);
+  Symbol *label_sym = node->block_stmt.label_symbol;
+  if (label_sym) {
+    Emit ("  ; BLOCK %.*s:\n", (int)label_sym->name.length, label_sym->name.data);
+    Emit_Statement_Label_Entry (label_sym, "block");
+  } else {
+    Emit ("  ; BLOCK (anonymous)\n");
+  }
+
+  bool has_handlers = node->block_stmt.handlers.count > 0;
+
+  bool block_is_secondary_stack_master =
+    Construct_Uses_Secondary_Stack (node);
+
+  if (has_handlers) {
+    Emit ("  ; -- has %u exception handler(s)\n", node->block_stmt.handlers.count);
+    Emit ("  ; -- block declarations (not covered by handler)\n");
+  } else if (node->block_stmt.declarations.count > 0) {
+    Emit ("  ; -- block declarations\n");
+  }
+
+  cg->statement_master_depth++;
+  Secondary_Stack_Master secondary = Emit_Secondary_Stack_Enter_If (
+    block_is_secondary_stack_master);
+  Collection_Master pools = { 0 };
+  Emit_Collection_Master_Enter_If (
+    &pools, &node->block_stmt.statements,
+    &node->block_stmt.declarations, true);
+  u32 finalization = Emit_Finalization_Enter (
+    &node->block_stmt.declarations, &node->block_stmt.statements, true);
+  Master_Scope master = Emit_Master_Enter_If (
+    node->block_stmt.is_task_master, node->block_stmt.master_scope_id,
+    &node->block_stmt.statements);
+  Lower_Declaration_List (&node->block_stmt.declarations);
+
+  Block_Handler_Setup handler_setup = { 0 };
+  Emit_Block_Handler_Setup (&handler_setup, &node->block_stmt.handlers);
+  Emit_Activate_Pending_Tasks (master.saved_pa);
+  Lower_Statement_List (&node->block_stmt.statements);
+  Lower_Block_Handlers (&handler_setup, &node->block_stmt.handlers, true);
+  Emit_Master_Exit (master);
+  Emit_Finalization_Exit (finalization);
+  Emit_Collection_Master_Exit (&pools);
+  Emit_Secondary_Stack_Exit (secondary);
+  cg->statement_master_depth--;
+}
+
+void Lower_Raise_Statement (Node *node) {
+  Emit_Location (node->location);
+  if (node->raise_stmt.exception_name) {
+    Symbol *exc = node->raise_stmt.exception_name->symbol;
+    if (exc) {
+      Emit ("  ; RAISE ");
+      Emit_Symbol_Name (exc);
+      Emit ("\n");
+
+      Node       *message = node->raise_stmt.message;
+      const char *text    = message and message->kind == NK_STRING
+        ? Arena_Format ("%.*s", (int) message->string_val.text.length,
+                        message->string_val.text.data)
+        : NULL;
+      if (message and not text) Emit_Pending_Message_Value (message);
+      Emit_Raise_With_Message (exc, text, "raise statement");
+    } else {
+      Emit ("  unreachable\n");
+      cg->block_terminated = true;
+    }
+
+  } else if (node->raise_stmt.handled or cg->reraise_occurrence) {
+    u32 occurrence = node->raise_stmt.handled
+                       ? Emit_Symbol_Address (node->raise_stmt.handled)
+                       : cg->reraise_occurrence;
+    Emit_Call_Void ("void @__ada_reraise_occurrence(ptr %s)"
+                    "  ; the occurrence its handler handles",
+                    REG (occurrence));
+    Emit ("  unreachable\n");
+    cg->block_terminated = true;
+  } else {
+    Emit ("  ; RAISE (reraise)\n");
+    Emit_Reraise ();
+  }
+}
+
+void Lower_Delay_Statement (Node *node) {
+  u32 deadline = Emit_Delay_Deadline (node);
+  Emit_Deferred_Abort_Check ();
+  Emit_Call_Void ("void @__ada_delay(i64 %s)",  REG (deadline));
+  Emit_Deferred_Abort_Check ();
+}
+
+void Lower_Accept_Statement (Node *node) {
+  Emit ("  ; ACCEPT %.*s\n",
+        (int) node->accept_stmt.entry_name.length,
+        node->accept_stmt.entry_name.data);
+
+  u32 entry_index_64 = Emit_Accept_Entry_Index_64 (node);
+  char monitor_operand[24] = "null";
+  if (node->accept_stmt.monitor_serial)
+    snprintf (monitor_operand, sizeof monitor_operand, "@__ada_mon.%u",
+              node->accept_stmt.monitor_serial);
+  u32 caller_ptr = Emit_Call_Result (
+    "ptr @__ada_accept_wait(ptr %%__self_tcb, i64 %s, ptr %s)",
+    REG (entry_index_64),  monitor_operand);
+
+  if (cg->in_task_body and cg->task_body_done_label) {
+    u32 accepted = Emit_Label ();
+    Emit_Branch_Weighted (Emit_Icmp_Null_Ptr ("eq", caller_ptr),
+                          cg->task_body_done_label, accepted,
+                          BRANCH_UNLIKELY_WHEN_TRUE, NULL);
+    Emit_Label_Here (accepted);
+  }
+  Lower_Rendezvous (node, caller_ptr);
+}
+
+void Lower_Select_Statement (Node *node) {
+  if (Lower_Conditional_Or_Timed_Entry_Call (node)) return;
+  Node_List *alternatives = &node->select_stmt.alternatives;
+  Selective_Wait_Shape shape = Classify_Selective_Wait (node);
+
+  u32 done_label  = Emit_Label ();
+  u32 delay_label = shape.expiry_alternative ? Emit_Label () : 0;
+  bool retries = shape.has_terminate or shape.expiry_alternative or
+                 not shape.has_else;
+
+  u32 stack_mark =
+    Emit_Call_Result ("ptr @llvm.stacksave.p0()");
+
+  u32 *guard_slots = Emit_Selective_Wait_Guard_Slots (alternatives);
+  Emit_Selective_Wait_Family_Indices (alternatives, guard_slots);
+
+  u32 deadline_slot = shape.expiry_alternative
+    ? Emit_Selective_Wait_Deadline (alternatives, guard_slots) : 0;
+
+  if (shape.every_alternative_guarded and not shape.has_else)
+    Emit_All_Alternatives_Closed_Check (alternatives, guard_slots);
+
+  if (cg->in_task_body and not shape.has_else)
+    Emit_Selective_Wait_Publish (alternatives, guard_slots,
+                                 shape.has_terminate);
+
+  u32 retry_label = retries ? Emit_Label () : 0;
+  if (retries) Emit_Label_Here (retry_label);
+
+  for (u32 i = 0; i < alternatives->count; i++) {
+    Node *alternative = alternatives->items[i];
+    if (not alternative) continue;
+    Select_Alternative_Kind kind = alternative->select_alternative.kind;
+    if (kind == SELECT_ALTERNATIVE_DELAY) continue;
+
+    u32 next_label = Emit_Label ();
+    if (kind == SELECT_ALTERNATIVE_ACCEPT)
+      {
+        Node *accept = alternative->select_alternative.statement;
+        Emit ("  ; accept alternative: %.*s\n",
+              (int) accept->accept_stmt.entry_name.length,
+              accept->accept_stmt.entry_name.data);
+
+        if (guard_slots[i])
+          Emit_Fall_Through_When (Emit_Guard_Slot_Test (guard_slots[i]),
+                                  next_label, BRANCH_ARMS_EVEN);
+
+        u32 entry_index_64 = Emit_Accept_Entry_Index_64 (accept);
+        u32 caller_ptr = Emit_Call_Result (
+          "ptr @__ada_accept_try(ptr %%__self_tcb, i64 %s)",
+          REG (entry_index_64));
+        Emit_Fall_Through_When (Emit_Icmp_Null_Ptr ("ne", caller_ptr),
+                                next_label,
+                                shape.has_else
+                                  ? BRANCH_UNLIKELY_WHEN_TRUE
+                                  : BRANCH_ARMS_EVEN);
+        Lower_Rendezvous (accept, caller_ptr);
+
+        Lower_Statement_List (&alternative->select_alternative.statements);
+        Emit_Branch_If_Needed (done_label);
+      }
+    else if (kind == SELECT_ALTERNATIVE_TERMINATE)
+      Emit_Terminate_Alternative (alternative, guard_slots[i],
+                                  next_label, retry_label);
+    Emit_Label_Here (next_label);
+  }
+
+  if (shape.has_else) {
+    Lower_Statement (node->select_stmt.else_part);
+    Emit ("  br label %%L%u\n", done_label);
+
+  } else if (shape.expiry_alternative) {
+    Emit_Selective_Wait_Expiry_Poll (deadline_slot, retry_label,
+                                     delay_label);
+  } else {
+    Emit_Call_Result ("i8 @__ada_select_block(ptr %%__self_tcb, i64 "
+                      ADA_DEADLINE_NEVER ")");
+    Emit_Deferred_Abort_Check ();
+    Emit ("  br label %%L%u\n", retry_label);
+  }
+  cg->block_terminated = true;
+
+  if (shape.expiry_alternative) {
+    Emit_Label_Here (delay_label);
+    Lower_Statement_List
+      (&shape.expiry_alternative->select_alternative.statements);
+    Emit_Branch_If_Needed (done_label);
+  }
+
+  Emit_Label_Here (done_label);
+  Emit_Call_Void ("void @llvm.stackrestore.p0(ptr %s)",  REG (stack_mark));
+}
+
+void Lower_Labelled_Statement (Node *node) {
+  Symbol *label_sym = node->label_node.symbol;
+  if (label_sym)
+    Emit_Statement_Label_Entry (label_sym, NULL);
+  if (node->label_node.statement)
+    Lower_Statement (node->label_node.statement);
+}
+
 void Lower_Statement_Body (Node *node) {
   if (not node) return;
   switch (node->kind) {
-
-    case NK_ASSIGNMENT:
-      Lower_Assignment (node);
-      break;
-
-    case NK_CALL_STMT: {
-      Emit_Location (node->location);
-      Node *target = node->assignment.target;
-      if (target->symbol) {
-        Note_Separate_Boundary_Callee (target->symbol);
-        Emit ("  ; CALL %.*s\n",
-              (int) target->symbol->name.length, target->symbol->name.data);
-      }
-      if (target->kind == NK_APPLY) {
-        Lower_Expression (target);
-        break;
-      }
-      if (target->kind == NK_ATTRIBUTE) {
-        Lower_Stream_Attribute_Call (target);
-        break;
-      }
-      Symbol *denoted = Resolve_Subprogram_Rename (target->symbol);
-      if (denoted and (Is_Subprogram (denoted) or
-                       denoted->kind == SYMBOL_ENTRY))
-        Lower_Apply (Call_Without_Actual_Part (
-          target, target->symbol,
-          denoted->kind == SYMBOL_ENTRY ? APPLY_ENTRY_CALL : APPLY_CALL));
-    } break;
-
-    case NK_RETURN:
-      Lower_Return_Statement (node);
-      break;
-
-    case NK_IF:
-      {
-        Emit_Location (node->location);
-        Emit ("  ; IF statement\n");
-        u32 end_label = Emit_Label ();
-        Emit ("  ; -- evaluate condition\n");
-        u32 next_label = Lower_If_Part (node, end_label,
-                                        "IF cond -> THEN / ELSE", true);
-
-        for (u32 i = 0; i < node->if_stmt.elsif_parts.count; i++) {
-          Node *elsif = node->if_stmt.elsif_parts.items[i];
-          Emit ("\n  ; -- ELSIF #%u\n", i + 1);
-          Emit_Location (elsif->location);
-          Emit_Label_Here (next_label);
-          next_label = Lower_If_Part (elsif, end_label, "ELSIF cond", false);
-        }
-        Emit_Label_Here (next_label);
-        if (node->if_stmt.else_stmts.count > 0) {
-          Emit ("  ; -- ELSE branch\n");
-          Lower_Statement_List (&node->if_stmt.else_stmts);
-        }
-        Emit_Branch_If_Needed (end_label);
-        Emit ("  ; -- END IF\n");
-        Emit_Label_Here (end_label);
-      }
-      break;
-
-    case NK_LOOP:
-      Lower_Iteration (node, &(Loop_Body){ .lower = Lower_Loop_Statements });
-      break;
-
-    case NK_CASE:
-      {
-        if (node->case_stmt.lowered_as) {
-          Lower_Statement (node->case_stmt.lowered_as);
-          break;
-        }
-        Emit_Location (node->location);
-        Emit ("  ; CASE statement\n");
-        Emit ("  ; -- evaluate selector expression\n");
-        Value selector   = Lower_Expression (node->case_stmt.expression);
-        Emit_Statement_Temps_Flush ();
-        u32   end_label  = Emit_Label ();
-        u32  *alt_labels = Lower_Case_Dispatch (node, selector, end_label);
-        u32   num_alts   = node->case_stmt.alternatives.count;
-
-        Emit ("  ; -- CASE alternative bodies\n");
-        for (u32 i = 0; i < num_alts; i++) {
-          Node *alt = node->case_stmt.alternatives.items[i];
-          Emit ("  ; -- alternative #%u body (L%u)\n", i + 1, alt_labels[i]);
-          Emit_Label_Here (alt_labels[i]);
-          if (alt->association.expression and
-            alt->association.expression->kind == NK_BLOCK) {
-            Lower_Statement_List (&alt->association.expression->block_stmt.statements);
-          }
-          Emit_Branch_If_Needed (end_label);
-        }
-        Emit ("  ; -- END CASE (L%u)\n", end_label);
-        Emit_Label_Here (end_label);
-      }
-      break;
-
-    case NK_EXIT:
-    case NK_CONTINUE:
-      Lower_Loop_Flow_Statement (node);
-      break;
-
-    case NK_NULL_STMT:
-      break;
-
-    case NK_PRAGMA:
-      Lower_Assertion_Pragma (node);
-      break;
-
-    case NK_BLOCK:
-      {
-        Emit_Location (node->location);
-        Symbol *label_sym = node->block_stmt.label_symbol;
-        if (label_sym) {
-          Emit ("  ; BLOCK %.*s:\n", (int)label_sym->name.length, label_sym->name.data);
-          Emit_Statement_Label_Entry (label_sym, "block");
-        } else {
-          Emit ("  ; BLOCK (anonymous)\n");
-        }
-
-        bool has_handlers = node->block_stmt.handlers.count > 0;
-
-        bool block_is_secondary_stack_master =
-          Construct_Uses_Secondary_Stack (node);
-
-        if (has_handlers) {
-          Emit ("  ; -- has %u exception handler(s)\n", node->block_stmt.handlers.count);
-          Emit ("  ; -- block declarations (not covered by handler)\n");
-        } else if (node->block_stmt.declarations.count > 0) {
-          Emit ("  ; -- block declarations\n");
-        }
-
-        cg->statement_master_depth++;
-        Secondary_Stack_Master secondary = Emit_Secondary_Stack_Enter_If (
-          block_is_secondary_stack_master);
-        Collection_Master pools = { 0 };
-        Emit_Collection_Master_Enter_If (
-          &pools, &node->block_stmt.statements,
-          &node->block_stmt.declarations, true);
-        u32 finalization = Emit_Finalization_Enter (
-          &node->block_stmt.declarations, &node->block_stmt.statements, true);
-        Master_Scope master = Emit_Master_Enter_If (
-          node->block_stmt.is_task_master, node->block_stmt.master_scope_id,
-          &node->block_stmt.statements);
-        Lower_Declaration_List (&node->block_stmt.declarations);
-
-        Block_Handler_Setup handler_setup = { 0 };
-        Emit_Block_Handler_Setup (&handler_setup, &node->block_stmt.handlers);
-        Emit_Activate_Pending_Tasks (master.saved_pa);
-        Lower_Statement_List (&node->block_stmt.statements);
-        Lower_Block_Handlers (&handler_setup, &node->block_stmt.handlers, true);
-        Emit_Master_Exit (master);
-        Emit_Finalization_Exit (finalization);
-        Emit_Collection_Master_Exit (&pools);
-        Emit_Secondary_Stack_Exit (secondary);
-        cg->statement_master_depth--;
-      }
-      break;
-
-    case NK_RAISE:
-      {
-        Emit_Location (node->location);
-        if (node->raise_stmt.exception_name) {
-          Symbol *exc = node->raise_stmt.exception_name->symbol;
-          if (exc) {
-            Emit ("  ; RAISE ");
-            Emit_Symbol_Name (exc);
-            Emit ("\n");
-
-            Node       *message = node->raise_stmt.message;
-            const char *text    = message and message->kind == NK_STRING
-              ? Arena_Format ("%.*s", (int) message->string_val.text.length,
-                              message->string_val.text.data)
-              : NULL;
-            if (message and not text) Emit_Pending_Message_Value (message);
-            Emit_Raise_With_Message (exc, text, "raise statement");
-          } else {
-            Emit ("  unreachable\n");
-            cg->block_terminated = true;
-          }
-
-        } else if (node->raise_stmt.handled or cg->reraise_occurrence) {
-          u32 occurrence = node->raise_stmt.handled
-                             ? Emit_Symbol_Address (node->raise_stmt.handled)
-                             : cg->reraise_occurrence;
-          Emit_Call_Void ("void @__ada_reraise_occurrence(ptr %s)"
-                          "  ; the occurrence its handler handles",
-                          REG (occurrence));
-          Emit ("  unreachable\n");
-          cg->block_terminated = true;
-        } else {
-          Emit ("  ; RAISE (reraise)\n");
-          Emit_Reraise ();
-        }
-      }
-      break;
-
-    case NK_DELAY:
-      {
-        u32 deadline = Emit_Delay_Deadline (node);
-        Emit_Deferred_Abort_Check ();
-        Emit_Call_Void ("void @__ada_delay(i64 %s)",  REG (deadline));
-        Emit_Deferred_Abort_Check ();
-      }
-      break;
-
-    case NK_REQUEUE:
-      Lower_Requeue_Statement (node);
-      break;
-
-    case NK_ACCEPT:
-      {
-        Emit ("  ; ACCEPT %.*s\n",
-              (int) node->accept_stmt.entry_name.length,
-              node->accept_stmt.entry_name.data);
-
-        u32 entry_index_64 = Emit_Accept_Entry_Index_64 (node);
-        char monitor_operand[24] = "null";
-        if (node->accept_stmt.monitor_serial)
-          snprintf (monitor_operand, sizeof monitor_operand, "@__ada_mon.%u",
-                    node->accept_stmt.monitor_serial);
-        u32 caller_ptr = Emit_Call_Result (
-          "ptr @__ada_accept_wait(ptr %%__self_tcb, i64 %s, ptr %s)",
-          REG (entry_index_64),  monitor_operand);
-
-        if (cg->in_task_body and cg->task_body_done_label) {
-          u32 accepted = Emit_Label ();
-          Emit_Branch_Weighted (Emit_Icmp_Null_Ptr ("eq", caller_ptr),
-                                cg->task_body_done_label, accepted,
-                                BRANCH_UNLIKELY_WHEN_TRUE, NULL);
-          Emit_Label_Here (accepted);
-        }
-        Lower_Rendezvous (node, caller_ptr);
-      }
-      break;
-
-    case NK_SELECT:
-      if (not Lower_Conditional_Or_Timed_Entry_Call (node))
-        {
-          Node_List *alternatives = &node->select_stmt.alternatives;
-          Selective_Wait_Shape shape = Classify_Selective_Wait (node);
-
-          u32 done_label  = Emit_Label ();
-          u32 delay_label = shape.expiry_alternative ? Emit_Label () : 0;
-          bool retries = shape.has_terminate or shape.expiry_alternative or
-                         not shape.has_else;
-
-          u32 stack_mark =
-            Emit_Call_Result ("ptr @llvm.stacksave.p0()");
-
-          u32 *guard_slots = Emit_Selective_Wait_Guard_Slots (alternatives);
-          Emit_Selective_Wait_Family_Indices (alternatives, guard_slots);
-
-          u32 deadline_slot = shape.expiry_alternative
-            ? Emit_Selective_Wait_Deadline (alternatives, guard_slots) : 0;
-
-          if (shape.every_alternative_guarded and not shape.has_else)
-            Emit_All_Alternatives_Closed_Check (alternatives, guard_slots);
-
-          if (cg->in_task_body and not shape.has_else)
-            Emit_Selective_Wait_Publish (alternatives, guard_slots,
-                                         shape.has_terminate);
-
-          u32 retry_label = retries ? Emit_Label () : 0;
-          if (retries) Emit_Label_Here (retry_label);
-
-          for (u32 i = 0; i < alternatives->count; i++) {
-            Node *alternative = alternatives->items[i];
-            if (not alternative) continue;
-            Select_Alternative_Kind kind = alternative->select_alternative.kind;
-            if (kind == SELECT_ALTERNATIVE_DELAY) continue;
-
-            u32 next_label = Emit_Label ();
-            if (kind == SELECT_ALTERNATIVE_ACCEPT)
-              {
-                Node *accept = alternative->select_alternative.statement;
-                Emit ("  ; accept alternative: %.*s\n",
-                      (int) accept->accept_stmt.entry_name.length,
-                      accept->accept_stmt.entry_name.data);
-
-                if (guard_slots[i])
-                  Emit_Fall_Through_When (Emit_Guard_Slot_Test (guard_slots[i]),
-                                          next_label, BRANCH_ARMS_EVEN);
-
-                u32 entry_index_64 = Emit_Accept_Entry_Index_64 (accept);
-                u32 caller_ptr = Emit_Call_Result (
-                  "ptr @__ada_accept_try(ptr %%__self_tcb, i64 %s)",
-                  REG (entry_index_64));
-                Emit_Fall_Through_When (Emit_Icmp_Null_Ptr ("ne", caller_ptr),
-                                        next_label,
-                                        shape.has_else
-                                          ? BRANCH_UNLIKELY_WHEN_TRUE
-                                          : BRANCH_ARMS_EVEN);
-                Lower_Rendezvous (accept, caller_ptr);
-
-                Lower_Statement_List (&alternative->select_alternative.statements);
-                Emit_Branch_If_Needed (done_label);
-              }
-            else if (kind == SELECT_ALTERNATIVE_TERMINATE)
-              Emit_Terminate_Alternative (alternative, guard_slots[i],
-                                          next_label, retry_label);
-            Emit_Label_Here (next_label);
-          }
-
-          if (shape.has_else) {
-            Lower_Statement (node->select_stmt.else_part);
-            Emit ("  br label %%L%u\n", done_label);
-
-          } else if (shape.expiry_alternative) {
-            Emit_Selective_Wait_Expiry_Poll (deadline_slot, retry_label,
-                                             delay_label);
-          } else {
-            Emit_Call_Result ("i8 @__ada_select_block(ptr %%__self_tcb, i64 "
-                              ADA_DEADLINE_NEVER ")");
-            Emit_Deferred_Abort_Check ();
-            Emit ("  br label %%L%u\n", retry_label);
-          }
-          cg->block_terminated = true;
-
-          if (shape.expiry_alternative) {
-            Emit_Label_Here (delay_label);
-            Lower_Statement_List
-              (&shape.expiry_alternative->select_alternative.statements);
-            Emit_Branch_If_Needed (done_label);
-          }
-
-          Emit_Label_Here (done_label);
-          Emit_Call_Void ("void @llvm.stackrestore.p0(ptr %s)",  REG (stack_mark));
-        }
-      break;
-
-    case NK_CODE_STATEMENT:
-      Lower_Code_Statement (node);
-      break;
-
-    case NK_ABORT:
-      Lower_Abort_Statement (node);
-      break;
-
-    case NK_LABEL: {
-      Symbol *label_sym = node->label_node.symbol;
-      if (label_sym)
-        Emit_Statement_Label_Entry (label_sym, NULL);
-      if (node->label_node.statement)
-        Lower_Statement (node->label_node.statement);
-    } break;
-
-    case NK_GOTO:
-      Lower_Goto_Statement (node);
-      break;
-
+#define STATEMENT_LOWERING_ARM(kind, lower) case kind: lower (node); break;
+    STATEMENT_LOWERING_LIST (STATEMENT_LOWERING_ARM)
+#undef STATEMENT_LOWERING_ARM
     default:
       fprintf (stderr, "warning: unhandled statement kind %d at %s:%u\n",
           node->kind,
@@ -109115,6 +110642,7 @@ u32 Emit_Task_Start_Call (Type *task_type, Symbol *body_sym, Symbol *named,
   const char *link      = Spell_Task_Link (frame_link, *block);
   const char *task_name = Spell_Task_Name_Argument (named, name);
   const char *stack     = Spell_Task_Stack_Size (task_type);
+  Emit_Share_Collections_With (task_type, false);
   u32 handle = Emit_Call_Result_Begin ("ptr @__ada_task_start(ptr @");
   Emit_Task_Function_Name (body_sym, name);
   Emit_Call_End (", %s, %s, %s, %s, ptr %s)", link, master, task_name, stack,
@@ -109348,6 +110876,7 @@ void Emit_Component_Task_Operation (Type *ty, u32 base,
         break;
       }
       case COMPONENT_TASK_ACTIVATE: {
+        Emit_Share_Collections_With (ty, false);
         u32 tcb = Emit_Result ("load ptr, ptr %s\n",  REG (base));
         const char *stack = Spell_Task_Stack_Size (ty);
         Emit_Call_Void ("void @__ada_task_activate(ptr %s, %s)",
@@ -110244,14 +111773,6 @@ void Emit_Copy_Composite_Into_Global (Symbol *target, Type *composite,
   u32 destination = Emit_Result ("getelementptr i8, ptr %s, i64 0\n",
                                  REG (base));
   if (Is_Record (composite)) Freeze_Disc_Constraint_Preeval (composite);
-  if ((Is_Record (composite) or
-       (Is_Constrained_Array (composite) and Has_Static_Size (composite))) and
-      not Strided_Object_Is_Held_By_Pointer (composite)) {
-    Lower_Expression_Into (source, (Build_Target){ .address = destination,
-                                                   .type    = composite,
-                                                   .object  = target }, NULL);
-    return;
-  }
   if (Is_Array_Like (composite) and
       Strided_Object_Is_Held_By_Pointer (composite)) {
     Value value = Lower_Expression (source);
@@ -110259,13 +111780,10 @@ void Emit_Copy_Composite_Into_Global (Symbol *target, Type *composite,
     Emit_Adjust_After_Copy (composite, destination, value.reg);
     return;
   }
-  if (Is_Constrained_Array (composite)) {
-    Value value = Lower_Expression (source);
-    Emit_Initial_Value_Length_Check (composite, source, value);
-    Emit_Array_Value_Into (destination, value, composite);
-    Emit_Adjust_After_Copy (composite, destination,
-                            Rep_Is_Fat_Pointer (value.rep) ? 0 : value.reg);
-  }
+  if (Is_Record (composite) or Is_Constrained_Array (composite))
+    Lower_Expression_Into (source, (Build_Target){ .address = destination,
+                                                   .type    = composite,
+                                                   .object  = target }, NULL);
 }
 
 void Emit_Fill_Unconstrained_Array_Constant (Symbol *sym, Node *init) {
@@ -110575,18 +112093,11 @@ void Emit_Pending_Library_Elaboration (Pending_Elaboration_Kind kind,
     return;
   }
 
-  Type   *ty   = sym->type;
-  Rep     dst  = To_Rep (ty);
-
   Emit ("  ; elaborate %.*s\n", (int)sym->name.length, sym->name.data);
-  Value value = Lower_Expression (node);
-  Emit_Null_Exclusion_Check (value, ty);
-
-  value = Coerce_Real_To_Fixed (value, ty, dst);
-  u32 reg = value.reg;
-  if (not Rep_Is_Pointer (dst))
-    reg = Emit_Convert (value.reg, value.rep, dst).reg;
-  Emit_Store_To_Global (sym, dst, reg);
+  Emit_Transfer (Shared_View (View_Of_Address (Emit_Symbol_Address (sym),
+                                               sym->type),
+                              Object_Shared_Access (sym)),
+                 node, TRANSFER_INITIALIZE_KIND);
 }
 
 bool Has_Pending_Library_Elaborations () {
@@ -111847,27 +113358,6 @@ void Emit_Allocator_Bounds_Agreement (Type   *access_subtype,
   Emit_Close_Null_Skip (skip);
 }
 
-void Emit_Store_Value_To_Object (Symbol      *sym,
-                                 Type   *object_type,
-                                 Value   value,
-                                 Type   *source_range_type,
-                                 Node *value_node)
-{
-  value = Coerce_Real_To_Fixed (value, object_type, To_Rep (object_type));
-
-  if (Has_Scalar_Representation (object_type))
-    Emit_Constraint_Check_For (value, object_type, source_range_type,
-                               value_node);
-
-  if (Is_Access (object_type)) {
-    Emit_Access_Designated_Disc_Check (value.reg, value.rep, object_type);
-    Emit_Allocator_Bounds_Agreement (object_type, value_node, value.reg, value.rep);
-  }
-
-  Rep rep = To_Rep (object_type);
-  Emit_Store_To_Symbol (sym, rep, Emit_Convert (value.reg, value.rep, rep).reg, NULL);
-}
-
 void Emit_Copy_Record_Sized_By_Its_Value (Symbol *sym, Type *record_type,
                                           u32 source)
 {
@@ -112205,6 +113695,13 @@ void Lower_Library_Global_Object (Node        *node,
   if (Object_Finalizable_Kind (node, shape->type) != FINALIZABLE_NONE)
     Defer_Library_Elaboration (PENDING_ELABORATION_CONTROLLED_OBJECT_KIND,
                                sym, node);
+
+  if (sym->is_collection_head) {
+    Emit (" = %sglobal " COLLECTION_HEAD_CELL_TYPE " zeroinitializer"
+          "  ; the collection's head and its lock\n",
+          cg->generating_loaded_unit ? "linkonce_odr " : "");
+    return;
+  }
 
   Emit (" = %s%sglobal %s%s\n",
         cg->generating_loaded_unit ? "linkonce_odr " : "",
@@ -112571,48 +114068,6 @@ void Emit_Copy_Dynamic_Stride_Array (Type *array_type, u32 target,
     Emit_Element_Interval_Of_Value (source, array_type, szt));
 }
 
-void Emit_Bind_Index_Constrained_Array_Storage (Node *node,
-                                                Symbol      *sym,
-                                                Type   *ty)
-{
-  Node *object_type = node->object_decl.object_type;
-  if (not object_type or object_type->kind != NK_SUBTYPE_INDICATION or
-      not object_type->subtype_ind.constraint or
-      object_type->subtype_ind.constraint->kind != NK_INDEX_CONSTRAINT)
-    return;
-
-  Node_List *ranges = &object_type->subtype_ind.constraint->index_constraint.ranges;
-  if (ranges->count == 0) return;
-
-  Rep bound_rep  = Pick_Bound_Rep (ty);
-  u32 dimensions = ranges->count;
-
-  DIMENSION_SCRATCH (u32, low,  dimensions);
-  DIMENSION_SCRATCH (u32, high, dimensions);
-  for (u32 d = 0; d < dimensions; d++) {
-    Node *range = ranges->items[d];
-    if (not range or range->kind != NK_RANGE or
-        not range->range.low or not range->range.high)
-      return;
-    Value low_value  = Lower_Expression (range->range.low);
-    Value high_value = Lower_Expression (range->range.high);
-    low[d]  = Coerce_To_Rep (low_value.reg,  low_value.rep,  bound_rep);
-    high[d] = Coerce_To_Rep (high_value.reg, high_value.rep, bound_rep);
-  }
-
-  Rep szt = Pick_Size_Rep ();
-  u32 total_length = Emit_Extent_Product (low, high, dimensions, bound_rep,
-                                          szt);
-
-  u32 byte_length = Emit_Array_Allocation_Bytes (ty, total_length, szt);
-  u32 data = Emit_Declared_Object_Storage (
-    byte_length, ty, "array constrained by its index constraint");
-  if (Element_Size_Is_Run_Time (ty)) Emit_Create_Dynamic_Stride_Array (ty, data);
-
-  Emit_Store_To_Symbol (sym, REP_FAT,
-    Emit_Fat_Pointer_MultiDim (data, low, high, dimensions, bound_rep,
-                               bound_rep).reg, NULL);
-}
 
 void Emit_Acquire_Frame_Slot_Storage (Node        *node,
                                       Symbol             *sym,
@@ -112691,6 +114146,12 @@ void Emit_Acquire_Alloca_Storage (Node        *node,
     return;
   }
 
+  if (sym->is_collection_head) {
+    Emit_Local_Frame_Slot (sym, " = alloca " COLLECTION_HEAD_CELL_TYPE
+                           "  ; the collection's head and its lock\n");
+    return;
+  }
+
   if (Object_Is_Held_Off_The_Stack (sym)) {
     Emit_Storage_Off_The_Stack (sym, false);
     if (not shape->is_record)
@@ -112764,9 +114225,6 @@ void Emit_Acquire_Alloca_Storage (Node        *node,
                            Spell_Rep (shape->rep),
                            Spell_Alignment (sym, Get_Bits (shape->rep) / 8));
   }
-
-  if (shape->is_array and not shape->is_constrained_array)
-    Emit_Bind_Index_Constrained_Array_Storage (node, sym, ty);
 }
 
 bool Component_Holds_Only_Plain_Data (Type *rec, u32 ci) {
@@ -113050,7 +114508,7 @@ void Lower_Object_Initializer (Node        *node,
                                const Object_Shape *shape)
 {
   Node *init      = node->object_decl.init;
-  Type   *ty        = shape->type;
+  Type *ty        = shape->type;
   Node *aggregate = Find_Init_Aggregate (init);
 
   if (shape->value_model) {
@@ -113062,9 +114520,6 @@ void Lower_Object_Initializer (Node        *node,
     Emit_Copy_Dynamic_Stride_Array (ty, Emit_Symbol_Field_Addr (sym, 0),
                                     source);
     Emit_Adjust_Object_After_Copy (ty, sym, source.reg);
-
-  } else if (Object_Is_Built_In_Its_Storage (shape)) {
-    Lower_Composite_Initializer (node, sym, shape);
 
   } else if (Is_Fixed_Point (ty) and init->kind == NK_REAL) {
     double small = Get_Base_Small (ty);
@@ -113078,34 +114533,25 @@ void Lower_Object_Initializer (Node        *node,
     Emit_Constraint_Check (Wrap (scaled, rep), ty, NULL);
     Emit_Store_To_Symbol (sym, rep, scaled, NULL);
 
-  } else if (shape->is_array and aggregate) {
+  } else if (shape->is_array and not Object_Is_Built_In_Its_Storage (shape) and
+             aggregate) {
     Lower_Array_Aggregate_Initializer (node, sym, shape, aggregate);
 
-  } else if (shape->is_array and Type_Needs_Fat_Pointer (ty) and
-             init->kind != NK_AGGREGATE) {
+  } else if (shape->is_array and Type_Needs_Fat_Pointer (ty)) {
     Lower_Array_Initializer_Into_Acquired_Storage (node, sym, shape);
 
-  } else if (shape->is_array and not Type_Needs_Fat_Pointer (ty)) {
-    Value source = Lower_Expression (init);
-    Emit_Initial_Value_Length_Check (ty, init, source);
-    u32   data   = Emit_Array_Value_Base (source);
-    u32   bytes  = Static_Size_Or (ty, shape->element_size);
-    if (bytes > 0)
-      Emit_Memcpy_To_Symbol (sym, data, bytes, "constrained array init from expr");
-    Emit_Adjust_Object_After_Copy (ty, sym, source.reg);
+  } else if (shape->is_array or shape->is_record) {
+    Lower_Composite_Initializer (node, sym, shape);
 
-  } else if (not shape->is_array) {
+  } else {
     Value *disc_cache = NULL;
     Type  *designated = Get_Designated (ty);
     u32    disc_count = Cache_Disc_Constraint_Values (designated, &disc_cache);
     if (disc_count > 0) Push_Disc_Cache (designated, disc_cache, disc_count);
-
-    Value value = Lower_Expression (init);
+    Emit_Transfer (Shared_View (View_Of_Address (Emit_Symbol_Address (sym), ty),
+                                Object_Shared_Access (sym)),
+                   init, TRANSFER_INITIALIZE_KIND);
     if (disc_count > 0) Pop_Disc_Cache ();
-
-    Emit_Store_Value_To_Object (sym, ty, value, Known_Value_Subtype (init),
-                                init);
-
     Bound_Cache_Forget_All ();
   }
 }
@@ -113310,6 +114756,7 @@ void Lower_Object_Declaration (Node *node) {
       else
         Emit_Acquire_Alloca_Storage (node, sym, &shape);
       Emit_Level_Word_Slot (sym, "the level it carries");
+      if (sym->is_collection_head) Emit_Open_Collection_Head (sym);
       tasks_after_initialization = Task_Constraints_Read_Discriminants (ty) or
                                    Task_Storage_Is_Fat (ty);
       if (not tasks_after_initialization) Emit_Object_Task_Elaboration (sym, ty);
@@ -118044,6 +119491,7 @@ void Emit_Program_Entry_Point () {
 
   Emit_Call_Void_Of (cg->main_candidate, "()");
   Emit_Call_Void ("void @__ada_join_all()");
+  Emit_Call_Void ("void @__ada_ownership_report()");
 
   Elaboration_Call_Set finalizers = { .names = { .count = 0 } };
   Elaboration_Call_Set finalized  = { .names = { .count = 0 } };
@@ -119043,7 +120491,7 @@ void Emit_Runtime_Storage () {
     "define linkonce_odr noalias ptr @__ada_allocate(i64 %size)"
       ADA_MAY_RAISE " {\n"
     "entry:\n"
-    "  %p = call ptr @malloc (i64 %size)\n"
+    "  %p = call ptr @__ada_heap_take (i64 %size)\n"
     "  %isnull = icmp eq ptr %p, null\n"
     "  br i1 %isnull, label %exhausted, label %ok\n"
     "ok:\n"
@@ -119053,9 +120501,11 @@ void Emit_Runtime_Storage () {
     "}\n\n"
     "define linkonce_odr void @__ada_deallocate(ptr %p, i64 %size) nounwind {\n"
     "entry:\n"
-    "  call void @free (ptr %p)  ; free(null) is defined and does nothing\n"
+    "  call void @__ada_heap_give (ptr %p)  ; giving null is defined and does nothing\n"
     "  ret void\n"
     "}\n\n");
+
+  Emit_Verbatim (HEAP_CACHE_RUNTIME);
 
   Emit_Verbatim (COLLECTION_RESERVATION_RUNTIME);
 
@@ -119066,7 +120516,13 @@ void Emit_Runtime_Storage () {
                                  POOL_MARK_CHECKED, POOL_ERRONEOUS_CHECKED,
                                  ADA_MAY_RAISE)
       : COLLECTION_POOL_RUNTIME ("", "", "", "", "", "", " nounwind"));
+  Emit_Verbatim (
+    Pool_Detects_Double_Free ()
+      ? INLINE_REGION_RUNTIME (INLINE_REGION_GUARD_CHECKED,
+                               POOL_ERRONEOUS_CHECKED, ADA_MAY_RAISE)
+      : INLINE_REGION_RUNTIME ("", "", " nounwind"));
 
+  Emit_Verbatim (OWNERSHIP_STATS_RUNTIME);
   Emit_Verbatim (COLLECTION_CHAIN_RUNTIME);
   Emit_Verbatim (COLLECTION_BUDGET_RUNTIME);
 
@@ -119167,7 +120623,7 @@ void Emit_Runtime_Storage () {
       ADA_MAY_RAISE " {\n"
     "entry:\n"
     "  %have_previous = icmp ne ptr %previous, null\n"
-    "  br i1 %have_previous, label %inherit, label %initial\n"
+    "  br i1 %have_previous, label %inherit, label %size\n"
     "inherit:\n"
     "  %previous_next = load ptr, ptr %previous\n"
     SECONDARY_STACK_CAPACITY ("previous_capacity", "%previous")
@@ -119177,12 +120633,10 @@ void Emit_Runtime_Storage () {
     "  %bounded = select i1 %over_cap, i64 "
       TEXT_OF (SECONDARY_STACK_MAX_CHUNK_BYTES) ", i64 %doubled\n"
     "  br label %size\n"
-    "initial:\n"
-    "  br label %size\n"
     "size:\n"
-    "  %next = phi ptr [ null, %initial ], [ %previous_next, %inherit ]\n"
+    "  %next = phi ptr [ null, %entry ], [ %previous_next, %inherit ]\n"
     "  %wanted = phi i64 [ "
-      TEXT_OF (SECONDARY_STACK_FIRST_CHUNK_BYTES) ", %initial ],"
+      TEXT_OF (SECONDARY_STACK_FIRST_CHUNK_BYTES) ", %entry ],"
       " [ %bounded, %inherit ]\n"
     "  %tight = icmp ult i64 %wanted, %need\n"
     "  %capacity = select i1 %tight, i64 %need, i64 %wanted\n"
@@ -119889,617 +121343,96 @@ void Emit_Runtime_Owned_Walk () {
     "}\n");
 
   Emit_Verbatim (
-    "define linkonce_odr i64 @__ada_eh_read_uleb(ptr %cur) nounwind {\n"
-    LEB128_LOOP_TEXT
-    "  ret i64 %val2\n"
-    "}\n");
+    UNWIND_LEB_TEXT ("linkonce_odr", "__ada_eh")
+    UNWIND_READ_TEXT ("linkonce_odr", "__ada_eh")
+    UNWIND_DESCRIBE_TEXT ("linkonce_odr", "__ada_eh")
+    CFI_RULES_TEXT ("linkonce_odr", "__ada_eh"));
 
   Emit_Verbatim (
-    "define linkonce_odr i64 @__ada_eh_read_sleb(ptr %cur) nounwind {\n"
-    LEB128_LOOP_TEXT
-    LEB128_SIGN_TAIL_TEXT
-    "}\n");
-
-  Emit_Verbatim (
-    "define linkonce_odr i64 @__ada_eh_read_pointer(ptr %cur, i64 %enc) nounwind {\n"
+    "@__ada_eh_slot_register = linkonce_odr hidden constant [7 x i64] [i64 3, i64 6, i64 12, i64 13, i64 14, i64 15, i64 16], align 8\n"
+    "\n"
+    "define linkonce_odr i1 @__ada_eh_frame_rules(ptr %frame, i64 %target, i1 %strict, ptr %out) nounwind {\n"
     "entry:\n"
-    "  %p = load ptr, ptr %cur\n"
-    "  %p_i = ptrtoint ptr %p to i64\n"
-    "  %low = and i64 %enc, 15\n"
-    "  %app = and i64 %enc, 112\n"
-    "  %abs = icmp eq i64 %app, 0\n"
-    "  %pcrel = icmp eq i64 %app, 16\n"
-    "  %app_ok = or i1 %abs, %pcrel\n"
-    "  br i1 %app_ok, label %size, label %fail\n"
-    "size:\n"
-    "  switch i64 %low, label %fail [\n"
-    "    i64 0, label %d8\n"
-    "    i64 4, label %d8\n"
-    "    i64 12, label %d8\n"
-    "    i64 3, label %d4u\n"
-    "    i64 11, label %d4s\n"
-    "  ]\n"
-    "d4u:\n"
-    "  %vu32 = load i32, ptr %p, align 1\n"
-    "  %vu = zext i32 %vu32 to i64\n"
-    "  br label %join\n"
-    "d4s:\n"
-    "  %vs32 = load i32, ptr %p, align 1\n"
-    "  %vs = sext i32 %vs32 to i64\n"
-    "  br label %join\n"
-    "d8:\n"
-    "  %v64 = load i64, ptr %p, align 1\n"
-    "  br label %join\n"
-    "join:\n"
-    "  %val = phi i64 [ %vu, %d4u ], [ %vs, %d4s ], [ %v64, %d8 ]\n"
-    "  %adv = phi i64 [ 4, %d4u ], [ 4, %d4s ], [ 8, %d8 ]\n"
-    "  %pn = getelementptr i8, ptr %p, i64 %adv\n"
-    "  store ptr %pn, ptr %cur\n"
-    "  %base = select i1 %pcrel, i64 %p_i, i64 0\n"
-    "  %raw = add i64 %base, %val\n"
-    "  %null_raw = icmp eq i64 %raw, 0\n"
-    "  br i1 %null_raw, label %fail, label %maybe_ind\n"
-    "maybe_ind:\n"
-    "  %indbit = and i64 %enc, 128\n"
-    "  %ind = icmp ne i64 %indbit, 0\n"
-    "  br i1 %ind, label %deref, label %direct\n"
-    "deref:\n"
-    "  %slot_ptr = inttoptr i64 %raw to ptr\n"
-    "  %final = load i64, ptr %slot_ptr, align 8\n"
-    "  ret i64 %final\n"
-    "direct:\n"
-    "  ret i64 %raw\n"
-    "fail:\n"
-    "  ret i64 0\n"
-    "}\n");
-
-  Emit_Verbatim (
-    "define linkonce_odr i64 @__ada_eh_reg_slot(i64 %reg) nounwind {\n"
-    "entry:\n"
-    "  switch i64 %reg, label %none [\n"
-    "    i64 3, label %s0\n"
-    "    i64 6, label %s1\n"
-    "    i64 12, label %s2\n"
-    "    i64 13, label %s3\n"
-    "    i64 14, label %s4\n"
-    "    i64 15, label %s5\n"
-    "    i64 16, label %s6\n"
-    "  ]\n"
-    "s0:\n"
-    "  ret i64 0\n"
-    "s1:\n"
-    "  ret i64 1\n"
-    "s2:\n"
-    "  ret i64 2\n"
-    "s3:\n"
-    "  ret i64 3\n"
-    "s4:\n"
-    "  ret i64 4\n"
-    "s5:\n"
-    "  ret i64 5\n"
-    "s6:\n"
-    "  ret i64 6\n"
-    "none:\n"
-    "  ret i64 -1\n"
-    "}\n");
-
-  Emit_Verbatim (
-    "define linkonce_odr i64 @__ada_eh_cie_parse(ptr %cie, ptr %meta) nounwind {\n"
-    "entry:\n"
-    "  %cur = alloca ptr, align 8\n"
-    "  %len32 = load i32, ptr %cie, align 1\n"
-    "  %huge = icmp eq i32 %len32, -1\n"
-    "  br i1 %huge, label %fail, label %len_ok\n"
-    "len_ok:\n"
-    "  %len = zext i32 %len32 to i64\n"
-    "  %cie_i = ptrtoint ptr %cie to i64\n"
-    "  %body_i = add i64 %cie_i, 4\n"
-    "  %end_i = add i64 %body_i, %len\n"
-    "  %id_p = getelementptr i8, ptr %cie, i64 4\n"
-    "  %id = load i32, ptr %id_p, align 1\n"
-    "  %is_cie = icmp eq i32 %id, 0\n"
-    "  br i1 %is_cie, label %id_ok, label %fail\n"
-    "id_ok:\n"
-    "  %v_p = getelementptr i8, ptr %cie, i64 8\n"
-    "  %v = load i8, ptr %v_p, align 1\n"
-    "  %v1 = icmp eq i8 %v, 1\n"
-    "  %v3 = icmp eq i8 %v, 3\n"
-    "  %v_ok = or i1 %v1, %v3\n"
-    "  br i1 %v_ok, label %find_nul, label %fail\n"
-    "find_nul:\n"
-    "  %aug0 = getelementptr i8, ptr %cie, i64 9\n"
-    "  br label %nul\n"
-    "nul:\n"
-    "  %np = phi ptr [ %aug0, %find_nul ], [ %npn, %nul_more ]\n"
-    "  %c = load i8, ptr %np, align 1\n"
-    "  %endstr = icmp eq i8 %c, 0\n"
-    "  br i1 %endstr, label %fields, label %nul_more\n"
-    "nul_more:\n"
-    "  %npn = getelementptr i8, ptr %np, i64 1\n"
-    "  br label %nul\n"
-    "fields:\n"
-    "  %after_nul = getelementptr i8, ptr %np, i64 1\n"
-    "  store ptr %after_nul, ptr %cur\n"
-    "  %code = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %data = call i64 @__ada_eh_read_sleb(ptr %cur)\n"
-    "  %ra = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %ra_ok = icmp eq i64 %ra, 16\n"
-    "  br i1 %ra_ok, label %defaults, label %fail\n"
-    "defaults:\n"
-    "  %m0 = getelementptr [8 x i64], ptr %meta, i64 0, i64 0\n"
-    "  store i64 %code, ptr %m0\n"
-    "  %m1 = getelementptr [8 x i64], ptr %meta, i64 0, i64 1\n"
-    "  store i64 %data, ptr %m1\n"
-    "  %m2 = getelementptr [8 x i64], ptr %meta, i64 0, i64 2\n"
-    "  store i64 0, ptr %m2\n"
-    "  %m3 = getelementptr [8 x i64], ptr %meta, i64 0, i64 3\n"
-    "  store i64 0, ptr %m3\n"
-    "  %m5 = getelementptr [8 x i64], ptr %meta, i64 0, i64 5\n"
-    "  store i64 %end_i, ptr %m5\n"
-    "  %m6 = getelementptr [8 x i64], ptr %meta, i64 0, i64 6\n"
-    "  store i64 0, ptr %m6\n"
-    "  %a0 = load i8, ptr %aug0, align 1\n"
-    "  %noaug = icmp eq i8 %a0, 0\n"
-    "  br i1 %noaug, label %plain, label %need_z\n"
-    "plain:\n"
-    "  %ip = load ptr, ptr %cur\n"
-    "  %ip_i = ptrtoint ptr %ip to i64\n"
-    "  %m4a = getelementptr [8 x i64], ptr %meta, i64 0, i64 4\n"
-    "  store i64 %ip_i, ptr %m4a\n"
-    "  ret i64 0\n"
-    "need_z:\n"
-    "  %isz = icmp eq i8 %a0, 122\n"
-    "  br i1 %isz, label %zed, label %fail\n"
-    "zed:\n"
-    "  %alen = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %adp = load ptr, ptr %cur\n"
-    "  %adp_i = ptrtoint ptr %adp to i64\n"
-    "  %instr_i = add i64 %adp_i, %alen\n"
-    "  %m4b = getelementptr [8 x i64], ptr %meta, i64 0, i64 4\n"
-    "  store i64 %instr_i, ptr %m4b\n"
-    "  store i64 1, ptr %m6\n"
-    "  %aug1 = getelementptr i8, ptr %aug0, i64 1\n"
-    "  br label %ach\n"
-    "ach:\n"
-    "  %ap = phi ptr [ %aug1, %zed ], [ %apn, %ach_next ]\n"
-    "  %ac = load i8, ptr %ap, align 1\n"
-    "  switch i8 %ac, label %fail [\n"
-    "    i8 0, label %done\n"
-    "    i8 80, label %pers\n"
-    "    i8 76, label %lsda\n"
-    "    i8 82, label %renc\n"
-    "  ]\n"
-    "pers:\n"
-    "  %pe_p = load ptr, ptr %cur\n"
-    "  %pe = load i8, ptr %pe_p, align 1\n"
-    "  %pe_n = getelementptr i8, ptr %pe_p, i64 1\n"
-    "  store ptr %pe_n, ptr %cur\n"
-    "  %pe64 = zext i8 %pe to i64\n"
-    "  %pv = call i64 @__ada_eh_read_pointer(ptr %cur, i64 %pe64)\n"
-    "  %pv0 = icmp eq i64 %pv, 0\n"
-    "  br i1 %pv0, label %fail, label %pers_ok\n"
-    "pers_ok:\n"
-    "  store i64 %pv, ptr %m2\n"
-    "  br label %ach_next\n"
-    "lsda:\n"
-    "  %lp = load ptr, ptr %cur\n"
-    "  %lp_n = getelementptr i8, ptr %lp, i64 1\n"
-    "  store ptr %lp_n, ptr %cur\n"
-    "  br label %ach_next\n"
-    "renc:\n"
-    "  %rp = load ptr, ptr %cur\n"
-    "  %re = load i8, ptr %rp, align 1\n"
-    "  %rp_n = getelementptr i8, ptr %rp, i64 1\n"
-    "  store ptr %rp_n, ptr %cur\n"
-    "  %re64 = zext i8 %re to i64\n"
-    "  store i64 %re64, ptr %m3\n"
-    "  br label %ach_next\n"
-    "ach_next:\n"
-    "  %apn = getelementptr i8, ptr %ap, i64 1\n"
-    "  br label %ach\n"
-    "done:\n"
-    "  ret i64 0\n"
-    "fail:\n"
-    "  ret i64 1\n"
-    "}\n");
-
-  Emit_Verbatim (
-    "define linkonce_odr i64 @__ada_eh_frame_rules(i64 %pc_begin,"
-      " i64 %target, ptr %ci_start, ptr %ci_end, ptr %fi_start, ptr %fi_end,"
-      " i64 %code_align, i64 %data_align, i64 %lax, ptr %out) nounwind {\n"
-    "entry:\n"
-    "  %cur = alloca ptr, align 8\n"
-    "  %loc = alloca i64, align 8\n"
-    "  %cfa_reg = alloca i64, align 8\n"
-    "  %cfa_off = alloca i64, align 8\n"
-    "  %mask = alloca i64, align 8\n"
-    "  %offs = alloca [7 x i64], align 8\n"
-    "  %cie_mask = alloca i64, align 8\n"
-    "  %cie_offs = alloca [7 x i64], align 8\n"
-    "  %rs_creg = alloca [4 x i64], align 8\n"
-    "  %rs_coff = alloca [4 x i64], align 8\n"
-    "  %rs_mask = alloca [4 x i64], align 8\n"
-    "  %rs_offs = alloca [28 x i64], align 8\n"
-    "  %rs_top = alloca i64, align 8\n"
-    "  %phase = alloca i64, align 8\n"
-    "  %strict = icmp eq i64 %lax, 0\n"
-    "  store ptr %ci_start, ptr %cur\n"
-    "  store i64 %pc_begin, ptr %loc\n"
-    "  store i64 0, ptr %cfa_reg\n"
-    "  store i64 0, ptr %cfa_off\n"
-    "  store i64 0, ptr %mask\n"
-    "  store i64 0, ptr %cie_mask\n"
-    "  store i64 0, ptr %rs_top\n"
-    "  store i64 0, ptr %phase\n"
-    "  br label %step\n"
-    "step:\n"
-    "  %p = load ptr, ptr %cur\n"
-    "  %ph = load i64, ptr %phase\n"
-    "  %in_cie = icmp eq i64 %ph, 0\n"
-    "  %pend = select i1 %in_cie, ptr %ci_end, ptr %fi_end\n"
-    "  %p_i = ptrtoint ptr %p to i64\n"
-    "  %e_i = ptrtoint ptr %pend to i64\n"
-    "  %more = icmp ult i64 %p_i, %e_i\n"
-    "  br i1 %more, label %fetch, label %phase_end\n"
-    "phase_end:\n"
-    "  br i1 %in_cie, label %to_fde, label %finish\n"
-    "to_fde:\n"
-    "  %m0 = load i64, ptr %mask\n"
-    "  store i64 %m0, ptr %cie_mask\n"
-    "  br label %snap\n"
-    "snap:\n"
-    "  %si = phi i64 [ 0, %to_fde ], [ %si_n, %snap ]\n"
-    "  %s_src = getelementptr [7 x i64], ptr %offs, i64 0, i64 %si\n"
-    "  %s_v = load i64, ptr %s_src\n"
-    "  %s_dst = getelementptr [7 x i64], ptr %cie_offs, i64 0, i64 %si\n"
-    "  store i64 %s_v, ptr %s_dst\n"
-    "  %si_n = add i64 %si, 1\n"
-    "  %s_done = icmp uge i64 %si_n, 7\n"
-    "  br i1 %s_done, label %snapped, label %snap\n"
-    "snapped:\n"
-    "  store ptr %fi_start, ptr %cur\n"
-    "  store i64 1, ptr %phase\n"
-    "  br label %step\n"
-    "fetch:\n"
-    "  %op8 = load i8, ptr %p, align 1\n"
-    "  %p1 = getelementptr i8, ptr %p, i64 1\n"
-    "  store ptr %p1, ptr %cur\n"
-    "  %op = zext i8 %op8 to i64\n"
-    "  %hi = lshr i64 %op, 6\n"
-    "  switch i64 %hi, label %ext [\n"
-    "    i64 1, label %adv_small\n"
-    "    i64 2, label %off_small\n"
-    "    i64 3, label %restore_op\n"
-    "  ]\n"
-    "adv_small:\n"
-    "  %d_s = and i64 %op, 63\n"
-    "  br label %advance\n"
-    "adv1:\n"
-    "  %pa1 = load ptr, ptr %cur\n"
-    "  %b1 = load i8, ptr %pa1, align 1\n"
-    "  %pa1n = getelementptr i8, ptr %pa1, i64 1\n"
-    "  store ptr %pa1n, ptr %cur\n"
-    "  %d1 = zext i8 %b1 to i64\n"
-    "  br label %advance\n"
-    "adv2:\n"
-    "  %pa2 = load ptr, ptr %cur\n"
-    "  %b2 = load i16, ptr %pa2, align 1\n"
-    "  %pa2n = getelementptr i8, ptr %pa2, i64 2\n"
-    "  store ptr %pa2n, ptr %cur\n"
-    "  %d2 = zext i16 %b2 to i64\n"
-    "  br label %advance\n"
-    "adv4:\n"
-    "  %pa4 = load ptr, ptr %cur\n"
-    "  %b4 = load i32, ptr %pa4, align 1\n"
-    "  %pa4n = getelementptr i8, ptr %pa4, i64 4\n"
-    "  store ptr %pa4n, ptr %cur\n"
-    "  %d4 = zext i32 %b4 to i64\n"
-    "  br label %advance\n"
-    "advance:\n"
-    "  %adelta = phi i64 [ %d_s, %adv_small ], [ %d1, %adv1 ], [ %d2, %adv2 ], [ %d4, %adv4 ]\n"
-    "  %scaled = mul i64 %adelta, %code_align\n"
-    "  %l0 = load i64, ptr %loc\n"
-    "  %l1 = add i64 %l0, %scaled\n"
-    "  store i64 %l1, ptr %loc\n"
-    "  %past = icmp ugt i64 %l1, %target\n"
-    "  %stop = and i1 %past, %strict\n"
-    "  br i1 %stop, label %finish, label %step\n"
-    "off_small:\n"
-    "  %r_s = and i64 %op, 63\n"
-    "  %n_s = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %o_s = mul i64 %n_s, %data_align\n"
-    "  br label %setrule\n"
-    "off_ext:\n"
-    "  %r_e = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %n_e = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %o_e = mul i64 %n_e, %data_align\n"
-    "  br label %setrule\n"
-    "off_sf:\n"
-    "  %r_f = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %n_f = call i64 @__ada_eh_read_sleb(ptr %cur)\n"
-    "  %o_f = mul i64 %n_f, %data_align\n"
-    "  br label %setrule\n"
-    "setrule:\n"
-    "  %sreg = phi i64 [ %r_s, %off_small ], [ %r_e, %off_ext ], [ %r_f, %off_sf ]\n"
-    "  %soff = phi i64 [ %o_s, %off_small ], [ %o_e, %off_ext ], [ %o_f, %off_sf ]\n"
-    "  %slot = call i64 @__ada_eh_reg_slot(i64 %sreg)\n"
-    "  %untracked = icmp slt i64 %slot, 0\n"
-    "  br i1 %untracked, label %step, label %set2\n"
-    "set2:\n"
-    "  %m1 = load i64, ptr %mask\n"
-    "  %bit = shl i64 1, %slot\n"
-    "  %m2 = or i64 %m1, %bit\n"
-    "  store i64 %m2, ptr %mask\n"
-    "  %o_p = getelementptr [7 x i64], ptr %offs, i64 0, i64 %slot\n"
-    "  store i64 %soff, ptr %o_p\n"
-    "  br label %step\n"
-    "restore_op:\n"
-    "  %r_r = and i64 %op, 63\n"
-    "  br label %dorestore\n"
-    "restore_ext:\n"
-    "  %r_x = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  br label %dorestore\n"
-    "dorestore:\n"
-    "  %rreg = phi i64 [ %r_r, %restore_op ], [ %r_x, %restore_ext ]\n"
-    "  %ph_r = load i64, ptr %phase\n"
-    "  %in_cie_r = icmp eq i64 %ph_r, 0\n"
-    "  br i1 %in_cie_r, label %refuse, label %dorestore2\n"
-    "dorestore2:\n"
-    "  %slot_r = call i64 @__ada_eh_reg_slot(i64 %rreg)\n"
-    "  %untracked_r = icmp slt i64 %slot_r, 0\n"
-    "  br i1 %untracked_r, label %step, label %dorestore3\n"
-    "dorestore3:\n"
-    "  %cm = load i64, ptr %cie_mask\n"
-    "  %cbit = shl i64 1, %slot_r\n"
-    "  %chas = and i64 %cm, %cbit\n"
-    "  %m3 = load i64, ptr %mask\n"
-    "  %cinv = xor i64 %cbit, -1\n"
-    "  %m3c = and i64 %m3, %cinv\n"
-    "  %m4 = or i64 %m3c, %chas\n"
-    "  store i64 %m4, ptr %mask\n"
-    "  %co_p = getelementptr [7 x i64], ptr %cie_offs, i64 0, i64 %slot_r\n"
-    "  %cov = load i64, ptr %co_p\n"
-    "  %o_p2 = getelementptr [7 x i64], ptr %offs, i64 0, i64 %slot_r\n"
-    "  store i64 %cov, ptr %o_p2\n"
-    "  br label %step\n"
-    "ext:\n"
-    "  switch i64 %op, label %refuse [\n"
-    "    i64 0, label %step\n"
-    "    i64 2, label %adv1\n"
-    "    i64 3, label %adv2\n"
-    "    i64 4, label %adv4\n"
-    "    i64 5, label %off_ext\n"
-    "    i64 6, label %restore_ext\n"
-    "    i64 7, label %undef_op\n"
-    "    i64 8, label %sameval\n"
-    "    i64 9, label %reg_op\n"
-    "    i64 10, label %remember\n"
-    "    i64 11, label %recall\n"
-    "    i64 12, label %def_cfa\n"
-    "    i64 13, label %def_cfa_reg\n"
-    "    i64 14, label %def_cfa_off\n"
-    "    i64 15, label %cfa_expr\n"
-    "    i64 16, label %expr_op\n"
-    "    i64 17, label %off_sf\n"
-    "    i64 18, label %def_cfa_sf\n"
-    "    i64 19, label %def_cfa_off_sf\n"
-    "    i64 20, label %val_off\n"
-    "    i64 21, label %val_off_sf\n"
-    "    i64 22, label %val_expr\n"
-    "    i64 46, label %args_size\n"
-    "  ]\n"
-    "undef_op:\n"
-    "  %r_u = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %slot_u = call i64 @__ada_eh_reg_slot(i64 %r_u)\n"
-    "  %tracked_u = icmp sge i64 %slot_u, 0\n"
-    "  br i1 %tracked_u, label %refuse, label %step\n"
-    "sameval:\n"
-    "  %r_v = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %slot_v = call i64 @__ada_eh_reg_slot(i64 %r_v)\n"
-    "  %untracked_v = icmp slt i64 %slot_v, 0\n"
-    "  br i1 %untracked_v, label %step, label %sameval2\n"
-    "sameval2:\n"
-    "  %is_ra = icmp eq i64 %slot_v, 6\n"
-    "  br i1 %is_ra, label %refuse, label %sameval3\n"
-    "sameval3:\n"
-    "  %vbit = shl i64 1, %slot_v\n"
-    "  %vinv = xor i64 %vbit, -1\n"
-    "  %m5 = load i64, ptr %mask\n"
-    "  %m6 = and i64 %m5, %vinv\n"
-    "  store i64 %m6, ptr %mask\n"
-    "  br label %step\n"
-    "reg_op:\n"
-    "  %r_a = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %r_b = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %slot_a = call i64 @__ada_eh_reg_slot(i64 %r_a)\n"
-    "  %tracked_a = icmp sge i64 %slot_a, 0\n"
-    "  br i1 %tracked_a, label %refuse, label %step\n"
-    "remember:\n"
-    "  %t = load i64, ptr %rs_top\n"
-    "  %full = icmp uge i64 %t, 4\n"
-    "  br i1 %full, label %refuse, label %push\n"
-    "push:\n"
-    "  %cr_now = load i64, ptr %cfa_reg\n"
-    "  %rc_p = getelementptr [4 x i64], ptr %rs_creg, i64 0, i64 %t\n"
-    "  store i64 %cr_now, ptr %rc_p\n"
-    "  %co_now = load i64, ptr %cfa_off\n"
-    "  %ro_p = getelementptr [4 x i64], ptr %rs_coff, i64 0, i64 %t\n"
-    "  store i64 %co_now, ptr %ro_p\n"
-    "  %m_now = load i64, ptr %mask\n"
-    "  %rm_p = getelementptr [4 x i64], ptr %rs_mask, i64 0, i64 %t\n"
-    "  store i64 %m_now, ptr %rm_p\n"
-    "  %t7 = mul i64 %t, 7\n"
-    "  br label %push_reg\n"
-    "push_reg:\n"
-    "  %pi = phi i64 [ 0, %push ], [ %pi_n, %push_reg ]\n"
-    "  %ps = getelementptr [7 x i64], ptr %offs, i64 0, i64 %pi\n"
-    "  %pv2 = load i64, ptr %ps\n"
-    "  %pdx = add i64 %t7, %pi\n"
-    "  %pd = getelementptr [28 x i64], ptr %rs_offs, i64 0, i64 %pdx\n"
-    "  store i64 %pv2, ptr %pd\n"
-    "  %pi_n = add i64 %pi, 1\n"
-    "  %p_done = icmp uge i64 %pi_n, 7\n"
-    "  br i1 %p_done, label %pushed, label %push_reg\n"
-    "pushed:\n"
-    "  %t1 = add i64 %t, 1\n"
-    "  store i64 %t1, ptr %rs_top\n"
-    "  br label %step\n"
-    "recall:\n"
-    "  %t2 = load i64, ptr %rs_top\n"
-    "  %none = icmp eq i64 %t2, 0\n"
-    "  br i1 %none, label %refuse, label %pop\n"
-    "pop:\n"
-    "  %t3 = sub i64 %t2, 1\n"
-    "  store i64 %t3, ptr %rs_top\n"
-    "  %qc_p = getelementptr [4 x i64], ptr %rs_creg, i64 0, i64 %t3\n"
-    "  %qc = load i64, ptr %qc_p\n"
-    "  store i64 %qc, ptr %cfa_reg\n"
-    "  %qo_p = getelementptr [4 x i64], ptr %rs_coff, i64 0, i64 %t3\n"
-    "  %qo = load i64, ptr %qo_p\n"
-    "  store i64 %qo, ptr %cfa_off\n"
-    "  %qm_p = getelementptr [4 x i64], ptr %rs_mask, i64 0, i64 %t3\n"
-    "  %qm = load i64, ptr %qm_p\n"
-    "  store i64 %qm, ptr %mask\n"
-    "  %t37 = mul i64 %t3, 7\n"
-    "  br label %pop_reg\n"
-    "pop_reg:\n"
-    "  %qi = phi i64 [ 0, %pop ], [ %qi_n, %pop_reg ]\n"
-    "  %qdx = add i64 %t37, %qi\n"
-    "  %qs = getelementptr [28 x i64], ptr %rs_offs, i64 0, i64 %qdx\n"
-    "  %qv = load i64, ptr %qs\n"
-    "  %qd = getelementptr [7 x i64], ptr %offs, i64 0, i64 %qi\n"
-    "  store i64 %qv, ptr %qd\n"
-    "  %qi_n = add i64 %qi, 1\n"
-    "  %q_done = icmp uge i64 %qi_n, 7\n"
-    "  br i1 %q_done, label %step, label %pop_reg\n"
-    "def_cfa:\n"
-    "  %cr = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %co = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  store i64 %cr, ptr %cfa_reg\n"
-    "  store i64 %co, ptr %cfa_off\n"
-    "  br label %step\n"
-    "def_cfa_reg:\n"
-    "  %cr2 = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  store i64 %cr2, ptr %cfa_reg\n"
-    "  br label %step\n"
-    "def_cfa_off:\n"
-    "  %co2 = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  store i64 %co2, ptr %cfa_off\n"
-    "  br label %step\n"
-    "cfa_expr:\n"
-    "  %el = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %ep = load ptr, ptr %cur\n"
-    "  %ep_n = getelementptr i8, ptr %ep, i64 %el\n"
-    "  store ptr %ep_n, ptr %cur\n"
-    "  br i1 %strict, label %refuse, label %step\n"
-    "expr_op:\n"
-    "  %er = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %el2 = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %ep2 = load ptr, ptr %cur\n"
-    "  %ep2_n = getelementptr i8, ptr %ep2, i64 %el2\n"
-    "  store ptr %ep2_n, ptr %cur\n"
-    "  %slot_e = call i64 @__ada_eh_reg_slot(i64 %er)\n"
-    "  %tracked_e = icmp sge i64 %slot_e, 0\n"
-    "  %bad_e = and i1 %tracked_e, %strict\n"
-    "  br i1 %bad_e, label %refuse, label %step\n"
-    "def_cfa_sf:\n"
-    "  %cr3 = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %n3 = call i64 @__ada_eh_read_sleb(ptr %cur)\n"
-    "  %co3 = mul i64 %n3, %data_align\n"
-    "  store i64 %cr3, ptr %cfa_reg\n"
-    "  store i64 %co3, ptr %cfa_off\n"
-    "  br label %step\n"
-    "def_cfa_off_sf:\n"
-    "  %n4 = call i64 @__ada_eh_read_sleb(ptr %cur)\n"
-    "  %co4 = mul i64 %n4, %data_align\n"
-    "  store i64 %co4, ptr %cfa_off\n"
-    "  br label %step\n"
-    "val_off:\n"
-    "  %rv = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %nv = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %slot_w = call i64 @__ada_eh_reg_slot(i64 %rv)\n"
-    "  %tracked_w = icmp sge i64 %slot_w, 0\n"
-    "  %bad_w = and i1 %tracked_w, %strict\n"
-    "  br i1 %bad_w, label %refuse, label %step\n"
-    "val_off_sf:\n"
-    "  %rv2 = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %nv2 = call i64 @__ada_eh_read_sleb(ptr %cur)\n"
-    "  %slot_x = call i64 @__ada_eh_reg_slot(i64 %rv2)\n"
-    "  %tracked_x = icmp sge i64 %slot_x, 0\n"
-    "  %bad_x = and i1 %tracked_x, %strict\n"
-    "  br i1 %bad_x, label %refuse, label %step\n"
-    "val_expr:\n"
-    "  %rv3 = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %el3 = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %ep3 = load ptr, ptr %cur\n"
-    "  %ep3_n = getelementptr i8, ptr %ep3, i64 %el3\n"
-    "  store ptr %ep3_n, ptr %cur\n"
-    "  %slot_y = call i64 @__ada_eh_reg_slot(i64 %rv3)\n"
-    "  %tracked_y = icmp sge i64 %slot_y, 0\n"
-    "  %bad_y = and i1 %tracked_y, %strict\n"
-    "  br i1 %bad_y, label %refuse, label %step\n"
-    "args_size:\n"
-    "  %asz = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %asz_bad = icmp ne i64 %asz, 0\n"
-    "  br i1 %asz_bad, label %refuse, label %step\n"
-    "finish:\n"
-    "  br i1 %strict, label %strict_out, label %lax_out\n"
-    "lax_out:\n"
-    "  ret i64 0\n"
+    "  %state = alloca [36 x i64], align 8\n"
+    "  %followed = call i1 @__ada_eh_rules(ptr %frame, i64 %target, i1 %strict, i1 true, ptr %state)\n"
+    "  br i1 %followed, label %slot, label %refuse\n"
+    "slot:\n"
+    "  %s = phi i64 [ 0, %entry ], [ %s1, %slot_next ]\n"
+    "  %mask = phi i64 [ 0, %entry ], [ %mask1, %slot_next ]\n"
+    "  %regp = getelementptr [7 x i64], ptr @__ada_eh_slot_register, i64 0, i64 %s\n"
+    "  %reg = load i64, ptr %regp\n"
+    "  %kix = add i64 %reg, 2\n"
+    "  %kp = getelementptr i64, ptr %state, i64 %kix\n"
+    "  %kind = load i64, ptr %kp\n"
+    "  %vix = add i64 %reg, 19\n"
+    "  %vp = getelementptr i64, ptr %state, i64 %vix\n"
+    "  %value = load i64, ptr %vp\n"
+    "  %saved = icmp eq i64 %kind, 1\n"
+    "  %unusual = icmp ugt i64 %kind, 1\n"
+    "  %forwarded = icmp eq i64 %kind, 3\n"
+    "  %dropped = icmp eq i64 %kind, 4\n"
+    "  %lost = or i1 %forwarded, %dropped\n"
+    "  %bad = select i1 %strict, i1 %unusual, i1 %lost\n"
+    "  br i1 %bad, label %refuse, label %slot_keep\n"
+    "slot_keep:\n"
+    "  %bit = shl i64 1, %s\n"
+    "  %add = select i1 %saved, i64 %bit, i64 0\n"
+    "  %mask1 = or i64 %mask, %add\n"
+    "  %s1 = add i64 %s, 1\n"
+    "  %reported = icmp ult i64 %s, 6\n"
+    "  br i1 %reported, label %slot_out, label %slot_next\n"
+    "slot_out:\n"
+    "  %oix = add i64 %s, 4\n"
+    "  %op = getelementptr [10 x i64], ptr %out, i64 0, i64 %oix\n"
+    "  store i64 %value, ptr %op\n"
+    "  br label %slot_next\n"
+    "slot_next:\n"
+    "  %more = icmp ult i64 %s1, 7\n"
+    "  br i1 %more, label %slot, label %judge\n"
+    "judge:\n"
+    "  %ra_kind_p = getelementptr i64, ptr %state, i64 18\n"
+    "  %ra_kind = load i64, ptr %ra_kind_p\n"
+    "  %ra_saved = icmp eq i64 %ra_kind, 1\n"
+    "  %ra_known = icmp ne i64 %ra_kind, 0\n"
+    "  %ra_ok = select i1 %strict, i1 %ra_saved, i1 %ra_known\n"
+    "  br i1 %ra_ok, label %geometry, label %refuse\n"
+    "geometry:\n"
+    "  br i1 %strict, label %strict_out, label %accept\n"
     "strict_out:\n"
-    "  %fcr = load i64, ptr %cfa_reg\n"
+    "  %fcr = load i64, ptr %state\n"
     "  %on_rsp = icmp eq i64 %fcr, 7\n"
-    "  br i1 %on_rsp, label %chk_off, label %refuse\n"
-    "chk_off:\n"
-    "  %fco = load i64, ptr %cfa_off\n"
-    "  %zero_off = icmp eq i64 %fco, 0\n"
-    "  br i1 %zero_off, label %refuse, label %chk_align\n"
-    "chk_align:\n"
+    "  %fco_p = getelementptr i64, ptr %state, i64 1\n"
+    "  %fco = load i64, ptr %fco_p\n"
+    "  %fco_m1 = sub i64 %fco, 1\n"
+    "  %fits = icmp ult i64 %fco_m1, 1048576\n"
     "  %misal = and i64 %fco, 7\n"
-    "  %misaligned = icmp ne i64 %misal, 0\n"
-    "  br i1 %misaligned, label %refuse, label %chk_size\n"
-    "chk_size:\n"
-    "  %toobig = icmp ugt i64 %fco, 1048576\n"
-    "  br i1 %toobig, label %refuse, label %chk_ra\n"
-    "chk_ra:\n"
-    "  %fm = load i64, ptr %mask\n"
-    "  %ra_rule = and i64 %fm, 64\n"
-    "  %no_ra = icmp eq i64 %ra_rule, 0\n"
-    "  br i1 %no_ra, label %refuse, label %emit_out\n"
+    "  %aligned = icmp eq i64 %misal, 0\n"
+    "  %shaped = and i1 %on_rsp, %fits\n"
+    "  %sound = and i1 %shaped, %aligned\n"
+    "  br i1 %sound, label %emit_out, label %refuse\n"
     "emit_out:\n"
     "  %o1 = getelementptr [10 x i64], ptr %out, i64 0, i64 1\n"
     "  store i64 %fco, ptr %o1\n"
-    "  %ra_off_p = getelementptr [7 x i64], ptr %offs, i64 0, i64 6\n"
+    "  %ra_off_p = getelementptr i64, ptr %state, i64 35\n"
     "  %ra_off = load i64, ptr %ra_off_p\n"
     "  %o2 = getelementptr [10 x i64], ptr %out, i64 0, i64 2\n"
     "  store i64 %ra_off, ptr %o2\n"
-    "  %saves_only = and i64 %fm, 63\n"
+    "  %saves_only = and i64 %mask1, 63\n"
     "  %o3 = getelementptr [10 x i64], ptr %out, i64 0, i64 3\n"
     "  store i64 %saves_only, ptr %o3\n"
-    "  br label %emit_offs\n"
-    "emit_offs:\n"
-    "  %ei = phi i64 [ 0, %emit_out ], [ %ei_n, %emit_offs ]\n"
-    "  %e_src = getelementptr [7 x i64], ptr %offs, i64 0, i64 %ei\n"
-    "  %e_v = load i64, ptr %e_src\n"
-    "  %ei4 = add i64 %ei, 4\n"
-    "  %e_dst = getelementptr [10 x i64], ptr %out, i64 0, i64 %ei4\n"
-    "  store i64 %e_v, ptr %e_dst\n"
-    "  %ei_n = add i64 %ei, 1\n"
-    "  %e_done = icmp uge i64 %ei_n, 6\n"
-    "  br i1 %e_done, label %emitted, label %emit_offs\n"
-    "emitted:\n"
-    "  ret i64 0\n"
+    "  br label %accept\n"
+    "accept:\n"
+    "  ret i1 true\n"
     "refuse:\n"
-    "  ret i64 1\n"
+    "  ret i1 false\n"
     "}\n");
 
   Emit_Verbatim (
     "define linkonce_odr void @__ada_unwind_record(i64 %site, i64 %sp0) nounwind {\n"
     "entry:\n"
     "  %bases = alloca [3 x i64], align 8\n"
-    "  %meta = alloca [8 x i64], align 8\n"
+    "  %frame = alloca [12 x i64], align 8\n"
     "  %out = alloca [10 x i64], align 8\n"
-    "  %cur = alloca ptr, align 8\n"
     "  %h = lshr i64 %site, 4\n"
     "  %idx = and i64 %h, " TEXT_OF (ADA_EH_PATH_MASK) "\n"
     "  %row = getelementptr " ADA_EH_PATH_ARRAY ", ptr @__ada_unwind_path, i64 0, i64 %idx\n"
@@ -120538,85 +121471,23 @@ void Emit_Runtime_Owned_Walk () {
     "  %nofde = icmp eq ptr %fde, null\n"
     "  br i1 %nofde, label %mark_never, label %fde_head\n"
     "fde_head:\n"
-    "  %flen32 = load i32, ptr %fde, align 1\n"
-    "  %fhuge = icmp eq i32 %flen32, -1\n"
-    "  br i1 %fhuge, label %mark_never, label %fde_head2\n"
-    "fde_head2:\n"
-    "  %flen = zext i32 %flen32 to i64\n"
-    "  %fde_i = ptrtoint ptr %fde to i64\n"
-    "  %fbody = add i64 %fde_i, 4\n"
-    "  %fend_i = add i64 %fbody, %flen\n"
-    "  %dp = getelementptr i8, ptr %fde, i64 4\n"
-    "  %delta32 = load i32, ptr %dp, align 1\n"
-    "  %isc = icmp eq i32 %delta32, 0\n"
-    "  br i1 %isc, label %mark_never, label %fde_head3\n"
-    "fde_head3:\n"
-    "  %delta = zext i32 %delta32 to i64\n"
-    "  %cie_i = sub i64 %fbody, %delta\n"
-    "  %cie = inttoptr i64 %cie_i to ptr\n"
-    "  %cst = call i64 @__ada_eh_cie_parse(ptr %cie, ptr %meta)\n"
-    "  %cbad = icmp ne i64 %cst, 0\n"
-    "  br i1 %cbad, label %mark_never, label %fde_fields\n"
-    "fde_fields:\n"
-    "  %pcb_p = getelementptr i8, ptr %fde, i64 8\n"
-    "  store ptr %pcb_p, ptr %cur\n"
-    "  %enc_p = getelementptr [8 x i64], ptr %meta, i64 0, i64 3\n"
-    "  %fenc = load i64, ptr %enc_p\n"
-    "  %pcb = call i64 @__ada_eh_read_pointer(ptr %cur, i64 %fenc)\n"
-    "  %pcb0 = icmp eq i64 %pcb, 0\n"
-    "  br i1 %pcb0, label %mark_never, label %fde_range\n"
+    "  %described = call i1 @__ada_eh_describe(ptr %fde, ptr %frame)\n"
+    "  br i1 %described, label %fde_range, label %mark_never\n"
     "fde_range:\n"
-    "  %low = and i64 %fenc, 15\n"
-    "  switch i64 %low, label %mark_never [\n"
-    "    i64 0, label %r8\n"
-    "    i64 4, label %r8\n"
-    "    i64 12, label %r8\n"
-    "    i64 3, label %r4\n"
-    "    i64 11, label %r4\n"
-    "  ]\n"
-    "r4:\n"
-    "  %rp4 = load ptr, ptr %cur\n"
-    "  %rv4 = load i32, ptr %rp4, align 1\n"
-    "  %range4 = zext i32 %rv4 to i64\n"
-    "  %rp4n = getelementptr i8, ptr %rp4, i64 4\n"
-    "  store ptr %rp4n, ptr %cur\n"
-    "  br label %ranged\n"
-    "r8:\n"
-    "  %rp8 = load ptr, ptr %cur\n"
-    "  %range8 = load i64, ptr %rp8, align 1\n"
-    "  %rp8n = getelementptr i8, ptr %rp8, i64 8\n"
-    "  store ptr %rp8n, ptr %cur\n"
-    "  br label %ranged\n"
-    "ranged:\n"
-    "  %range = phi i64 [ %range4, %r4 ], [ %range8, %r8 ]\n"
-    "  %hz_p = getelementptr [8 x i64], ptr %meta, i64 0, i64 6\n"
-    "  %hz = load i64, ptr %hz_p\n"
-    "  %skipaug = icmp ne i64 %hz, 0\n"
-    "  br i1 %skipaug, label %fde_aug, label %fde_instr\n"
-    "fde_aug:\n"
-    "  %alen = call i64 @__ada_eh_read_uleb(ptr %cur)\n"
-    "  %ap0 = load ptr, ptr %cur\n"
-    "  %ap1 = getelementptr i8, ptr %ap0, i64 %alen\n"
-    "  store ptr %ap1, ptr %cur\n"
-    "  br label %fde_instr\n"
-    "fde_instr:\n"
-    "  %fi = load ptr, ptr %cur\n"
-    "  %fe = inttoptr i64 %fend_i to ptr\n"
-    "  %ci_p = getelementptr [8 x i64], ptr %meta, i64 0, i64 4\n"
-    "  %ci_i = load i64, ptr %ci_p\n"
-    "  %ci = inttoptr i64 %ci_i to ptr\n"
-    "  %ce_p = getelementptr [8 x i64], ptr %meta, i64 0, i64 5\n"
-    "  %ce_i = load i64, ptr %ce_p\n"
-    "  %ce = inttoptr i64 %ce_i to ptr\n"
-    "  %ca_p = getelementptr [8 x i64], ptr %meta, i64 0, i64 0\n"
-    "  %ca = load i64, ptr %ca_p\n"
-    "  %da_p = getelementptr [8 x i64], ptr %meta, i64 0, i64 1\n"
-    "  %da = load i64, ptr %da_p\n"
+    "  %flags_p = getelementptr [12 x i64], ptr %frame, i64 0, i64 11\n"
+    "  %flags = load i64, ptr %flags_p\n"
+    "  %odd = and i64 %flags, 2\n"
+    "  %plain_cie = icmp eq i64 %odd, 0\n"
+    "  %pcb_p = getelementptr [12 x i64], ptr %frame, i64 0, i64 0\n"
+    "  %pcb = load i64, ptr %pcb_p\n"
+    "  %range_p = getelementptr [12 x i64], ptr %frame, i64 0, i64 1\n"
+    "  %range = load i64, ptr %range_p\n"
     "  %rel = sub i64 %pcm1, %pcb\n"
     "  %inside = icmp ult i64 %rel, %range\n"
-    "  br i1 %inside, label %pers_gate, label %mark_never\n"
+    "  %covered = and i1 %inside, %plain_cie\n"
+    "  br i1 %covered, label %pers_gate, label %mark_never\n"
     "pers_gate:\n"
-    "  %pp = getelementptr [8 x i64], ptr %meta, i64 0, i64 2\n"
+    "  %pp = getelementptr [12 x i64], ptr %frame, i64 0, i64 5\n"
     "  %pers = load i64, ptr %pp\n"
     "  %plain = icmp eq i64 %pers, 0\n"
     "  br i1 %plain, label %step_frame, label %pers_check\n"
@@ -120639,10 +121510,8 @@ void Emit_Runtime_Owned_Walk () {
     "  %passes = icmp eq i64 %lpad, 0\n"
     "  br i1 %passes, label %step_frame, label %handler\n"
     "handler:\n"
-    "  %hs = call i64 @__ada_eh_frame_rules(i64 %pcb, i64 0, ptr %ci,"
-      " ptr %ce, ptr %fi, ptr %fe, i64 %ca, i64 %da, i64 1, ptr %out)\n"
-    "  %hbad = icmp ne i64 %hs, 0\n"
-    "  br i1 %hbad, label %mark_never, label %learned\n"
+    "  %hs = call i1 @__ada_eh_frame_rules(ptr %frame, i64 0, i1 false, ptr %out)\n"
+    "  br i1 %hs, label %learned, label %mark_never\n"
     "learned:\n"
     "  %pad_p = getelementptr " ADA_EH_PATH_ROW ", ptr %row, i64 0, i32 4\n"
     "  store i64 %lpad, ptr %pad_p\n"
@@ -120651,10 +121520,8 @@ void Emit_Runtime_Owned_Walk () {
     "  store i64 1, ptr %state_p\n"
     "  br label %out_ret\n"
     "step_frame:\n"
-    "  %ss = call i64 @__ada_eh_frame_rules(i64 %pcb, i64 %pcm1, ptr %ci,"
-      " ptr %ce, ptr %fi, ptr %fe, i64 %ca, i64 %da, i64 0, ptr %out)\n"
-    "  %sbad = icmp ne i64 %ss, 0\n"
-    "  br i1 %sbad, label %mark_never, label %geom\n"
+    "  %ss = call i1 @__ada_eh_frame_rules(ptr %frame, i64 %pcm1, i1 true, ptr %out)\n"
+    "  br i1 %ss, label %geom, label %mark_never\n"
     "geom:\n"
     "  %k_p = getelementptr [10 x i64], ptr %out, i64 0, i64 1\n"
     "  %k = load i64, ptr %k_p\n"
@@ -121231,6 +122098,7 @@ void Emit_Runtime_Task_Wrapper () {
     "  %frame = load ptr, ptr %1\n"                         \
     "  %_r = call ptr %func(ptr %frame, ptr %tcb)\n"        \
     "  call void @__ada_sec_stack_drop()\n"                 \
+    "  call void @__ada_heap_cache_retire()\n"              \
     "  call void @__ada_rt_lock()\n"                        \
     "  call void @__ada_task_complete(ptr %tcb, i8 1)"      \
       "  ; dependents already awaited\n"                    \
@@ -124868,7 +125736,7 @@ void Resolve_Generic_Formal_Object_Default (Node *formal, Type *object_type) {
       "a default expression is only allowed for a generic formal "
       "object of mode IN");
   if (not object_type) return;
-  Seed_Expected_Type (default_expr, object_type);
+  Seed_Context (default_expr, object_type);
   Resolve_Expression (default_expr);
   if (not Type_Covers_Strict (object_type, default_expr->type))
     Reject (default_expr,
@@ -125315,7 +126183,7 @@ Node *Instantiate_Default_Expression (Node *default_expr,
              &names_a_formal_package_entity);
   if (names_a_formal_package_entity) {
     Node *fresh = Clone_Subtree (default_expr);
-    Seed_Expected_Type (fresh, expected);
+    Seed_Context (fresh, expected);
     Resolve_Expression (fresh);
     return fresh;
   }
@@ -125678,18 +126546,18 @@ Slice Written_Parameter_Name (const Node_List *specifications, u32 index) {
 }
 
 void Reject_Formal_Nonconformity (Symbol *actual, Node *specification,
-                                  const char *noun, Nonconformity what,
+                                  const char *noun, Profile_Mismatch_Kind what,
                                   u32 parameter, Location location) {
   Slice       formal_name = specification->subprogram_spec.name;
   const char *formal_kind = specification->subprogram_spec.return_type
                               ? "function" : "procedure";
   switch (what) {
-    case NONCONFORMITY_KIND:
+    case PROFILE_KINDS_DIFFER:
       Reject_At (location, "%s for formal %s '%.*s' must be a %s", noun,
                  formal_kind, (int) formal_name.length, formal_name.data,
                  formal_kind);
       break;
-    case NONCONFORMITY_PARAMETER_COUNT:
+    case PROFILE_COUNTS_DIFFER:
       Reject_At (location,
                  "%s for formal subprogram '%.*s' has %u parameter%s; the "
                  "formal has %u", noun,
@@ -125699,28 +126567,31 @@ void Reject_Formal_Nonconformity (Symbol *actual, Node *specification,
                  Written_Parameter_Count (
                    &specification->subprogram_spec.parameters));
       break;
-    case NONCONFORMITY_PARAMETER_MODE:
+    case PROFILE_MODES_DIFFER:
       Reject_At (location,
                  "parameter %u of the %s for formal subprogram '%.*s' has "
                  "the wrong mode", parameter + 1, noun,
                  (int) formal_name.length, formal_name.data);
       break;
-    case NONCONFORMITY_PARAMETER_TYPE:
+    case PROFILE_TYPES_DIFFER:
       Reject_At (location,
                  "parameter %u of the %s for formal subprogram '%.*s' has "
                  "the wrong type", parameter + 1, noun,
                  (int) formal_name.length, formal_name.data);
       break;
-    case NONCONFORMITY_RESULT_TYPE:
+    case PROFILE_RESULTS_DIFFER:
       Reject_At (location,
                  "result type of the %s for formal function '%.*s' does not "
                  "match", noun, (int) formal_name.length, formal_name.data);
+      break;
+    default:
       break;
   }
 }
 
 void Reject_Renaming_Nonconformity (Symbol *actual, Node *specification,
-                                    const char *noun, Nonconformity what,
+                                    const char *noun,
+                                    Profile_Mismatch_Kind what,
                                     u32 parameter, Location location) {
   Slice renaming = specification->subprogram_spec.name;
   Slice written  = Written_Parameter_Name (
@@ -125731,7 +126602,7 @@ void Reject_Renaming_Nonconformity (Symbol *actual, Node *specification,
                              : actual->kind == SYMBOL_ENTRY  ? "an entry"
                                                              : "a procedure";
   Type *literal_type = Get_Result_Type (actual);
-  if (actual->kind == SYMBOL_LITERAL and what == NONCONFORMITY_RESULT_TYPE and
+  if (actual->kind == SYMBOL_LITERAL and what == PROFILE_RESULTS_DIFFER and
       literal_type)
     Reject_At (location,
                "'%.*s' renames an enumeration literal of '%.*s', so its "
@@ -125745,36 +126616,38 @@ void Reject_Renaming_Nonconformity (Symbol *actual, Node *specification,
                "parameterless function",
                (int) renaming.length, renaming.data);
   else switch (what) {
-    case NONCONFORMITY_KIND:
+    case PROFILE_KINDS_DIFFER:
       Reject_At (location, "'%.*s' renames %s, so it must be a %s",
                  (int) renaming.length, renaming.data, renamed_kind,
                  actual->kind == SYMBOL_FUNCTION ? "function" : "procedure");
       break;
-    case NONCONFORMITY_PARAMETER_COUNT:
+    case PROFILE_COUNTS_DIFFER:
       Reject_At (location,
                  "'%.*s' has %u parameter%s and renames %s with %u",
                  (int) renaming.length, renaming.data, declared,
                  declared == 1 ? "" : "s", renamed_kind,
                  actual->parameter_count);
       break;
-    case NONCONFORMITY_PARAMETER_MODE:
+    case PROFILE_MODES_DIFFER:
       Reject_At (location,
                  "the mode of parameter '%.*s' is not the mode of the "
                  "parameter it renames at the same position; parameter "
                  "modes must be identical",
                  (int) written.length, written.data);
       break;
-    case NONCONFORMITY_PARAMETER_TYPE:
+    case PROFILE_TYPES_DIFFER:
       Reject_At (location,
                  "the type of parameter '%.*s' is not the type of the "
                  "parameter it renames at the same position",
                  (int) written.length, written.data);
       break;
-    case NONCONFORMITY_RESULT_TYPE:
+    case PROFILE_RESULTS_DIFFER:
       Reject_At (location,
                  "the result type of '%.*s' is not the result type of the "
                  "function it renames",
                  (int) renaming.length, renaming.data);
+      break;
+    default:
       break;
   }
 }
@@ -125801,55 +126674,14 @@ bool Check_Subprogram_Conformance (Symbol *actual, Node *specification,
                                    Subprogram_Match_Kind match,
                                    Location location) {
   if (not Has_Parameter_Profile (actual)) return false;
-  const char             *noun     = Subprogram_Match_Rule[match].noun;
-  Nonconformity_Reporter *report   = Subprogram_Match_Rule[match].Report;
-  bool                    conforms = true;
-  #define NONCONFORMING(what, parameter) do {                           \
-    conforms = false;                                                   \
-    if (not report) return false;                                       \
-    report (actual, specification, noun, what, parameter, location);    \
-  } while (0)
-
-  bool formal_is_function = specification->subprogram_spec.return_type != NULL;
-  bool actual_is_function =
-    Symbol_In_Any_Class (actual, SYMBOL_CLASS_CALLED_AS_A_FUNCTION);
-  if (formal_is_function != actual_is_function)
-    NONCONFORMING (NONCONFORMITY_KIND, 0);
-
-  Node_List *formal_parameters = &specification->subprogram_spec.parameters;
-  if (actual->parameter_count != Written_Parameter_Count (formal_parameters)) {
-    NONCONFORMING (NONCONFORMITY_PARAMETER_COUNT, 0);
-    return conforms;
-  }
-
-  u32 index = 0;
-  for (u32 p = 0; p < formal_parameters->count; p++) {
-    Node *ps = formal_parameters->items[p];
-    if (not ps or ps->kind != NK_PARAM_SPEC) continue;
-    Type *formal_parameter_type =
-      Resolve_Formal_Mark (instance_sym, ps->param_spec.param_type);
-    for (u32 n = 0; n < ps->param_spec.names.count; n++, index++) {
-      if (Subprogram_Match_Rule[match].compares_modes and
-          ps->param_spec.mode != actual->parameters[index].mode)
-        NONCONFORMING (NONCONFORMITY_PARAMETER_MODE, index);
-      if (formal_parameter_type and
-          not Formal_Profile_Types_Match (
-                instance_sym, formal_parameter_type,
-                actual->parameters[index].param_type))
-        NONCONFORMING (NONCONFORMITY_PARAMETER_TYPE, index);
-    }
-  }
-
-  if (formal_is_function and actual_is_function) {
-    Type *formal_result = Resolve_Formal_Mark (
-      instance_sym, specification->subprogram_spec.return_type);
-    if (formal_result and
-        not Formal_Profile_Types_Match (instance_sym, formal_result,
-                                        Get_Result_Type (actual)))
-      NONCONFORMING (NONCONFORMITY_RESULT_TYPE, 0);
-  }
-  #undef NONCONFORMING
-  return conforms;
+  Reported_Nonconformity report = {
+    actual, specification, Subprogram_Match_Rule[match].noun,
+    Subprogram_Match_Rule[match].Report, location };
+  return Walk_Profile_Mismatches (
+           Shape_Of_Specification (specification, instance_sym),
+           Shape_Of_Profile (actual), instance_sym,
+           Subprogram_Match_Rule[match].rules, &report).kind ==
+         PROFILE_MATCHES;
 }
 
 void Keep_Conforming_Declarations (Interp_List *candidates,
@@ -126821,7 +127653,7 @@ void Bind_Written_Subprogram_Actual (Symbol *instance,
     binding->actual_attribute = name_node;
 
   } else {
-    Seed_Expected_Type (name_node,
+    Seed_Context (name_node,
                         Get_Formal_Result (instance, specification));
     Resolve_Name (name_node, NAME_AS_ENTITY);
     Check_Formal_Subprogram_Actual_Not_Ambiguous (name_node, specification,
@@ -127025,102 +127857,43 @@ void Default_Unfilled_Generic_Slots (Symbol *instance) {
       slot->source = GENERIC_ACTUAL_DEFAULTED;
 }
 
-Generic_Actual_Binding *Find_Named_Generic_Slot (Symbol *instance,
-                                                 Node *actual,
-                                                 Slice formal_name) {
-  Generic_Actual_Binding *slot = NULL;
-  u32 formals_of_that_designator = 0;
-  For_Each_Generic_Actual (instance, candidate) {
-    if (not candidate->formal_name.data or
-        not Slices_Match (candidate->formal_name, formal_name))
-      continue;
-    if (not slot) slot = candidate;
-    formals_of_that_designator++;
-  }
-  if (formals_of_that_designator > 1) {
-    Reject (actual,
-      "named association is not allowed for '%.*s': this generic "
-      "declares more than one formal subprogram of that designator",
-      (int) formal_name.length, formal_name.data);
-    return NULL;
-  }
-  if (not slot)
-    Reject (actual, "no generic formal named '%.*s'",
-                  (int) formal_name.length, formal_name.data);
-  return slot;
-}
-
 void Place_Generic_Actual_Associations (Symbol *instance,
                                         Node *instantiation) {
   Node_List *actuals        = &instantiation->generic_inst.actuals;
   bool       formal_package = instantiation->kind == NK_GENERIC_PACKAGE_PARAM;
-  u32        next_positional = 0;
-  bool       named_seen      = false;
 
   if (instantiation->generic_inst.actual_part_is_box) {
     if (formal_package) Box_Unfilled_Generic_Slots (instance);
     else Reject (instantiation, "a box actual part (<>) is only allowed for "
                                 "a generic formal package");
   }
-  for (u32 i = 0; i < actuals->count; i++) {
-    Node *actual = actuals->items[i];
-    if (not actual) continue;
-    bool is_named = actual->kind == NK_ASSOCIATION and
-                    actual->association.choices.count >= 1;
-    if (is_named and actual->association.choices.count > 1) {
-      Reject (actual,
-                    "a generic actual names exactly one formal");
-      continue;
-    }
-    Node *choice   = is_named ? actual->association.choices.items[0] : NULL;
-    bool  is_boxed = is_named and not actual->association.expression;
-    Generic_Actual_Binding *slot = NULL;
-    Slice formal_name = Empty_Slice;
-
-    if (is_boxed and not formal_package) {
-      Reject (actual, "a box (<>) is only allowed in the actual part of a "
-                      "generic formal package");
-      continue;
-    }
-    if (choice and choice->kind == NK_OTHERS) {
-      if (not is_boxed)
-        Reject (actual, "OTHERS names no generic formal; only "
-                        "'others => <>' is allowed here");
-      else if (i + 1 != actuals->count)
-        Reject (actual, "'others => <>' must be the last generic association");
-      else Box_Unfilled_Generic_Slots (instance);
-      continue;
-    }
-    if (choice and (choice->kind == NK_IDENTIFIER or
-                    choice->kind == NK_STRING)) {
-      named_seen  = true;
-      formal_name = choice->string_val.text;
-      slot        = Find_Named_Generic_Slot (instance, actual, formal_name);
-      if (not slot) continue;
-    } else if (next_positional < instance->actual_binding_count) {
-      slot = &instance->actual_bindings[next_positional++];
-      if (named_seen)
-        Reject (actual,
-                      "positional generic actual cannot follow a named one");
-    } else {
-      continue;
-    }
-
-    if (slot->actual_association) {
-      if (formal_name.data)
-        Reject (actual,
-                      "generic formal '%.*s' already has an actual",
-                      (int) formal_name.length, formal_name.data);
-      else
-        Reject (actual, "generic formal already has an actual");
-      Report_Related_Location_Note (actual->location,
-        "the earlier actual is", slot->actual_association->location);
-    }
-    slot->actual_association = actual;
-    slot->source             = is_boxed ? GENERIC_ACTUAL_BOXED
-                                        : GENERIC_ACTUAL_WRITTEN;
+  u32                 count   = instance->actual_binding_count;
+  Association_Formal *formals =
+    Arena_Allocate ((count ? count : 1) * sizeof *formals);
+  for (u32 f = 0; f < count; f++)
+    formals[f] = (Association_Formal){
+      .name        = instance->actual_bindings[f].formal_name,
+      .is_present  = true,
+      .has_default = true };
+  u32               item_count;
+  Association_View *items = Associations_Of (actuals, 0, &item_count);
+  Association_Map   map   =
+    Map_Associations (formals, count, items, item_count,
+                      formal_package ? ASSOCIATIONS_OF_FORMAL_PACKAGE_ACTUAL_PART
+                                     : ASSOCIATIONS_OF_GENERIC_ACTUAL_PART,
+                      &instantiation->location);
+  for (u32 i = 0; i < item_count; i++) {
+    if (map.formal_of[i] < 0) continue;
+    Generic_Actual_Binding *slot = &instance->actual_bindings[map.formal_of[i]];
+    slot->actual_association = items[i].written;
+    slot->source             = items[i].value ? GENERIC_ACTUAL_WRITTEN
+                                              : GENERIC_ACTUAL_BOXED;
   }
+  for (u32 f = 0; f < count; f++)
+    if (map.covered[f] and not instance->actual_bindings[f].actual_association)
+      instance->actual_bindings[f].source = GENERIC_ACTUAL_BOXED;
 }
+
 
 void Bind_Generic_Type_Actual (Symbol *instance,
                                Generic_Actual_Binding *binding) {
@@ -136985,6 +137758,97 @@ int Dump_Rep_And_Print (const char *path, const char *directory,
             "----------------------------------------------------------\n\n",
             path);
     Dump_Rep_Declarations (unit, 0);
+  }
+  Discard_Captured_Diagnostics ();
+  return Error_Count > 0;
+}
+
+void Dump_Ownership_Of_Seat (const Owned_Seat *seat, void *context) {
+  Allocation_Plan plan  = Plan_Of_Access_Type (seat->access_type, *(Owned_Body *) context, NULL);
+  Slice           named = Describe_Type (Get_Designated (seat->access_type));
+  printf ("  Seat %u at byte %u: %.*s, %s, header %u bytes, sync %s\n",
+          seat->index, seat->byte_offset, (int) named.length, named.data,
+          Owner_Shape_Name (&plan, seat->access_type), plan.header,
+          Sync_Kind_Names[plan.sync]);
+}
+
+void Dump_Ownership_Of_Owner (Symbol *owner, Node *declaration,
+                              Owned_Body body) {
+  Type *view       = Collection_View_Of (owner->type);
+  if (not view and Container_Holds_Owned_Seats (owner->type)) {
+    Slice container = Describe_Type (owner->type);
+    printf ("%s:%u:%u\n"
+            "  Owner: %.*s\n"
+            "  Container: %.*s, limited, its components own what they allocate\n",
+            declaration->location.filename ? declaration->location.filename : "",
+            declaration->location.line, declaration->location.column,
+            (int) owner->name.length, owner->name.data,
+            (int) container.length, container.data);
+    Walk_Owned_Seats (Get_Underlying (owner->type), NULL, SEAT_FROM_DEFAULT,
+                      0, 0, 0, Dump_Ownership_Of_Seat, &body);
+    printf ("\n");
+    return;
+  }
+  Type *designated = view ? Get_Designated (view) : NULL;
+  Slice named      = Describe_Type (designated);
+  Allocation_Plan plan = Plan_Of_Access_Type (owner->type, body, owner);
+  bool  moved      = Owner_Value_Is_Moved (body, owner);
+  printf ("%s:%u:%u\n"
+          "  Owner: %.*s\n"
+          "  Designated type: %.*s\n",
+          declaration->location.filename ? declaration->location.filename : "",
+          declaration->location.line, declaration->location.column,
+          (int) owner->name.length, owner->name.data,
+          (int) named.length, named.data);
+  if (designated and designated->size)
+    printf ("  Allocation size: %llu bytes\n",
+            (unsigned long long) designated->size);
+  else
+    printf ("  Allocation size: dynamic\n");
+  printf ("  Escapes: %s\n"
+          "  Borrowed: %s\n"
+          "  Ownership transferable: %s\n"
+          "  Representation: %s\n"
+          "  Header: %u bytes\n"
+          "  Sync: %s\n"
+          "  Reason: %s\n\n",
+          owner->allocations_unborrowed ? "no" : "yes",
+          owner->allocations_unborrowed ? "no" : "yes",
+          moved ? "yes" : "no",
+          Owner_Shape_Name (&plan, owner->type), plan.header,
+          Sync_Kind_Names[plan.sync],
+          plan.reason);
+}
+
+void Dump_Ownership_Declarations (Node *node, Owned_Body body, u32 depth) {
+  if (not node or (u32) node->kind >= NK_COUNT or depth > 200) return;
+  Owned_Body here = Owned_Body_Of (node);
+  if (here.statements) {
+    Settle_Allocation_Owners (node);
+    body = here;
+  }
+  if (node->kind == NK_OBJECT_DECL and body.statements)
+    for (u32 i = 0; i < node->object_decl.names.count; i++) {
+      Symbol *sym = node->object_decl.names.items[i]->symbol;
+      if (Object_May_Own_Its_Allocations (sym, node))
+        Dump_Ownership_Of_Owner (sym, node, body);
+    }
+  For_Each_Child (node, kids, i)
+    Dump_Ownership_Declarations (kids.items[i], body, depth + 1);
+}
+
+int Dump_Ownership_And_Print (const char *path, const char *directory,
+                              const char *name) {
+  (void) name;
+  Analysis_Session_Begin (path, directory);
+  for (u32 i = 0; i < Units_Of_This_Compilation_Count; i++) {
+    Node *unit = Units_Of_This_Compilation[i];
+    fputs ("Ownership of unit ", stdout);
+    Print_Slice_Upper (stdout, Get_Unit_Name (unit->compilation_unit.unit));
+    printf (" (%s)\n"
+            "----------------------------------------------------------\n\n",
+            path);
+    Dump_Ownership_Declarations (unit, (Owned_Body){ 0 }, 0);
   }
   Discard_Captured_Diagnostics ();
   return Error_Count > 0;
