@@ -51,8 +51,8 @@ package Text_IO is
   function Col (File : File_Type) return Positive_Count;
   function Col return Positive_Count;
   procedure Create (File : in out File_Type; Mode : File_Mode := Out_File; Name : String := ""; Form : String := "");
-  function Current_Error return File_Type;
-  function Current_Input return File_Type;
+  function Current_Error  return File_Type;
+  function Current_Input  return File_Type;
   function Current_Output return File_Type;
   Data_Error   : exception renames IO_Exceptions.Data_Error;
   procedure Delete (File : in out File_Type);
