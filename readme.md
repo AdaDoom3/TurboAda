@@ -279,9 +279,7 @@ $1 = (depth => 3, label => "climb")
 
 ## Tests
 
-The ACATS conformance tests are in `tests.zip`; every other suite lives in
-the tree. One engine runs them all in one pool of workers and reports them
-in one table.
+The ACATS conformance tests are in `tests.zip` - `test.sh` conducts the testing using multi-threading when possible.
 
 ```sh
 bash test.sh                # Every test: ACATS, extensions, projects, bonus, debug, reproducers, fuzz
