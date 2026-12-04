@@ -12,7 +12,7 @@
 
 *Notable Changes since last version:*
 
-- Ownership model for access types similar to Rust: move, copy, borrow semantics ([see manual for details](https://github.com/AdaDoom3/TurboAda/blob/main/turboada-manual.md#48-allocators))
+- Ownership model for access types similar to Rust: move, copy, "last use" semantics ([see manual for details](https://github.com/AdaDoom3/TurboAda/blob/main/turboada-manual.md#48-allocators))
 - Generalized case statements and expressions ([AI22-0153-1](https://docs.google.com/document/d/1BcrkFXejfc8JS6CtWgwS81XQ5rsCRmNEtuEJ4aT5KKc/edit?tab=t.0#heading=h.jkzlqjr4ytjw))
 - Optimized runtime
 - Task safe containers
@@ -94,26 +94,16 @@ unpacked it.
 Every build script writes into `bin-<target>/` - `bin-linux/ta`,
 `bin-macos/ta`, `bin-windows\ta.exe` alongside `LLVM-C.dll`. 
 
-`turboada-runtime.ada` holds the standard library,
-`turboada-runtime-legacy.ada` the predefined string and container packages
-of the later standards (`Ada.Strings.Unbounded`, `Ada.Containers.Vectors`
-and the rest) and `Interfaces.C`, and `turboada-runtime-apis.ada` the
-bindings `with SDL;`, `with Vulkan;` and the others name. The libraries
-those bindings load that an operating system lacks (SDL 3, OpenAL Soft,
-zlib, Opus) ship in `bin-libraries.zip`, one folder per target; the
-scripts unpack the target's beside the compiler, which copies the ones a
-program's units name beside the program it links.
-
 | Platform | Command | Produces |
 | -------- | ------- | -------- |
 | Linux    | `make package` | `builds/bin-linux.zip`, extension and artwork included |
 | macOS    | `osascript make.applescript package` | `builds/bin-macos.zip`, both slices together |
 | Windows  | `make.bat package` | `builds/bin-windows.zip`, `LLVM-C.dll` included |
 
-Each archive carries the target's folder of `bin-libraries.zip` beside the
+Each archive has the target's folder of `bin-libraries.zip` in the same directory as the
 compiler.
 
-To build the game simply use the compiled `ta` executable:
+To build the game, simply use the compiled `ta` executable:
 
 ```sh
 ./bin-linux/ta -O3 turboada-example-game.ada
@@ -186,8 +176,8 @@ Run time of the generated code at `-O2`, against GNAT 13.3.0 (GCC
 | ![Scenario variables](readme-images/shot-scenario.png) | ![Build and run](readme-images/shot-build.png) |
 | Scenario values from the status bar | Build progress in the view and the status bar |
 
-Build and run without leaving the editor. The project view reads `.gpr`
-and `.gpj` files, shows build progress unit by unit, and runs the result
+Build and run without leaving the editor: the project view can read both `.gpr` (GNAT)
+and `.gpj` (GreenHills) files, shows build progress unit by unit, and runs the result
 in the integrated terminal.
 
 **TurboAda: New Project** creates a project from a name: a `.gpr` with a
