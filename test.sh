@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-#  Armed only when executed: a sourcing scenario or worker picks its own
-#  options, and an imposed -e would kill scripts whose greps may miss.
 [ "${BASH_SOURCE[0]}" != "$0" ] || set -euo pipefail
 
 SELF=${0##*/}
@@ -14,9 +12,6 @@ case $(uname -s 2>/dev/null) in
     *)                    TA_HOST=linux ;;
 esac
 
-#  Tools the suites need and the host may lack (llvm-dwarfdump, ffmpeg, a
-#  decoder library) can be dropped into tools/bin beside this script, or
-#  into the directory TURBOADA_TOOLS names; it goes on PATH when present.
 TA_TOOLS=${TURBOADA_TOOLS:-$TA_ROOT/tools/bin}
 case ":$PATH:" in
     *":$TA_TOOLS:"*) ;;
@@ -376,10 +371,6 @@ host_tool(){
     return 1
 }
 
-#  host_tool_newest NAME... prints the newest of every copy of the named
-#  programs the machine has (PATH, then host_tool_dirs), judged by the first
-#  "version N" its --version prints; a stock install with one copy is that
-#  copy.  tool_version PROGRAM prints that major number, 0 when unknown.
 tool_version(){
     "$1" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -1 | grep . || echo 0
 }
@@ -437,12 +428,6 @@ timeout_for(){
     esac
 }
 
-#  A Windows runtime writes CR LF; the judges compare LF.  crlf_free runs a
-#  command with its standard output stripped of CR, keeping its exit status
-#  (the status travels on fd 4, the output through tr on fd 3).  capture is
-#  the same on Windows and the plain command elsewhere; timed captures its
-#  command's output the same way on Windows when that output is not a
-#  terminal, so a scenario's $(timed run ./program) judges LF on every host.
 crlf_free(){
     local status
     { status=$( { { "$@"; printf '%d' "$?" >&4; } | tr -d '\r' >&3; } 4>&1 ); } 3>&1
@@ -468,8 +453,6 @@ timed(){
     fi
 }
 
-#  The C compiler a scenario builds its C parts with: $CC, else the first
-#  of cc, gcc and clang on PATH (a Windows host has gcc and clang, no cc).
 find_c_compiler(){
     local candidate
     for candidate in ${CC:-} cc gcc clang; do
@@ -479,9 +462,6 @@ find_c_compiler(){
 }
 TA_CC=$(find_c_compiler || true)
 
-#  The compiler looks for the LLVM library beside its own executable, then
-#  in TURBOADA_LLVM_LIB; a scenario that copies or links the compiler
-#  elsewhere keeps the library it was found with.
 export_llvm_library(){
     [ -z "${TURBOADA_LLVM_LIB:-}" ] || return 0
     local dir library
@@ -519,11 +499,6 @@ acats_current(){
     [ "$(cat "$TA_ROOT/acats/.tests.zip.cksum" 2>/dev/null)" = "$(cksum < "$TA_ROOT/tests.zip")" ]
 }
 
-#  Every suite rides in tests.zip.  acats is never kept in the tree -- it is
-#  unpacked, checksum-stamped and re-unpacked when the archive changes; the
-#  rest are unpacked only when absent, so a working copy that keeps them in
-#  place is left untouched while a lean checkout -- the public repo, CI --
-#  fills them from the archive.
 TESTS_ZIP_SUITES="extensions project acats-bonus debug repro fuzz gameplay testing"
 
 corpus_complete(){
@@ -542,9 +517,6 @@ extract_all(){
     fi
 }
 
-#  Whole-archive extract into a scratch dir, then install what the tree lacks:
-#  acats whenever the checksum moved, the tracked suites only when missing.
-#  A dir/* member glob is avoided -- some unzip builds do not recurse it.
 ensure_corpus(){
     corpus_complete && return 0
     [ -f "$TA_ROOT/tests.zip" ] || { [ -f "$TA_ROOT/acats/report.adb" ] && return 0 || return 1; }
