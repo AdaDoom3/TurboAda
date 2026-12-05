@@ -8,9 +8,9 @@
 
 ## News
 
-### Turbo Ada v1.6-1.7
+### v1.6-1.7
 
-*Notable Changes since last version:*
+*Notable Changes since last release:*
 
 - Ownership model for access types similar to Rust: move, borrow, and "last use" semantics ([see manual for details](https://github.com/AdaDoom3/TurboAda/blob/main/turboada-manual.md#48-allocators))
 - Generalized case statements and expressions ([AI22-0153-1](https://docs.google.com/document/d/1BcrkFXejfc8JS6CtWgwS81XQ5rsCRmNEtuEJ4aT5KKc/edit?tab=t.0#heading=h.jkzlqjr4ytjw))
@@ -49,7 +49,7 @@ An example FPS game engine in also included in this release - contributions welc
 | Runtime | `turboada-runtime.ada`, 3k lines of Ada; `turboada-runtime-legacy.ada`, containers and `Interfaces.C`; `turboada-runtime-apis.ada`, bindings to SDL 3, OpenAL, Vulkan, OpenGL, DirectX, zlib, Opus, Metal, BSD sockets and libmpg123 |
 | Language | all of MIL-STD-1815A: tasking, generics, fixed point, representation clauses |
 | Additional features | protected types, controlled types, child units, general and anonymous access, contracts and more; `-ada83` turns them off |
-| Conformance | 3561 / 3561, ACATS 1.11; 234 / 234 of the post-83 tests |
+| Conformance | 3561 / 3561, ACATS 1.11; 234 / 234 of the post Ada 83 tests |
 | Targets | Linux, macOS, Windows |
 
 ## Quick start
@@ -122,7 +122,7 @@ To build the game, simply use the compiled `ta` executable:
 | **L** | Post-compilation | `47 / 47` | **100%** ✅ |
 | | **Total** | **`3561 / 3561`** | **100%** ✅ |
 
-The post-83 features have a suite of their own, `acats-bonus/`: ACATS 4.2
+The post Ada 83 features have a suite of their own, `acats-bonus/`: ACATS 4.2
 tests for each feature, cut down to Ada 83 plus the feature under test.
 
 ## Additional features
