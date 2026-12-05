@@ -32,11 +32,6 @@ TA_CRASH='internal error|^internal:|\.ll:[0-9]+:[0-9]+: error:|LLVM ERROR|PLEASE
 usage(){ cat <<TEXT
 Usage: $SELF [COMMAND] [SELECTOR...] [-j N] [--accept] [--only L] [--skip L]
 
-Test and measure the TurboAda compiler.  Every suite runs through one
-engine: each test is an item in one pool of workers, every verdict is a
-row of results.tsv, and one table reports them.  With no arguments, runs
-every test.
-
 Commands:
   run [SELECTOR...]   run the selected tests and print a report (the default)
   q [SELECTOR...]     a quick run of one ACATS group (default: c32)
@@ -198,21 +193,6 @@ The suites and what each test must do:
               scripted scenarios build their own, and their logs land in
               test_results/RUN/logs/gameplay/scenarios/).
 
-Every judge fails a compile that crashes (a signal, a timeout, an internal
-error, an LLVM error) whatever else it printed.
-
-A scenario script (repro/DIR/run.sh, or gameplay/scenarios/DIR/run.sh
-with one more ../) starts
-
-    set -euo pipefail
-    . "\$(dirname -- "\${BASH_SOURCE[0]}")/../../testing/lib.sh"
-    scenario
-
-and then has HERE (its directory), ADA83 (the compiler, absolute), WORK
-(an empty directory removed on exit) and \`timed compile|run|SECONDS CMD',
-which caps CMD at the suite's limit or at SECONDS.  A script that does not
-source the library still gets ADA83 and TMPDIR from the harness.
-
 Benchmark modes, reached as \`$SELF bench MODE':
   stages              where compile time goes: front end against back end
   parser              front end against input size, to expose non-linear cost
@@ -262,14 +242,7 @@ Gameplay environment (craft test documents each):
   GAMEPLAY_SAMPLE_HZ samples a second (8; the movement tier takes all 64)
   GAMEPLAY_SPIKE_US  a tick slower than this is a spike (15625, one tick of real time)
   GAMEPLAY_MIN_SPEEDUP  median times real time a fuzz run must reach (100)
-
-The caps per suite, in seconds; COMPILE_TIMEOUT, TEST_TIMEOUT and
-SCENARIO_TIMEOUT replace a column for every suite:
-$(printf '%s\n' "suite compile run item" "$TA_TIMEOUT_DEFAULTS" | awk '{ printf "  %-12s %7s %5s %6s\n", $1, $2, $3, $4 }')
-(item caps a scripted test, a repro or gameplay scenario or a debug
-session, and an ACATS test, whose cap is computed from its compile, link
-and run caps.)
-
+  
 Benchmark environment:
   REPEATS            timed repetitions after warmup (default: 7)
   WARMUP             untimed runs before measuring (default: 1)
@@ -324,14 +297,6 @@ find_timeout(){
     return 1
 }
 
-
-#  host_tool NAME... prints the first of the named programs a user's machine
-#  has: on PATH, then where the stock installs put them -- LLVM_PATH and
-#  LLVM_HOME (the directory or its bin/), the Windows LLVM installers'
-#  "Program Files" / "LLVM" / "%LOCALAPPDATA%\\Programs\\LLVM" bin folders,
-#  the folder of gdb when it is on PATH (GNAT ships its binutils beside it),
-#  and the Linux and macOS distribution prefixes.  Callers pass the versioned
-#  spellings they accept (llvm-dwarfdump-18 ...) after the plain name.
 host_tool_dirs(){
     local d
     for d in "${LLVM_PATH:-}" "${LLVM_HOME:-}"; do
@@ -374,6 +339,7 @@ host_tool(){
 tool_version(){
     "$1" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -1 | grep . || echo 0
 }
+
 host_tool_newest(){
     local name found d best='' best_version=-1 version
     for name; do
