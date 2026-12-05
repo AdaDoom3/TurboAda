@@ -122,8 +122,7 @@ To build the game, simply use the compiled `ta` executable:
 | **L** | Post-compilation | `47 / 47` | **100%** ✅ |
 | | **Total** | **`3561 / 3561`** | **100%** ✅ |
 
-The post Ada 83 features have a suite of their own, `acats-bonus/`: ACATS 4.2
-tests for each feature, cut down to Ada 83 plus the feature under test.
+Post Ada 83 features are contained in their own suite `acats-bonus/`
 
 ## Additional features
 
