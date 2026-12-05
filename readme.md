@@ -282,16 +282,16 @@ $1 = (depth => 3, label => "climb")
 The ACATS conformance tests are in `tests.zip` - `test.sh` conducts the testing using multi-threading when possible.
 
 ```sh
-bash test.sh                # Every test: ACATS, extensions, projects, bonus, debug, reproducers, fuzz
+bash test.sh                # Every test kind: ACATS, extensions, projects, bonus, debug, reproducers, fuzz
 bash test.sh run c          # One class
 bash test.sh run c45        # One group
 bash test.sh check          # Run, then diff against the baseline
-bash test.sh bonus          # The post-83 features (bonus FEATURE for one)
-bash test.sh repro          # The reproducers, judged by the headers in each file (repro NAME for one)
-bash test.sh fuzz           # The 6,003 generated feature-matrix tests; every one must pass
-bash test.sh project gpr    # One corpus of project-file cases
-bash test.sh bench          # Measure instead of test
-bash test.sh help           # Every command, and every suite's conventions
+bash test.sh bonus          # Post Ada 83 features
+bash test.sh repro          # Reproducers, managed by the headers in each file (repro NAME for one)
+bash test.sh fuzz           # Generated feature-based tests
+bash test.sh project gpr    # Project-file cases
+bash test.sh bench          # Measures
+bash test.sh help           # Command help
 ```
 
 ## Release Workflow
