@@ -1,4 +1,4 @@
-# TurboAda
+# Turbo Ada
 
 [![CI](https://github.com/AdaDoom3/TurboAda/actions/workflows/ci.yml/badge.svg)](https://github.com/AdaDoom3/TurboAda/actions/workflows/ci.yml)
 
@@ -216,10 +216,10 @@ The compiler emits LLVM IR, so the IR can be taken directly:
 
 ```sh
 ./ta --ir hello.ada -o hello.ll      # Textual LLVM IR
-./ta --emit-llvm hello.ada -o hello  # Native, keeping the optimised IR
-./ta --ir a.ada b.ada c.ada          # Several units, one process each
-./ta hello.ll world.ll -o hello      # Link .ll modules, no source needed
-lli hello.ll                            # Interpret the IR
+./ta --emit-llvm hello.ada -o hello  # Native - keeping the IR
+./ta --ir a.ada b.ada c.ada          # Several units
+./ta hello.ll world.ll -o hello      # Link .ll modules
+lli hello.ll                         # Interpret the IR
 ```
 
 ## Debugging
@@ -282,12 +282,12 @@ $1 = (depth => 3, label => "climb")
 The ACATS conformance tests are in `tests.zip` - `test.sh` conducts the testing using multi-threading when possible.
 
 ```sh
-bash test.sh                # Every test kind: ACATS, extensions, projects, bonus, debug, reproducers, fuzz
+bash test.sh                # All tests: ACATS, extensions, projects, bonus, debug, reproducers, fuzz
 bash test.sh run c          # One class
 bash test.sh run c45        # One group
 bash test.sh check          # Run, then diff against the baseline
 bash test.sh bonus          # Post Ada 83 features
-bash test.sh repro          # Reproducers, managed by the headers in each file (repro NAME for one)
+bash test.sh repro          # Reproducers, managed by the headers in each file
 bash test.sh fuzz           # Generated feature-based tests
 bash test.sh project gpr    # Project-file cases
 bash test.sh bench          # Measures
