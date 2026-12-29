@@ -19804,6 +19804,20 @@ efeect of each such access is not defined by the language.
 > designated by the value of this task object. The same holds for any subcomponent
 > of the object designated by X, if this subcomponent is a task object.
 
+> [!NOTE]
+> **Implementation.** A task that has not terminated when its object is
+> deallocated runs on, and an object that is a task keeps its storage
+> then. A task that has terminated is reclaimed by the call: its thread
+> is joined, so its stack goes back to the system, and the storage of its
+> discriminants is freed. The task's control block is reused at once when
+> the task depends on no master that is left, as a task does that an
+> allocator of a library-level access type created; one that depends on a
+> master is reused when that master is left. A program that creates such
+> tasks for as long as it runs therefore deallocates each once it has
+> terminated (`T'Terminated`), or it grows by a stack a task. A task that
+> ends gives the control blocks and master records its own thread had
+> ready for reuse to the tasks that go on.
+
 > [!IMPORTANT]
 > **Extension — an indefinite actual for the unchecked generics (off under `-ada83`).**
 >
@@ -27006,7 +27020,7 @@ the image's own link to finish.
 
 #### Supported targets
 
-`release-targets.tsv`, at the root of the source tree, is the one statement
+The table that opens `.github/targets.sh` in the source tree is the one statement
 of what is supported: every package of the compiler that is built, and
 every system and architecture the compiler generates code for, each with
 the way it is built and the way it is proved -- every suite run on the
@@ -27397,9 +27411,18 @@ before, and each of its partitions is alone.
   type declared outside a declared pure or shared passive unit and the
   visible part of a remote types or remote call interface unit raises
   `Program_Error` (E.4(18)). A primitive with a controlling result has
-  no stub, a pragma `Asynchronous` that names a remote access type does
-  not make a call through it asynchronous, and the table of sent
-  objects does not shrink.
+  no stub, and a pragma `Asynchronous` that names a remote access type
+  does not make a call through it asynchronous. An object stays in the
+  table of sent objects until it is deallocated: in a program built as
+  partitions `Unchecked_Deallocation` of a limited tagged object takes
+  it out, and its slot is given to the next object sent. The key holds
+  the slot and the number of objects that had the slot before, so a
+  reference another partition still holds to an object that is gone
+  names nothing, and a call through it raises `Program_Error` in the
+  caller rather than reaching whatever has the storage now. The stub objects
+  of a partition, one for each object of another partition it was sent
+  a reference to, are never deallocated: a remote access value is an
+  ordinary access value, and nothing says when the last copy is gone.
 
 - *The partition communication subsystem* (E.5). `System.RPC` is an
   ordinary child of SYSTEM, a library unit of
@@ -27430,7 +27453,12 @@ before, and each of its partitions is alone.
   A partition of such a program ignores the signal a write to a closed
   connection raises. A program that names a task dispatching policy is
   served like any other: a task of the subsystem gives the processor
-  away before it waits in the operating system. In a program without
+  away before it waits in the operating system. A partition that
+  serves holds nothing of a client that has gone: a connection that has
+  ended is deallocated with the task that read it when the next
+  connection is made, once no call it brought is still executing, and a
+  task that has waited a second for a call to execute leaves and is
+  deallocated when the next call is handed over. In a program without
   partitions, and in a partition on a target where partitions cannot
   meet, a call to the partition's own number reaches the receiver it
   established and a call to any other raises `Communication_Error` at

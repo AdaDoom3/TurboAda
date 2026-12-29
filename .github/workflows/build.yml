@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       suite:
-        description: Also run every suite against each package that runs where it is built, the cross scenarios of release-targets.tsv, and an ACATS chapter under emulation
+        description: Also run every suite against each package that runs where it is built, the cross scenarios of the targets table, and an ACATS chapter under emulation
         type: boolean
         default: false
 
@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   targets:
-    name: read release-targets.tsv
+    name: read the targets table
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -29,10 +29,15 @@ jobs:
 
       - id: read
         run: |
+          matrix=$(bash .github/targets.sh matrix)
+          scenarios=$(bash .github/targets.sh scenarios)
+          cross=$(bash .github/targets.sh cross-acats)
+          [[ -n $matrix && -n $scenarios && -n $cross ]] ||
+            { echo "::error::the targets table gave no matrix, no scenarios or no cross targets"; exit 1; }
           {
-            echo "matrix=$(bash .github/targets.sh matrix)"
-            echo "scenarios=$(bash .github/targets.sh scenarios | tr '\n' ' ')"
-            echo "cross-acats=$(bash .github/targets.sh cross-acats | tr '\n' ' ')"
+            echo "matrix=$matrix"
+            echo "scenarios=$(tr '\n' ' ' <<< "$scenarios")"
+            echo "cross-acats=$(tr '\n' ' ' <<< "$cross")"
           } >> "$GITHUB_OUTPUT"
 
   package:
@@ -153,7 +158,7 @@ jobs:
           echo "bin-windows-x86_64.zip builds and runs a program on Windows on ARM under emulation." >> "$GITHUB_STEP_SUMMARY"
 
   cross:
-    name: the cross targets of release-targets.tsv
+    name: the cross targets of the targets table
     if: inputs.suite
     needs: targets
     runs-on: ubuntu-24.04
@@ -179,6 +184,8 @@ jobs:
       - name: the scenario of every cross target
         run: |
           read -ra scenarios <<< "$SCENARIOS"
+          ((${#scenarios[@]})) ||
+            { echo "::error::the targets table named no cross scenario; this step runs them, not every suite"; exit 1; }
           bash test.sh ci "${scenarios[@]}"
 
       - name: ACATS ${{ env.CROSS_SLICE }} under emulation

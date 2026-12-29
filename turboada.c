@@ -79771,7 +79771,7 @@ void Emit_Interface_Table (Type *type, Type *interface) {
   Emit ("\n%s = weak_odr constant [%u x ptr] [\n"
         "    ptr %s%s  ; the type behind the interface",
         Spell_Interface_Table_Global (type, interface), count + 1 + entries, Spell_Tag (type),
-        count + entries ? "," : "");
+        (count + entries) ? "," : "");
   for (u32 slot = 0; slot < count; slot++)
     Emit ("\n    ptr %s%s  ; %u",
           Interface_Slot_Is_Kept (type, interface, slot)
@@ -120416,6 +120416,26 @@ void Native_Backend_Give_Comdats (void *module) {
     Native_Backend_Give_A_Comdat (module, g);
 }
 
+void Native_Backend_Weak_Undefined_Word (void *value, const char *option, Argument_List *words) {
+  if (Native_Backend_Llvm_Api.Linkage (value) != LLVM_EXTERNAL_WEAK_LINKAGE) return;
+  Slice name = Module_Value_Name (value);
+  if (not name.length or name.data[0] == '\1') return;
+  char *word = Format_Alloc ("%s%.*s", option, (int) name.length, name.data);
+  Argument_List_Add (words, word);
+  free (word);
+}
+
+void Native_Backend_Weak_Undefined_Words (void *module, Argument_List *words) {
+  const char *option = Target.system->linker.weak_undefined;
+  if (not option or not Llvm_Walks_Modules ()) return;
+  for (void *f = Native_Backend_Llvm_Api.First_Function (module); f;
+       f = Native_Backend_Llvm_Api.Next_Function (f))
+    Native_Backend_Weak_Undefined_Word (f, option, words);
+  for (void *g = Native_Backend_Llvm_Api.First_Global (module); g;
+       g = Native_Backend_Llvm_Api.Next_Global (g))
+    Native_Backend_Weak_Undefined_Word (g, option, words);
+}
+
 bool Native_Backend_Write_Object (void *machine, void *module, const char *path,
                                   char **message) {
   if (Target.system->merges_through_comdats) Native_Backend_Give_Comdats (module);
@@ -120487,6 +120507,7 @@ int Native_Backend_Compile (const char *ir_path, const char *const *extra_ir, in
   void         *module     = NULL, *machine = NULL;
   char         *triple     = NULL, *cpu = NULL, *features = NULL, *layout = NULL;
   Argument_List companions = { 0 };
+  Argument_List weak_words = { 0 };
 
   triple   = Native_Backend_Llvm_Api.Default_Triple ();
   const char *chosen_cpu      = getenv ("TA_TARGET_CPU");
@@ -120562,6 +120583,7 @@ int Native_Backend_Compile (const char *ir_path, const char *const *extra_ir, in
   }
 #endif
   Native_Backend_Stamp_Module (module, &host, machine);
+  Native_Backend_Weak_Undefined_Words (module, &weak_words);
   if (not pure and not Rewrite_Thread_Locals (module, options->shared_library)) goto done;
 #ifdef PURE_PLATFORM_APART
   if (apart and not Pure_Platform_Object (&host, exe_path, &companions)) goto done;
@@ -120659,6 +120681,8 @@ int Native_Backend_Compile (const char *ir_path, const char *const *extra_ir, in
                                                     : NULL);
     for (int extra = 0; extra < options->extra_link_words.count; extra++)
       Argument_List_Add (&argv, options->extra_link_words.items[extra]);
+    for (u32 weak = 0; weak < weak_words.count; weak++)
+      Argument_List_Add (&argv, weak_words.items[weak]);
 
     int exit_status = Host_Run_Tool ((const char *const *) argv.items);
     Argument_List_Free (&argv);
@@ -120690,6 +120714,7 @@ done:
   free (object_path);
   free (output);
   Argument_List_Free (&companions);
+  Argument_List_Free (&weak_words);
   if (message)  Native_Backend_Llvm_Api.Dispose_Message (message);
   if (triple)   Native_Backend_Llvm_Api.Dispose_Message (triple);
   if (cpu)      Native_Backend_Llvm_Api.Dispose_Message (cpu);

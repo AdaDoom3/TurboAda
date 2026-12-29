@@ -25097,6 +25097,9 @@ Slice Module_Value_Name                    (void *value);
 bool  Module_Value_Is_Replaceable          (void *global);
 void  Native_Backend_Give_A_Comdat         (void *module, void *global);
 void  Native_Backend_Give_Comdats          (void *module);
+enum { LLVM_EXTERNAL_WEAK_LINKAGE = 12 };
+void  Native_Backend_Weak_Undefined_Word   (void *value, const char *option, Argument_List *words);
+void  Native_Backend_Weak_Undefined_Words  (void *module, Argument_List *words);
 bool  Native_Backend_Write_Object          (void *machine, void *module, const char *path,
                                             char **message);
 int   Native_Backend_Compile               (const char *ir_path, const char *const *extra_ir,
@@ -26165,6 +26168,7 @@ typedef struct {
   const char   *options;
   const char   *debug_options;
   const char   *debug_packager;
+  const char   *weak_undefined;
   const char   *cpp_library;
   const char   *advice;
   Dialect_Kind  dialect;
@@ -26413,6 +26417,7 @@ const Target_System Target_Systems[TARGET_SYSTEM_COUNT] = {
       .libraries         = "-lm -lpthread",
       .options           = "",
       .debug_packager    = "dsymutil",
+      .weak_undefined    = "-Wl,-U,_",
       .cpp_library       = "-lstdc++",
       .advice            = C_DRIVER_ADVICE,
       .drivers           = { { "cc" }, { "clang" }, { "gcc" } }
@@ -41830,12 +41835,12 @@ const char *const Pure_Import_Declarations[] = {
 #endif
 
 #define STANDARD_STREAM_LIST(_)                                                \
-  _ (stdin,  "@stdin",  "@__stdinp",  "0", "@__stdin")                         \
-  _ (stdout, "@stdout", "@__stdoutp", "1", "@__stdout")                        \
-  _ (stderr, "@stderr", "@__stderrp", "2", "@__stderr")
+  _ ("stdin",  "@stdin",  "@__stdinp",  "0", "@__stdin")                       \
+  _ ("stdout", "@stdout", "@__stdoutp", "1", "@__stdout")                      \
+  _ ("stderr", "@stderr", "@__stderrp", "2", "@__stderr")
 
 #define STANDARD_STREAM_FUNCTION(name, fetch)                                  \
-  "define linkonce_odr iPTR @__ada_" #name "()"                                \
+  "define linkonce_odr iPTR @__ada_" name "()"                                 \
     " nounwind willreturn memory(read) {\n"                                    \
   "entry:\n"                                                                   \
   fetch                                                                        \

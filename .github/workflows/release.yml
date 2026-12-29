@@ -108,13 +108,13 @@ jobs:
           ((found > 0)) ||
             { echo "::error::CI run $CI_RUN carries no conformance summary (they are kept 90 days); run CI again for this commit"; exit 1; }
 
-      - name: every package of release-targets.tsv is here
+      - name: every package of the targets table is here
         run: |
           missing=0
           while IFS=$'\t' read -r _ system machine _ _ _ proof _; do
             [[ $proof != none ]] || continue
             [[ -f release/bin-$system-$machine.zip ]] ||
-              { echo "::error file=release-targets.tsv::bin-$system-$machine.zip was not built"; missing=1; }
+              { echo "::error file=.github/targets.sh::bin-$system-$machine.zip was not built"; missing=1; }
           done < <(bash .github/targets.sh rows host)
           exit "$missing"
 
@@ -135,7 +135,7 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           {
-            echo "TurboAda $VERSION. Every row below is a row of \`release-targets.tsv\` at this tag."
+            echo "TurboAda $VERSION. Every row below is a row of the targets table in \`.github/targets.sh\` at this tag."
             echo
             bash .github/targets.sh notes
             echo

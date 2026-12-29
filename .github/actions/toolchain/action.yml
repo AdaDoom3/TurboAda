@@ -12,7 +12,7 @@ inputs:
     description: true to install the Zig the makefile names, which links for other systems
     default: 'false'
   emulation:
-    description: true to install what the cross scenarios of release-targets.tsv link and run with on a linux host - clang, lld, qemu-user, and the GNU cross toolchains of the two targets Zig does not link (sparc64, m68k)
+    description: true to install what the cross scenarios of the targets table link and run with on a linux host - clang, lld, qemu-user, and the GNU cross toolchains of the two targets Zig does not link (sparc64, m68k)
     default: 'false'
 
 runs:

@@ -41,7 +41,9 @@ jobs:
             { echo "::error file=turboada.c::the build warns, and any warning is a defect"; exit 1; }
 
       - name: linkage rules
-        run: python3 repro/linkage_check.py
+        run: |
+          bash test.sh unpack
+          python3 repro/linkage_check.py
 
       - name: reproducers, ACATS 1.11, extensions, project
         run: bash test.sh ci repro acats extensions project

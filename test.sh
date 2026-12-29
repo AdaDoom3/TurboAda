@@ -81,6 +81,11 @@ Commands:
                       unavailable, pending): what is asked for by name
                       must run.  --only/--skip narrow it further
   list [SELECTOR...]  list the tests the selectors expand to, as SUITE/NAME
+  unpack              unpack tests.zip, which holds both ACATS corpora and the
+                      suites extensions, project, bonus, debug, repro and fuzz;
+                      every command that runs tests does this first
+  pack                write tests.zip from those directories as they stand; a
+                      test added or changed is in the archive only after this
   acats [PREFIX]      run the conformance suite, or the tests whose file
                       name starts with PREFIX
   extensions [NAME]   run the extension tests (extensions/)
@@ -551,7 +556,7 @@ host_tool_newest(){
             [ -n "$found" ] || continue
             version=$(tool_version "$found")
             [ "$version" -gt "$best_version" ] && { best=$found; best_version=$version; }
-        done < <(command -v -a "$name" 2>/dev/null)
+        done < <(type -aP "$name" 2>/dev/null)
     done
     while IFS= read -r d; do
         [ -n "$d" ] || continue
@@ -671,13 +676,49 @@ corpus_current(){
     [ "$(cat "$TA_ROOT/${1%%/*}/.tests.zip.cksum" 2>/dev/null)" = "$(cksum < "$TA_ROOT/tests.zip")" ]
 }
 
-TESTS_ZIP_SUITES="extensions project acats-bonus debug repro fuzz gameplay testing"
+TESTS_ZIP_SUITES='extensions project acats-bonus debug repro fuzz acats42-support testing'
+TESTS_ZIP_HOLDS='acats acats42 acats42-machine-dependent acats42-other-compilers extensions project acats-bonus debug repro fuzz acats42-support testing'
 
 corpus_complete(){
     local d
-    for d in $TESTS_ZIP_CORPORA; do corpus_current "$d" || return 1; done
-    for d in $TESTS_ZIP_SUITES; do [ -e "$TA_ROOT/$d" ] || return 1; done
+    for d in $TESTS_ZIP_CORPORA $TESTS_ZIP_SUITES; do corpus_current "$d" || return 1; done
     return 0
+}
+
+suite_edited(){
+    local since=()
+    [ -d "$TA_ROOT/$1" ] || return 1
+    [ ! -f "$TA_ROOT/$1/.tests.zip.cksum" ] || since=(-newer "$TA_ROOT/$1/.tests.zip.cksum")
+    [ -n "$(find "$TA_ROOT/$1" -type f ${since[@]+"${since[@]}"} \
+                 ! -name '*.pyc' ! -path '*/__pycache__/*' -print -quit)" ]
+}
+
+packed_files(){
+    local d
+    for d in $TESTS_ZIP_HOLDS; do
+        find "$d" -type f ! -name .tests.zip.cksum ! -name '*.pyc' ! -path '*/__pycache__/*'
+    done | LC_ALL=C sort
+}
+
+archive_contents(){ unzip -v "$1" | awk 'NF >= 8 && $7 ~ /^[0-9a-f]+$/ { print $7, $8 }' | LC_ALL=C sort; }
+
+pack_tests(){
+    command -v zip >/dev/null || die "pack needs zip"
+    local d fresh="$TA_ROOT/tests.zip.new"
+    for d in $TESTS_ZIP_HOLDS; do
+        [ -d "$TA_ROOT/$d" ] || die "$d/ is not here to pack; ./test.sh unpack restores it from tests.zip"
+    done
+    rm -f "$fresh"
+    ( cd "$TA_ROOT" && packed_files | zip -q -X -9 -@ "$fresh" ) || die "zip could not write tests.zip"
+    if [ -f "$TA_ROOT/tests.zip" ] &&
+       [ "$(archive_contents "$fresh")" = "$(archive_contents "$TA_ROOT/tests.zip")" ]; then
+        rm -f "$fresh"
+        echo "tests.zip already holds these files"
+    else
+        mv "$fresh" "$TA_ROOT/tests.zip"
+        echo "tests.zip packed: $(unzip -Z1 "$TA_ROOT/tests.zip" | wc -l | tr -d ' ') files"
+    fi
+    for d in $TESTS_ZIP_HOLDS; do cksum < "$TA_ROOT/tests.zip" > "$TA_ROOT/$d/.tests.zip.cksum"; done
 }
 
 extract_all(){
@@ -705,8 +746,16 @@ ensure_corpus(){
         done
         [ -f "$TA_ROOT/acats/report.adb" ] || rc=1
         for d in $TESTS_ZIP_SUITES; do
-            [ -e "$TA_ROOT/$d" ] && continue
-            [ -d "$fresh/$d" ] && { mv "$fresh/$d" "$TA_ROOT/$d" || rc=1; }
+            corpus_current "$d" && continue
+            [ -d "$fresh/$d" ] || continue
+            if suite_edited "$d"; then
+                echo "test.sh: $d/ has files changed since it was unpacked and tests.zip has" \
+                     "changed too; ./test.sh pack keeps yours, removing $d/ takes the archive's" >&2
+                rc=1
+                continue
+            fi
+            cksum < "$TA_ROOT/tests.zip" > "$fresh/$d/.tests.zip.cksum"
+            rm -rf "$TA_ROOT/$d" && mv "$fresh/$d" "$TA_ROOT/$d" || rc=1
         done
     fi
     rm -rf "$fresh"
@@ -2194,6 +2243,10 @@ item_acats42(){
         row "${A42_SUITE:-acats42}" corpus unavailable "no ACATS 4.2A corpus here; restore tests.zip, set TA_ACATS42 or pass --acats42 DIR"
         return
     fi
+    if [ ! -f "$TA_ROOT/acats42-support/report.ada" ]; then
+        row "${A42_SUITE:-acats42}" support unavailable "acats42-support/ is not here; tests.zip holds it, and ./test.sh unpack restores it"
+        return
+    fi
     acats42_stage "${1%%/*}" "$test" "$dir"
     mapfile -t partitions < <(acats42_partitions "$test")
     if [ -n "$A42_SKIP" ]; then
@@ -2946,10 +2999,12 @@ discover_suite(){
                 matches "$name" "$filter" && printf '3\tproject:%s\n' "$name"
             done ;;
         debug)
+            [[ -f debug/run.sh ]] || return 0
             for name in $(bash debug/run.sh --list $([[ ${ACCEPT_OPTION:-0} == 1 ]] && echo --accept)); do
                 matches "$name" "$filter" && printf '0\tdebug:%s\n' "$name"
             done ;;
         repro)
+            [[ -d repro ]] || return 0
             while IFS=$'\t' read -r owner f; do owner_of[$f]=$owner; done < <(repro_support)
             owner=${owner_of[$filter.ada]:-}
             if [[ -n $filter && -n $owner ]]; then
@@ -6380,7 +6435,7 @@ ci_report(){
         awk -F'\t' -v s="$suite" '$1 == s { found = 1; exit } END { exit !found }' "$RESULTS_TSV" || missing+=" $suite"
     done
     [[ -z ${GITHUB_STEP_SUMMARY:-} ]] ||
-        { printf '## %s\n\n' "$platform"; cat "$RUN_DIR/summary.md"; } >> "$GITHUB_STEP_SUMMARY"
+        { printf '## %s\n\n' "$platform"; head -c 300000 "$RUN_DIR/summary.md"; } >> "$GITHUB_STEP_SUMMARY"
     if [[ -n $missing ]]; then
         echo "::error::$platform: no verdict at all from:$missing; the suite did not run to completion"
         exit 1
@@ -6396,8 +6451,8 @@ ci_report(){
         if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
             {
                 printf '\n<details><summary>debug failures on %s, which never gate (they depend on the host gdb, lldb and python)</summary>\n\n```\n' "$platform"
-                show_debug_failures
-                printf '```\n</details>\n'
+                show_debug_failures | head -c 100000
+                printf '\n```\n</details>\n'
             } >> "$GITHUB_STEP_SUMMARY"
         fi
     fi
@@ -6413,8 +6468,8 @@ ci_report(){
         {
             printf '\n**Tests that gate: %s**\n\n' "$gate"
             printf '<details><summary>their logs on %s</summary>\n\n```\n' "$platform"
-            show_first_failures
-            printf '```\n</details>\n'
+            show_first_failures | head -c 200000
+            printf '\n```\n</details>\n'
         } >> "$GITHUB_STEP_SUMMARY"
     fi
     echo "::error::$platform: tests that gate: $gate"
@@ -6465,6 +6520,8 @@ main(){
     SELECTION=()
     case $cmd in
         h|help|-h|--help) usage; return ;;
+        unpack) ensure_corpus || die "tests.zip cannot be unpacked"; return ;;
+        pack)   pack_tests; return ;;
         run|g|check|bless|list) SELECTION=("${@:-all}") ;;
         q)  SELECTION=("${@:-c32}") ;;
         ci) SELECTION=("${@:-all}") ;;
