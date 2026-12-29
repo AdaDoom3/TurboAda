@@ -7,9 +7,7 @@
 </p>
 
 ## News
-
-*Notable Changes since between releases:*
-
+*Notable Changes between releases:*
 ### v1.8
 
 - Full Ada 2022 support:
