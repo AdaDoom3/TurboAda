@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
     paths-ignore: ['**.md', 'readme-images/**']
   pull_request:
     paths-ignore: ['**.md', 'readme-images/**']
@@ -11,16 +11,57 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  suite:
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [linux, macos, windows]
+  gate:
+    name: gate (linux-x86_64)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI_PLATFORM: gate
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/toolchain
+        with:
+          platform: linux
+
+      - name: build, and any warning is a defect
+        run: |
+          make ta 2>&1 | tee build.log
+          ! grep -n 'warning:' build.log ||
+            { echo "::error file=turboada.c::the build warns, and any warning is a defect"; exit 1; }
+
+      - name: linkage rules
+        run: python3 repro/linkage_check.py
+
+      - name: reproducers, ACATS 1.11, extensions, project
+        run: bash test.sh ci repro acats extensions project
+
+      - name: upload the gate's results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: results-gate
+          path: |
+            test_results/*/results.tsv
+            test_results/*/summary.tsv
+            test_results/*/test_summary.txt
+            test_results/*/logs/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+  full:
+    name: full
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/build.yml
     with:
-      platform: ${{ matrix.platform }}
+      suite: true

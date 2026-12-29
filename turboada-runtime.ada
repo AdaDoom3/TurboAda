@@ -1,4 +1,5 @@
 package IO_Exceptions is
+  pragma Pure;
   Data_Error   : exception;
   Device_Error : exception;
   End_Error    : exception;
@@ -8,30 +9,84 @@ package IO_Exceptions is
   Status_Error : exception;
   Use_Error    : exception;
 end;
+package IO_Exceptions.Forms is
+  -- A form is a list of KEY=VALUE items separated by commas, the keys in
+  -- either case. Limit is the value an item gives its key, and -1 where no
+  -- item names the key: CAPACITY bounds the storage elements a sequential or
+  -- direct file may hold, MAXIMUM_LINE_LENGTH and MAXIMUM_PAGE_LENGTH the
+  -- lengths a text file may be set to. An item whose value is not a number
+  -- makes the form one no external file supports.
+  Longest : constant := 256;
+  function Limit (Form : String; Key : String) return Long_Long_Integer;
+end;
+package body IO_Exceptions.Forms is
+  function Upper (C : Character) return Character is
+    begin
+      if C in 'a' .. 'z' then
+        return Character'Val (Character'Pos (C) - 32);
+      end if;
+      return C;
+    end;
+  function Names (Item : String; Key : String) return Boolean is
+    begin
+      if Item'Length <= Key'Length or else Item (Item'First + Key'Length) /= '=' then
+        return False;
+      end if;
+      for I in Key'Range loop
+        if Upper (Item (Item'First + (I - Key'First))) /= Upper (Key (I)) then
+          return False;
+        end if;
+      end loop;
+      return True;
+    end;
+  function Value (Digits_Text : String) return Long_Long_Integer is
+    Result : Long_Long_Integer := 0;
+    begin
+      if Digits_Text'Length = 0 or else Digits_Text'Length > 18 then raise Use_Error; end if;
+      for I in Digits_Text'Range loop
+        if Digits_Text (I) not in '0' .. '9' then raise Use_Error; end if;
+        Result := Result * 10 + Long_Long_Integer (Character'Pos (Digits_Text (I)) - Character'Pos ('0'));
+      end loop;
+      return Result;
+    end;
+  function Limit (Form : String; Key : String) return Long_Long_Integer is
+    First : Integer := Form'First;
+    Last  : Integer;
+    begin
+      while First <= Form'Last loop
+        Last := First;
+        while Last <= Form'Last and then Form (Last) /= ',' loop
+          Last := Last + 1;
+        end loop;
+        if Names (Form (First .. Last - 1), Key) then
+          return Value (Form (First + Key'Length + 1 .. Last - 1));
+        end if;
+        First := Last + 1;
+      end loop;
+      return -1;
+    end;
+end;
 package Low_Level_IO is
   type Device is new Integer;
   type Data is new Integer;
   procedure Send_Control (Device : Device; Data : in out Data);
   procedure Receive_Control (Device : Device; Data : in out Data);
 end;
+with IO_Exceptions;
 package body Low_Level_IO is
-  Last_Device  : Device := 0;
-  Last_Send    : Data   := 0;
-  Last_Receive : Data   := 0;
+  -- There is no device behind this package: an operation on one cannot be
+  -- carried out, and says so.
   procedure Send_Control (Device : Device; Data : in out Data) is
     begin
-      Last_Device := Device;
-      Last_Send := Data;
-      Data := Data + 1;
+      raise IO_Exceptions.Use_Error;
     end;
   procedure Receive_Control (Device : Device; Data : in out Data) is
     begin
-      Last_Device := Device;
-      Last_Receive := Data;
-      Data := Last_Send;
+      raise IO_Exceptions.Use_Error;
     end;
 end;
 with IO_Exceptions;
+with System;
 package Text_IO is
   type File_Type is limited private;
   type File_Mode is (In_File, Out_File, Append_File);
@@ -69,14 +124,22 @@ package Text_IO is
   procedure Get (File : File_Type; Item : out String);
   procedure Get (Item : out Character);
   procedure Get (Item : out String);
+  procedure Get_Immediate (File : File_Type; Item : out Character);
+  procedure Get_Immediate (Item : out Character);
+  procedure Get_Immediate (File : File_Type; Item : out Character; Available : out Boolean);
+  procedure Get_Immediate (Item : out Character; Available : out Boolean);
   procedure Get_Line (File : File_Type; Item : out String; Last : out Natural);
   procedure Get_Line (Item : out String; Last : out Natural);
+  function Get_Line (File : File_Type) return String;
+  function Get_Line return String;
   function Is_Open (File : File_Type) return Boolean;
   Layout_Error : exception renames IO_Exceptions.Layout_Error;
   function Line (File : File_Type) return Positive_Count;
   function Line return Positive_Count;
   function Line_Length (File : File_Type) return Count;
   function Line_Length return Count;
+  procedure Look_Ahead (File : File_Type; Item : out Character; End_Of_Line : out Boolean);
+  procedure Look_Ahead (Item : out Character; End_Of_Line : out Boolean);
   function Mode (File : File_Type) return File_Mode;
   function Name (File : File_Type) return String;
   procedure New_Line (File : File_Type; Spacing : Positive_Count := 1);
@@ -114,63 +177,87 @@ package Text_IO is
   function Standard_Error return File_Type;
   function Standard_Input return File_Type;
   function Standard_Output return File_Type;
+  type File_Access is access constant File_Type;
+  function Standard_Input  return File_Access;
+  function Standard_Output return File_Access;
+  function Standard_Error  return File_Access;
+  function Current_Input   return File_Access;
+  function Current_Output  return File_Access;
+  function Current_Error   return File_Access;
   generic
-    type Number is range<>;
+    type Num is range<>;
   package Integer_IO is
-    Default_Width : Field       := Number'Width;
+    Default_Width : Field       := Num'Width;
     Default_Base  : Number_Base := 10;
-    procedure Get (File : File_Type; Item : out Number; Width : Field := 0);
-    procedure Get (From : String; Item : out Number; Last : out Positive);
-    procedure Get (Item : out Number; Width : Field := 0);
-    procedure Put (File : File_Type; Item : Number; Width : Field := Default_Width; Base : Number_Base := Default_Base);
-    procedure Put (Item : Number; Width : Field := Default_Width; Base : Number_Base := Default_Base);
-    procedure Put (To : out String; Item : Number; Base : Number_Base := Default_Base);
+    procedure Get (File : File_Type; Item : out Num; Width : Field := 0);
+    procedure Get (From : String; Item : out Num; Last : out Positive);
+    procedure Get (Item : out Num; Width : Field := 0);
+    procedure Put (File : File_Type; Item : Num; Width : Field := Default_Width; Base : Number_Base := Default_Base);
+    procedure Put (Item : Num; Width : Field := Default_Width; Base : Number_Base := Default_Base);
+    procedure Put (To : out String; Item : Num; Base : Number_Base := Default_Base);
   end;
   generic
-    type Number is mod<>;
+    type Num is mod<>;
   package Modular_IO is
-    Default_Width : Field       := Number'Width;
+    Default_Width : Field       := Num'Width;
     Default_Base  : Number_Base := 10;
-    procedure Get (File : File_Type; Item : out Number; Width : Field := 0);
-    procedure Get (From : String; Item : out Number; Last : out Positive);
-    procedure Get (Item : out Number; Width : Field := 0);
-    procedure Put (File : File_Type; Item : Number; Width : Field := Default_Width; Base : Number_Base := Default_Base);
-    procedure Put (Item : Number; Width : Field := Default_Width; Base : Number_Base := Default_Base);
-    procedure Put (To : out String; Item : Number; Base : Number_Base := Default_Base);
+    procedure Get (File : File_Type; Item : out Num; Width : Field := 0);
+    procedure Get (From : String; Item : out Num; Last : out Positive);
+    procedure Get (Item : out Num; Width : Field := 0);
+    procedure Put (File : File_Type; Item : Num; Width : Field := Default_Width; Base : Number_Base := Default_Base);
+    procedure Put (Item : Num; Width : Field := Default_Width; Base : Number_Base := Default_Base);
+    procedure Put (To : out String; Item : Num; Base : Number_Base := Default_Base);
   end;
   generic
-    type Number is digits<>;
+    type Num is digits<>;
   package Float_IO is
     Default_Fore : Field := 2;
-    Default_Aft  : Field := Number'Digits-1;
+    Default_Aft  : Field := Num'Digits-1;
     Default_Exp  : Field := 3;
-    procedure Get (File : File_Type; Item : out Number; Width : Field := 0);
-    procedure Get (From : String; Item : out Number; Last : out Positive);
-    procedure Get (Item : out Number; Width : Field := 0);
+    procedure Get (File : File_Type; Item : out Num; Width : Field := 0);
+    procedure Get (From : String; Item : out Num; Last : out Positive);
+    procedure Get (Item : out Num; Width : Field := 0);
     procedure Put (File : File_Type;
-                   Item : Number;
+                   Item : Num;
                    Fore : Field := Default_Fore;
                    Aft  : Field := Default_Aft;
                    Exp  : Field := Default_Exp);
-    procedure Put (Item : Number; Fore : Field := Default_Fore; Aft : Field := Default_Aft; Exp : Field := Default_Exp);
-    procedure Put (To : out String; Item : Number; Aft : Field := Default_Aft; Exp : Field := Default_Exp);
+    procedure Put (Item : Num; Fore : Field := Default_Fore; Aft : Field := Default_Aft; Exp : Field := Default_Exp);
+    procedure Put (To : out String; Item : Num; Aft : Field := Default_Aft; Exp : Field := Default_Exp);
   end;
   generic
-    type Number is delta<>;
+    type Num is delta<>;
   package Fixed_IO is
     Default_Fore : Field := 2;
-    Default_Aft  : Field := Number'Aft;
+    Default_Aft  : Field := Num'Aft;
     Default_Exp  : Field := 0;
-    procedure Get (File : File_Type; Item : out Number; Width : Field := 0);
-    procedure Get (From : String; Item : out Number; Last : out Positive);
-    procedure Get (Item : out Number; Width : Field := 0);
+    procedure Get (File : File_Type; Item : out Num; Width : Field := 0);
+    procedure Get (From : String; Item : out Num; Last : out Positive);
+    procedure Get (Item : out Num; Width : Field := 0);
     procedure Put (File : File_Type;
-                   Item : Number;
+                   Item : Num;
                    Fore : Field := Default_Fore;
                    Aft  : Field := Default_Aft;
                    Exp  : Field := Default_Exp);
-    procedure Put (Item : Number; Fore : Field := Default_Fore; Aft : Field := Default_Aft; Exp : Field := Default_Exp);
-    procedure Put (To : out String; Item : Number; Aft : Field := Default_Aft; Exp : Field := Default_Exp);
+    procedure Put (Item : Num; Fore : Field := Default_Fore; Aft : Field := Default_Aft; Exp : Field := Default_Exp);
+    procedure Put (To : out String; Item : Num; Aft : Field := Default_Aft; Exp : Field := Default_Exp);
+  end;
+  generic
+    type Num is delta<> digits<>;
+  package Decimal_IO is
+    Default_Fore : Field := Num'Fore;
+    Default_Aft  : Field := Num'Aft;
+    Default_Exp  : Field := 0;
+    procedure Get (File : File_Type; Item : out Num; Width : Field := 0);
+    procedure Get (From : String; Item : out Num; Last : out Positive);
+    procedure Get (Item : out Num; Width : Field := 0);
+    procedure Put (File : File_Type;
+                   Item : Num;
+                   Fore : Field := Default_Fore;
+                   Aft  : Field := Default_Aft;
+                   Exp  : Field := Default_Exp);
+    procedure Put (Item : Num; Fore : Field := Default_Fore; Aft : Field := Default_Aft; Exp : Field := Default_Exp);
+    procedure Put (To : out String; Item : Num; Aft : Field := Default_Aft; Exp : Field := Default_Exp);
   end;
   generic
     type Enum is (<>);
@@ -188,12 +275,15 @@ private
   type File_Type is record
       Handle : Integer := 0;
     end record;
+  procedure Read_Bytes (File : File_Type; Item : System.Address; Length : Natural; Got : out Natural);
+  procedure Peek_Bytes (File : File_Type; Item : System.Address; Length : Natural; Got : out Natural);
+  procedure Write_Bytes (File : File_Type; Item : System.Address; Length : Natural);
 end;
 with System;
+with IO_Exceptions.Forms;
 package body Text_IO is
-  type C_Size is range 0 .. 2 ** 63 - 1;
+  type C_Size is range 0 .. 2 ** (System.Word_Size - 1) - 1;
   type C_Offset is range -(2 ** 63) .. 2 ** 63 - 1;
-  type Long_Real is digits 15;
 
   function C_Fopen (Name : System.Address; Mode : System.Address) return System.Address;
   pragma Import (C, C_Fopen, "__ada_fopen");
@@ -217,13 +307,11 @@ package body Text_IO is
   function C_Remove (Name : System.Address) return Integer;
   pragma Import (C, C_Remove, "__ada_remove");
 
-  function C_Ftell_Raw (Stream : System.Address) return C_Offset;
-  pragma Import (C, C_Ftell_Raw, "__ada_ftell");
-  function C_Ftell (Stream : System.Address) return Integer;
+  function C_Ftell (Stream : System.Address) return C_Offset;
+  pragma Import (C, C_Ftell, "__ada_ftell");
 
-  function C_Fseek_Raw (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
-  pragma Import (C, C_Fseek_Raw, "__ada_fseek");
-  function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer;
+  function C_Fseek (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
+  pragma Import (C, C_Fseek, "__ada_fseek");
 
   function C_Tmpfile return System.Address;
   pragma Import (C, C_Tmpfile, "__ada_tmpfile");
@@ -262,11 +350,12 @@ package body Text_IO is
       Line_Length : Count;
       Page_Length : Count;
       Is_Standard : Boolean;
+      Kept        : Boolean;
       Look        : Lookahead_Buffer;
       Look_Count  : Integer;
       Page_Active : Boolean;
       Shared      : Boolean;
-      Write_Pos   : Integer;
+      Write_Pos   : C_Offset;
     end record;
   type FCB_Array is array (0..99) of File_Control_Block;
   Initialized           :          Boolean        := False;
@@ -274,26 +363,16 @@ package body Text_IO is
   Current_Input_Slot    :          Integer        := 1;
   Current_Output_Slot   :          Integer        := 2;
   Current_Error_Slot    :          Integer        := 3;
-  Next_FCB              :          Integer        := 4;
   Null_Address          : constant System.Address := System.Null_Address;
   Put_Line_Buffer_Limit : constant Integer        := 4096;
   Get_Line_Chunk        : constant Integer        := 512;
+  File_Objects          :          array (1..99) of aliased File_Type;
 
 
   function C_Fwrite (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer is
   begin
     return Integer (C_Fwrite_Raw (Pointer, C_Size (Size), C_Size (Count), Stream));
   end C_Fwrite;
-
-  function C_Ftell (Stream : System.Address) return Integer is
-  begin
-    return Integer (C_Ftell_Raw (Stream));
-  end C_Ftell;
-
-  function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer is
-  begin
-    return C_Fseek_Raw (Stream, C_Offset (Offset), Whence);
-  end C_Fseek;
 
   function C_Memchr (Buffer : System.Address; Value : Integer; Length : Integer) return System.Address is
   begin
@@ -322,6 +401,15 @@ package body Text_IO is
         when Append_File => return "a+b" & Character'Val (0);
       end case;
     end;
+  function Exists (Name_Buffer : String) return Boolean is
+    Read_Only : constant String         := "rb" & Character'Val (0);
+    Probe     : constant System.Address := C_Fopen (Name_Buffer'Address, Read_Only'Address);
+    Dummy     :          Integer;
+    begin
+      if Probe = Null_Address then return False; end if;
+      Dummy := C_Fclose (Probe);
+      return True;
+    end;
   procedure Reset_Position (Table_Slot : Integer) is
     begin
       File_Control_Blocks (Table_Slot).Col := 1;
@@ -330,7 +418,25 @@ package body Text_IO is
       File_Control_Blocks (Table_Slot).Line_Length := Unbounded;
       File_Control_Blocks (Table_Slot).Page_Length := Unbounded;
       File_Control_Blocks (Table_Slot).Look_Count := 0;
-      File_Control_Blocks (Table_Slot).Page_Active := False;
+      -- Page_Active says the current page still awaits its terminator. A
+      -- file opened for output starts on an empty page that is not yet
+      -- terminated; a file opened for appending ends in the terminator of
+      -- its last page.
+      File_Control_Blocks (Table_Slot).Page_Active := File_Control_Blocks (Table_Slot).Mode = Out_File;
+    end;
+  -- Closing or resetting an output file has the effect of New_Page unless
+  -- the current page is already terminated (RM A.10.2 (3)): a file nothing
+  -- was written to holds one empty line and one page.
+  procedure Raw_Put (Table_Slot : Integer; C : Integer);
+  procedure Terminate_Output (Table_Slot : Integer) is
+    begin
+      if File_Control_Blocks (Table_Slot).Mode /= In_File and File_Control_Blocks (Table_Slot).Page_Active then
+        if File_Control_Blocks (Table_Slot).Col > 1 or File_Control_Blocks (Table_Slot).Line = 1 then
+          Raw_Put (Table_Slot, 10);
+        end if;
+        Raw_Put (Table_Slot, 12);
+        File_Control_Blocks (Table_Slot).Page_Active := False;
+      end if;
     end;
   procedure Init_Standard_File (Table_Slot : Integer; Stream : System.Address; Mode : File_Mode) is
     begin
@@ -361,11 +467,34 @@ package body Text_IO is
       Ensure_Init;
       return (Table_Slot >= 1 and Table_Slot <= 99) and then File_Control_Blocks (Table_Slot).Is_Open;
     end;
+  function Is_A_Default (Table_Slot : Integer) return Boolean is
+    begin
+      return Table_Slot = Current_Input_Slot or else Table_Slot = Current_Output_Slot
+             or else Table_Slot = Current_Error_Slot;
+    end;
+  -- A closed file gives its slot back, unless it was closed while it was a
+  -- default file: that slot is kept for the file object, which still names
+  -- it, so that opening the object again restores the default.
+  function Free_Slot (File : File_Type) return Integer is
+    begin
+      Ensure_Init;
+      if File.Handle in 4 .. 99 then
+        File_Control_Blocks (File.Handle).Kept := False;
+        return File.Handle;
+      end if;
+      for I in 4 .. 99 loop
+        if not File_Control_Blocks (I).Is_Open and then not File_Control_Blocks (I).Kept
+           and then not Is_A_Default (I)
+        then
+          return I;
+        end if;
+      end loop;
+      raise Use_Error;
+    end;
   procedure Require_Open (Table_Slot : Integer) is
     begin
       if not Is_Open_Index (Table_Slot) then raise Status_Error; end if;
     end;
-  procedure Raw_Put (Table_Slot : Integer; C : Integer);
   function Same_External (I : Integer; Name : String) return Boolean is
     begin
       return Name'Length /= 0 and then File_Control_Blocks (I).Is_Open
@@ -398,16 +527,11 @@ package body Text_IO is
       if Is_Open_Index (File.Handle) then
         raise Status_Error;
       end if;
-      if Next_FCB > 99 then
-        raise Use_Error;
-      end if;
-      Table_Slot := Next_FCB;
-      Next_FCB := Next_FCB + 1;
+      Table_Slot := Free_Slot (File);
       if Name'Length > 0 then
         To_C_String (Name, Name_Buffer);
         File_Control_Blocks (Table_Slot).Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
         if File_Control_Blocks (Table_Slot).Stream = Null_Address then
-          Next_FCB := Next_FCB - 1;
           raise Name_Error;
         end if;
         File_Control_Blocks (Table_Slot).Name_Length := Name'Length;
@@ -415,7 +539,6 @@ package body Text_IO is
       else
         File_Control_Blocks (Table_Slot).Stream := C_Tmpfile;
         if File_Control_Blocks (Table_Slot).Stream = Null_Address then
-          Next_FCB := Next_FCB - 1;
           raise Use_Error;
         end if;
         File_Control_Blocks (Table_Slot).Name_Length := 0;
@@ -447,14 +570,10 @@ package body Text_IO is
           raise Mode_Error;
         end if;
       end if;
-      if Next_FCB > 99 then
-        raise Use_Error;
-      end if;
       if Name'Length = 0 then
         raise Name_Error;
       end if;
-      Table_Slot := Next_FCB;
-      Next_FCB := Next_FCB + 1;
+      Table_Slot := Free_Slot (File);
       Flush_External (Name);
       declare
         Sharer : Integer := Find_Open_By_Name (Name);
@@ -476,10 +595,12 @@ package body Text_IO is
             end if;
           else
             To_C_String (Name, Name_Buffer);
-            File_Control_Blocks (Table_Slot).Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
+            File_Control_Blocks (Table_Slot).Stream := Null_Address;
+            if Mode = In_File or else Exists (Name_Buffer) then
+              File_Control_Blocks (Table_Slot).Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
+            end if;
             File_Control_Blocks (Table_Slot).Shared := False;
             if File_Control_Blocks (Table_Slot).Stream = Null_Address then
-              Next_FCB := Next_FCB - 1;
               raise Name_Error;
             end if;
           end if;
@@ -528,13 +649,7 @@ package body Text_IO is
               Dummy := C_Fseek (File_Control_Blocks (Table_Slot).Stream, 0, 2);
               File_Control_Blocks (Table_Slot).Shared := False;
             end if;
-            if File_Control_Blocks (Table_Slot).Mode /= In_File and File_Control_Blocks (Table_Slot).Page_Active then
-              if File_Control_Blocks (Table_Slot).Col > 1 then
-                Raw_Put (Table_Slot, 10);
-              end if;
-              Raw_Put (Table_Slot, 12);
-              File_Control_Blocks (Table_Slot).Page_Active := False;
-            end if;
+            Terminate_Output (Table_Slot);
             if File_Control_Blocks (Table_Slot).Stream /= Null_Address then
               Dummy := C_Fclose (File_Control_Blocks (Table_Slot).Stream);
             end if;
@@ -542,6 +657,11 @@ package body Text_IO is
         end;
       File_Control_Blocks (Table_Slot).Is_Open := False;
       File_Control_Blocks (Table_Slot).Stream := Null_Address;
+      if Is_A_Default (Table_Slot) then
+        File_Control_Blocks (Table_Slot).Kept := True;
+      else
+        File.Handle := 0;
+      end if;
     end;
   procedure Delete (File : in out File_Type) is
     Table_Slot  : Integer := File.Handle;
@@ -579,13 +699,7 @@ package body Text_IO is
       if Table_Slot = Current_Input_Slot and Mode /= In_File then
         raise Mode_Error;
       end if;
-      if File_Control_Blocks (Table_Slot).Mode /= In_File and File_Control_Blocks (Table_Slot).Page_Active then
-        if File_Control_Blocks (Table_Slot).Col > 1 then
-          Raw_Put (Table_Slot, 10);
-        end if;
-        Raw_Put (Table_Slot, 12);
-        File_Control_Blocks (Table_Slot).Page_Active := False;
-      end if;
+      Terminate_Output (Table_Slot);
       if File_Control_Blocks (Table_Slot).Shared and File_Control_Blocks (Table_Slot).Stream /= Null_Address then
         -- Flushing a stream last used for reading is undefined in C. The
         -- Windows runtime advances it to the end of what it had buffered,
@@ -629,8 +743,9 @@ package body Text_IO is
     Table_Slot : Integer := File.Handle;
     begin
       Require_Open (Table_Slot);
-      if File_Control_Blocks (Table_Slot).Name_Length = 0 then
-        return "";
+      if File_Control_Blocks (Table_Slot).Name_Length = 0
+          and not File_Control_Blocks (Table_Slot).Is_Standard then
+        raise Use_Error;
       end if;
       return File_Control_Blocks (Table_Slot).Name (1..File_Control_Blocks (Table_Slot).Name_Length);
     end;
@@ -689,6 +804,35 @@ package body Text_IO is
     begin
       return (Handle => Current_Error_Slot);
     end;
+  function Object_Of (Table_Slot : Integer) return File_Access is
+    begin
+      File_Objects (Table_Slot).Handle := Table_Slot;
+      return File_Objects (Table_Slot)'Access;
+    end;
+  function Standard_Input return File_Access is
+    begin
+      return Object_Of (1);
+    end;
+  function Standard_Output return File_Access is
+    begin
+      return Object_Of (2);
+    end;
+  function Standard_Error return File_Access is
+    begin
+      return Object_Of (3);
+    end;
+  function Current_Input return File_Access is
+    begin
+      return Object_Of (Current_Input_Slot);
+    end;
+  function Current_Output return File_Access is
+    begin
+      return Object_Of (Current_Output_Slot);
+    end;
+  function Current_Error return File_Access is
+    begin
+      return Object_Of (Current_Error_Slot);
+    end;
   procedure Flush (File : File_Type) is
     Table_Slot : Integer := File.Handle;
     Dummy      : Integer;
@@ -701,11 +845,19 @@ package body Text_IO is
     begin
       Flush ((Handle => Current_Output_Slot));
     end;
+  procedure Require_Within (Table_Slot : Integer; Key : String; To : Count) is
+    Form  : String renames
+      File_Control_Blocks (Table_Slot).Form (1 .. File_Control_Blocks (Table_Slot).Form_Length);
+    Limit : constant Long_Long_Integer := IO_Exceptions.Forms.Limit (Form, Key);
+    begin
+      if Limit >= 0 and then Long_Long_Integer (To) > Limit then raise Use_Error; end if;
+    end;
   procedure Set_Line_Length (File : File_Type; To : Count) is
     Table_Slot : Integer := File.Handle;
     begin
       Require_Open (Table_Slot);
       if File_Control_Blocks (Table_Slot).Mode = In_File then raise Mode_Error; end if;
+      Require_Within (Table_Slot, "MAXIMUM_LINE_LENGTH", To);
       File_Control_Blocks (Table_Slot).Line_Length := To;
     end;
   procedure Set_Line_Length (To : Count) is
@@ -717,6 +869,7 @@ package body Text_IO is
     begin
       Require_Open (Table_Slot);
       if File_Control_Blocks (Table_Slot).Mode = In_File then raise Mode_Error; end if;
+      Require_Within (Table_Slot, "MAXIMUM_PAGE_LENGTH", To);
       File_Control_Blocks (Table_Slot).Page_Length := To;
     end;
   procedure Set_Page_Length (To : Count) is
@@ -747,7 +900,7 @@ package body Text_IO is
     end;
   procedure Raw_Put (Table_Slot : Integer; C : Integer) is
     Dummy : Integer;
-    Saved : Integer;
+    Saved : C_Offset;
     begin
       if File_Control_Blocks (Table_Slot).Stream /= Null_Address then
         if File_Control_Blocks (Table_Slot).Shared then
@@ -796,6 +949,48 @@ package body Text_IO is
       File_Control_Blocks (Table_Slot).Look_Count := File_Control_Blocks (Table_Slot).Look_Count - 1;
       return C;
     end;
+  procedure Read_Bytes (File : File_Type; Item : System.Address; Length : Natural; Got : out Natural) is
+    Bytes : String (1..Length);
+    for Bytes'Address use Item;
+    Next  : Integer;
+    begin
+      Require_Open (File.Handle);
+      if File_Control_Blocks (File.Handle).Mode /= In_File then raise Mode_Error; end if;
+      Got := 0;
+      while Got < Length loop
+        Next := Raw_Get (File.Handle);
+        exit when Next < 0;
+        Got         := Got + 1;
+        Bytes (Got) := Character'Val (Next);
+      end loop;
+    end;
+  --  The next bytes of the file without taking them: as many of Length as
+  --  the lookahead holds and the file still has.
+  procedure Peek_Bytes (File : File_Type; Item : System.Address; Length : Natural; Got : out Natural) is
+    Bytes : String (1..Length);
+    for Bytes'Address use Item;
+    Next  : Integer;
+    begin
+      Require_Open (File.Handle);
+      if File_Control_Blocks (File.Handle).Mode /= In_File then raise Mode_Error; end if;
+      Got := 0;
+      while Got < Length and Got <= Lookahead_Buffer'Last loop
+        Next := Peek_N (File.Handle, Got);
+        exit when Next < 0;
+        Got         := Got + 1;
+        Bytes (Got) := Character'Val (Next);
+      end loop;
+    end;
+  procedure Write_Bytes (File : File_Type; Item : System.Address; Length : Natural) is
+    Bytes : String (1..Length);
+    for Bytes'Address use Item;
+    begin
+      Require_Open (File.Handle);
+      if File_Control_Blocks (File.Handle).Mode = In_File then raise Mode_Error; end if;
+      for Index in Bytes'Range loop
+        Raw_Put (File.Handle, Character'Pos (Bytes (Index)));
+      end loop;
+    end;
   procedure New_Line (File : File_Type; Spacing : Positive_Count := 1) is
     Table_Slot : Integer := File.Handle;
     begin
@@ -821,6 +1016,17 @@ package body Text_IO is
     begin
       New_Line ((Handle => Current_Output_Slot), Spacing);
     end;
+  procedure End_Line (Table_Slot : Integer) is
+    C : Integer;
+    begin
+      File_Control_Blocks (Table_Slot).Col  := 1;
+      File_Control_Blocks (Table_Slot).Line := File_Control_Blocks (Table_Slot).Line + 1;
+      if not File_Control_Blocks (Table_Slot).Is_Standard and then Raw_Peek (Table_Slot) = 12 then
+        C := Raw_Get (Table_Slot);
+        File_Control_Blocks (Table_Slot).Line := 1;
+        File_Control_Blocks (Table_Slot).Page := File_Control_Blocks (Table_Slot).Page + 1;
+      end if;
+    end;
   procedure Skip_Line (File : File_Type; Spacing : Positive_Count := 1) is
     Table_Slot : Integer := File.Handle;
     C          : Integer;
@@ -844,13 +1050,7 @@ package body Text_IO is
               Saw_Content := True;
             end loop;
           end;
-        File_Control_Blocks (Table_Slot).Col := 1;
-        File_Control_Blocks (Table_Slot).Line := File_Control_Blocks (Table_Slot).Line + 1;
-        if Raw_Peek (Table_Slot) = 12 then
-          C := Raw_Get (Table_Slot);
-          File_Control_Blocks (Table_Slot).Line := 1;
-          File_Control_Blocks (Table_Slot).Page := File_Control_Blocks (Table_Slot).Page + 1;
-        end if;
+        End_Line (Table_Slot);
       end loop;
     end;
   procedure Skip_Line (Spacing : Positive_Count := 1) is
@@ -872,6 +1072,17 @@ package body Text_IO is
     begin
       return End_Of_Line ((Handle => Current_Input_Slot));
     end;
+  procedure Look_Ahead (File : File_Type; Item : out Character; End_Of_Line : out Boolean) is
+    begin
+      End_Of_Line := Text_IO.End_Of_Line (File);
+      if not End_Of_Line then
+        Item := Character'Val (Raw_Peek (File.Handle));
+      end if;
+    end;
+  procedure Look_Ahead (Item : out Character; End_Of_Line : out Boolean) is
+    begin
+      Look_Ahead ((Handle => Current_Input_Slot), Item, End_Of_Line);
+    end;
   procedure New_Page (File : File_Type) is
     Table_Slot : Integer := File.Handle;
     begin
@@ -879,9 +1090,7 @@ package body Text_IO is
       if File_Control_Blocks (Table_Slot).Mode = In_File then
         raise Mode_Error;
       end if;
-      if File_Control_Blocks (Table_Slot).Col /= 1 then
-        New_Line (File);
-      elsif not File_Control_Blocks (Table_Slot).Page_Active then
+      if File_Control_Blocks (Table_Slot).Col /= 1 or File_Control_Blocks (Table_Slot).Line = 1 then
         New_Line (File);
       end if;
       Raw_Put (Table_Slot, 12);
@@ -1104,6 +1313,38 @@ package body Text_IO is
     begin
       Get ((Handle => Current_Input_Slot), Item);
     end;
+  procedure Get_Immediate (File : File_Type; Item : out Character) is
+    Table_Slot : Integer := File.Handle;
+    C          : Integer;
+    begin
+      Require_Open (Table_Slot);
+      if File_Control_Blocks (Table_Slot).Mode /= In_File then
+        raise Mode_Error;
+      end if;
+      C := Raw_Get (Table_Slot);
+      if C < 0 then
+        raise End_Error;
+      end if;
+      Item := Character'Val (C);
+      if C = 10 then
+        End_Line (Table_Slot);
+      else
+        File_Control_Blocks (Table_Slot).Col := File_Control_Blocks (Table_Slot).Col + 1;
+      end if;
+    end;
+  procedure Get_Immediate (Item : out Character) is
+    begin
+      Get_Immediate ((Handle => Current_Input_Slot), Item);
+    end;
+  procedure Get_Immediate (File : File_Type; Item : out Character; Available : out Boolean) is
+    begin
+      Get_Immediate (File, Item);
+      Available := True;
+    end;
+  procedure Get_Immediate (Item : out Character; Available : out Boolean) is
+    begin
+      Get_Immediate ((Handle => Current_Input_Slot), Item, Available);
+    end;
   procedure Put (File : File_Type; Item : Character) is
     Table_Slot : Integer := File.Handle;
     begin
@@ -1163,7 +1404,7 @@ package body Text_IO is
   --  finds the NUL that closes the run.
   procedure Read_Run (Table_Slot : Integer; Stage : in out String;
                       Want : Integer; Got : out Integer) is
-    Mark : Integer;
+    Mark : C_Offset;
     begin
       Got := 0;
       if File_Control_Blocks (Table_Slot).Stream = Null_Address then
@@ -1178,7 +1419,7 @@ package body Text_IO is
       if Stage (Want + 1) = Character'Val (0) then
         Got := Want;
       elsif Mark >= 0 then
-        Got := C_Ftell (File_Control_Blocks (Table_Slot).Stream) - Mark;
+        Got := Integer (C_Ftell (File_Control_Blocks (Table_Slot).Stream) - Mark);
       else
         Got := C_Strlen (Stage'Address);
       end if;
@@ -1211,8 +1452,7 @@ package body Text_IO is
         end if;
         C := Raw_Get (Table_Slot);
         if C = 10 then
-          File_Control_Blocks (Table_Slot).Col := 1;
-          File_Control_Blocks (Table_Slot).Line := File_Control_Blocks (Table_Slot).Line + 1;
+          End_Line (Table_Slot);
           exit;
         elsif C = 12 then
           File_Control_Blocks (Table_Slot).Col := 1;
@@ -1253,8 +1493,7 @@ package body Text_IO is
             end loop;
           end if;
           if Ended then
-            File_Control_Blocks (Table_Slot).Col := 1;
-            File_Control_Blocks (Table_Slot).Line := File_Control_Blocks (Table_Slot).Line + 1;
+            End_Line (Table_Slot);
             exit;
           end if;
         end if;
@@ -1263,6 +1502,23 @@ package body Text_IO is
   procedure Get_Line (Item : out String; Last : out Natural) is
     begin
       Get_Line ((Handle => Current_Input_Slot), Item, Last);
+    end;
+  function Get_Line (File : File_Type) return String is
+    Chunk : String (1..256);
+    Last  : Natural;
+    begin
+      Get_Line (File, Chunk, Last);
+      if Last < Chunk'Last or else End_Of_File (File) then
+        return Chunk (1..Last);
+      elsif End_Of_Line (File) then
+        Skip_Line (File);
+        return Chunk;
+      end if;
+      return Chunk & Get_Line (File);
+    end;
+  function Get_Line return String is
+    begin
+      return Get_Line ((Handle => Current_Input_Slot));
     end;
   procedure Put_Line (File : File_Type; Item : String) is
     Table_Slot : Integer := File.Handle;
@@ -1596,393 +1852,81 @@ package body Text_IO is
       Put_Raw (File, Item);
       Put_Blanks (File, Pad);
     end;
-  function Render_Real (Plain_Value : Long_Real; Fore, Aft, Exp : Integer) return String is
-    Max_Significant_Digits : constant Integer := 128;
-    Max_Exact_Digits       : constant Integer := 800;
-
-    type Mantissa_Integer is range 0..2 ** 53;
-
-    Is_Negative : constant Boolean   := Plain_Value < 0.0;
-    Magnitude   :          Long_Real := abs Plain_Value;
-
-    Decimal_Exponent : Integer := 0;
-
-    Rounded_Digits : array (0..Max_Significant_Digits) of Integer := (others => 0);
-
-    Significant_Digit_Count : Integer;
-    Fraction_Digit_Count    : Integer := Integer'Max (Aft, 1);
-
-    Rounding_Digit       : Integer;
-    Carry                : Integer;
-    Rounding_Index       : Integer;
-    Integer_Digit_Count  : Integer;
-    Sign_Character_Count : Integer;
-    Source_Digit_Index   : Integer;
-
-    Result_Buffer : String (1..2 * Max_Significant_Digits);
-    Result_Length : Integer := 0;
-
-    Mantissa        : Mantissa_Integer := 0;
-    Binary_Exponent : Integer          := 0;
-
-    -- Exact decimal digits, stored least-significant first.
-    Exact_Digits : array (0..Max_Exact_Digits) of Integer := (others => 0);
-
-    Exact_Digit_Count : Integer := 1;
-    Decimal_Scale     : Integer := 0;
-
-    Two_To_52 : constant Long_Real := 2.0 ** 52;
-    Two_To_53 : constant Long_Real := 2.0 ** 53;
-
+  function Real_Literal (Item : String) return String is
+    Point : Integer := 0;
     begin
-      if Magnitude /= 0.0 then
-        while Magnitude < Two_To_52 loop
-          Magnitude       := Magnitude * 2.0;
-          Binary_Exponent := Binary_Exponent - 1;
-        end loop;
-
-        while Magnitude >= Two_To_53 loop
-          Magnitude       := Magnitude / 2.0;
-          Binary_Exponent := Binary_Exponent + 1;
-        end loop;
-
-        Mantissa := Mantissa_Integer (Magnitude);
-
-        while Mantissa > 0 and then Mantissa mod 2 = 0 loop
-          Mantissa       := Mantissa / 2;
-          Binary_Exponent := Binary_Exponent + 1;
-        end loop;
-
-        Exact_Digit_Count := 0;
-
-        declare
-          Remaining_Mantissa : Mantissa_Integer := Mantissa;
-          begin
-            while Remaining_Mantissa > 0 loop
-              Exact_Digits (Exact_Digit_Count) := Integer (Remaining_Mantissa mod 10);
-
-              Exact_Digit_Count  := Exact_Digit_Count + 1;
-              Remaining_Mantissa := Remaining_Mantissa / 10;
-            end loop;
-          end;
-
-        declare
-          Scale_Factor : Integer := 2;
-          Scale_Count  : Integer := Binary_Exponent;
-          begin
-            if Binary_Exponent < 0 then
-              Scale_Factor  := 5;
-              Scale_Count   := -Binary_Exponent;
-              Decimal_Scale := -Binary_Exponent;
-            end if;
-
-            for Scale_Step in 1..Scale_Count loop
-              Carry := 0;
-
-              for Digit_Index in 0..Exact_Digit_Count - 1 loop
-                declare
-                  Product : constant Integer := Exact_Digits (Digit_Index) * Scale_Factor + Carry;
-                  begin
-                    Exact_Digits (Digit_Index) := Product mod 10;
-                    Carry                      := Product / 10;
-                  end;
-              end loop;
-
-              while Carry > 0 loop
-                Exact_Digits (Exact_Digit_Count) := Carry mod 10;
-                Carry                            := Carry / 10;
-                Exact_Digit_Count                := Exact_Digit_Count + 1;
-              end loop;
-            end loop;
-          end;
-
-        Decimal_Exponent := Exact_Digit_Count - 1 - Decimal_Scale;
-      end if;
-
-      if Exp > 0 then
-        Significant_Digit_Count := Fraction_Digit_Count + 1;
-      elsif Decimal_Exponent >= 0 then
-        Significant_Digit_Count := Decimal_Exponent + 1 + Fraction_Digit_Count;
-      else
-        Significant_Digit_Count := Fraction_Digit_Count + Decimal_Exponent + 1;
-      end if;
-
-      Significant_Digit_Count := Integer'Max (0, Integer'Min (Significant_Digit_Count, Max_Significant_Digits));
-
-      for Digit_Index in 0..Significant_Digit_Count - 1 loop
-        if Digit_Index < Exact_Digit_Count then
-          Rounded_Digits (Digit_Index) := Exact_Digits (Exact_Digit_Count - 1 - Digit_Index);
-        else
-          Rounded_Digits (Digit_Index) := 0;
-        end if;
+      for I in Item'Range loop
+        if Item (I) = '#' or Item (I) = ':' then return Item; end if;
+        if Item (I) = '.' and Point = 0 then Point := I; end if;
       end loop;
-
-      if Significant_Digit_Count < Exact_Digit_Count then
-        Rounding_Digit := Exact_Digits (Exact_Digit_Count - 1 - Significant_Digit_Count);
-      else
-        Rounding_Digit := 0;
-      end if;
-
-      if Rounding_Digit >= 5 then
-        Carry          := 1;
-        Rounding_Index := Significant_Digit_Count - 1;
-
-        while Carry = 1 and then Rounding_Index >= 0 loop
-          Rounded_Digits (Rounding_Index) := Rounded_Digits (Rounding_Index) + 1;
-
-          if Rounded_Digits (Rounding_Index) >= 10 then
-            Rounded_Digits (Rounding_Index) := 0;
-          else
-            Carry := 0;
-          end if;
-
-          Rounding_Index := Rounding_Index - 1;
-        end loop;
-
-        if Carry = 1 then
-          for Digit_Index in reverse 1..Significant_Digit_Count - 1 loop
-            Rounded_Digits (Digit_Index) := Rounded_Digits (Digit_Index - 1);
-          end loop;
-
-          if Significant_Digit_Count > 0 then
-            Rounded_Digits (0) := 1;
-          end if;
-
-          Decimal_Exponent := Decimal_Exponent + 1;
-        end if;
-      end if;
-
-      if Exp > 0 then
-        Integer_Digit_Count := 1;
-      elsif Decimal_Exponent >= 0 then
-        Integer_Digit_Count := Decimal_Exponent + 1;
-      else
-        Integer_Digit_Count := 1;
-      end if;
-
-      Sign_Character_Count := Boolean'Pos (Is_Negative);
-
-      for Padding_Position in Integer_Digit_Count + Sign_Character_Count + 1..Fore loop
-        Result_Length                  := Result_Length + 1;
-        Result_Buffer (Result_Length) := ' ';
-      end loop;
-
-      if Is_Negative then
-        Result_Length                  := Result_Length + 1;
-        Result_Buffer (Result_Length) := '-';
-      end if;
-
-      if Exp = 0 and then Decimal_Exponent < 0 then
-        Result_Length                  := Result_Length + 1;
-        Result_Buffer (Result_Length) := '0';
-      else
-        for Digit_Index in 0..Integer_Digit_Count - 1 loop
-          Result_Length := Result_Length + 1;
-
-          Result_Buffer (Result_Length) := Character'Val (Character'Pos ('0') + Rounded_Digits (Digit_Index));
-        end loop;
-      end if;
-
-      Result_Length                  := Result_Length + 1;
-      Result_Buffer (Result_Length) := '.';
-
-      declare
-        Decimal_Point_Index : Integer := 0;
-        begin
-          if Exp = 0 then
-            Decimal_Point_Index := Decimal_Exponent;
-          end if;
-
-          for Fraction_Position in 1..Fraction_Digit_Count loop
-            Source_Digit_Index := Decimal_Point_Index + Fraction_Position;
-
-            Result_Length := Result_Length + 1;
-
-            if Source_Digit_Index in Rounded_Digits'Range then
-              Result_Buffer (Result_Length) := Character'Val (Character'Pos ('0') + Rounded_Digits (Source_Digit_Index));
-            else
-              Result_Buffer (Result_Length) := '0';
-            end if;
-          end loop;
-        end;
-
-      if Exp > 0 then
-        Result_Length                  := Result_Length + 1;
-        Result_Buffer (Result_Length) := 'E';
-
-        if Decimal_Exponent < 0 then
-          Result_Length                  := Result_Length + 1;
-          Result_Buffer (Result_Length) := '-';
-          Decimal_Exponent              := -Decimal_Exponent;
-        else
-          Result_Length                  := Result_Length + 1;
-          Result_Buffer (Result_Length) := '+';
-        end if;
-
-        declare
-          Exponent_Digits : array (0..15) of Integer := (others => 0);
-
-          Exponent_Digit_Count : Integer := 0;
-          Remaining_Exponent   : Integer := Decimal_Exponent;
-          begin
-            if Remaining_Exponent = 0 then
-              Exponent_Digit_Count := 1;
-            else
-              while Remaining_Exponent > 0 loop
-                Exponent_Digits (Exponent_Digit_Count) := Remaining_Exponent mod 10;
-
-                Exponent_Digit_Count := Exponent_Digit_Count + 1;
-
-                Remaining_Exponent := Remaining_Exponent / 10;
-              end loop;
-            end if;
-
-            for Padding_Position in Exponent_Digit_Count + 2..Exp loop
-              Result_Length                  := Result_Length + 1;
-              Result_Buffer (Result_Length) := '0';
-            end loop;
-
-            for Digit_Index in reverse 0..Exponent_Digit_Count - 1 loop
-              Result_Length := Result_Length + 1;
-
-              Result_Buffer (Result_Length) := Character'Val (Character'Pos ('0') + Exponent_Digits (Digit_Index));
-            end loop;
-          end;
-      end if;
-
-      return Result_Buffer (1..Result_Length);
-    end;
-  procedure Format_Real (File : File_Type; Plain_Value : Long_Real; Fore, Aft, Exp : Integer) is
-    Img : constant String := Render_Real (Plain_Value, Fore, Aft, Exp);
-    begin
-      Check_On_One_Line (File, Img'Length);
-      Put_Raw (File, Img);
-    end;
-  function Hex_Digit_Value (C : Character) return Integer is
-    begin
-      if C >= '0' and C <= '9' then return Character'Pos (C) - 48;
-      elsif C >= 'A' and C <= 'F' then return Character'Pos (C) - 55;
-      elsif C >= 'a' and C <= 'f' then return Character'Pos (C) - 87;
-      else return -1; end if;
-    end;
-  function Parse_Based_Real (S : String) return Long_Real is
-    I       : Integer   := S'First;
-    Last    : Integer   := S'Last;
-    Neg     : Boolean   := False;
-    Base    : Integer   := 0;
-    Base_F  : Long_Real;
-    Mant    : Long_Real := 0.0;
-    Scale   : Long_Real;
-    Marker  : Character;
-    D       : Integer;
-    Exp     : Integer   := 0;
-    Exp_Neg : Boolean   := False;
-    After   : Boolean;
-    begin
-      while I <= Last and then (S (I) = ' ' or S (I) = Character'Val (9)) loop I := I + 1; end loop;
-      while Last >= I and then (S (Last) = ' ' or S (Last) = Character'Val (9)) loop Last := Last - 1; end loop;
-      if I > Last then raise Constraint_Error; end if;
-      if S (I) = '+' then I := I + 1; elsif S (I) = '-' then Neg := True; I := I + 1; end if;
-      if I > Last or else not (S (I) >= '0' and S (I) <= '9') then raise Constraint_Error; end if;
-      while I <= Last and then (S (I) >= '0' and S (I) <= '9') loop
-        Base := Base * 10 + (Character'Pos (S (I)) - 48); I := I + 1;
-      end loop;
-      if Base < 2 or Base > 16 then raise Constraint_Error; end if;
-      Base_F := Long_Real (Base);
-      if I > Last then raise Constraint_Error; end if;
-      Marker := S (I);
-      if Marker /= '#' and Marker /= ':' then raise Constraint_Error; end if;
-      I := I + 1;
-      After := False;
-      loop
-        exit when I > Last;
-        D := Hex_Digit_Value (S (I));
-        if D >= 0 then
-          if D >= Base then raise Constraint_Error; end if;
-          Mant := Mant * Base_F + Long_Real (D); After := True; I := I + 1;
-        elsif S (I) = '_' and After then After := False; I := I + 1;
-        else exit; end if;
-      end loop;
-      if not After then raise Constraint_Error; end if;
-      if I <= Last and then S (I) = '.' then
-        I := I + 1; Scale := 1.0; After := False;
-        loop
-          exit when I > Last;
-          D := Hex_Digit_Value (S (I));
-          if D >= 0 then
-            if D >= Base then raise Constraint_Error; end if;
-            Scale := Scale / Base_F; Mant := Mant + Long_Real (D) * Scale;
-            After := True; I := I + 1;
-          elsif S (I) = '_' and After then After := False; I := I + 1;
-          else exit; end if;
-        end loop;
-        if not After then raise Constraint_Error; end if;
-      end if;
-      if I > Last or else S (I) /= Marker then raise Constraint_Error; end if;
-      I := I + 1;
-      if I <= Last and then (S (I) = 'E' or S (I) = 'e') then
-        I := I + 1;
-        if I <= Last and then S (I) = '+' then I := I + 1;
-        elsif I <= Last and then S (I) = '-' then Exp_Neg := True; I := I + 1; end if;
-        After := False;
-        loop
-          exit when I > Last;
-          if S (I) >= '0' and S (I) <= '9' then
-            Exp := Exp * 10 + (Character'Pos (S (I)) - 48); After := True; I := I + 1;
-          elsif S (I) = '_' and After then After := False; I := I + 1;
-          else exit; end if;
-        end loop;
-        if not After then raise Constraint_Error; end if;
-      end if;
-      if I <= Last then raise Constraint_Error; end if;
-      declare
-        P : Long_Real := 1.0;
-        begin
-          for K in 1..Exp loop P := P * Base_F; end loop;
-          if Exp_Neg then Mant := Mant / P; else Mant := Mant * P; end if;
-        end;
-      if Neg then Mant := -Mant; end if;
-      return Mant;
-    end;
-  function Decimal_Real_Value (S : String) return Long_Real;
-  pragma Import (Ada, Decimal_Real_Value, "__ada_float_value");
-  function Real_Value (S : String) return Long_Real is
-    Dot : Integer := 0;
-    begin
-      for I in S'Range loop
-        if S (I) = '#' or S (I) = ':' then return Parse_Based_Real (S); end if;
-      end loop;
-      for I in S'Range loop
-        if S (I) = '.' then Dot := I; exit; end if;
-      end loop;
-      if Dot = 0
-          or else Dot = S'First or else S (Dot - 1) < '0' or else S (Dot - 1) > '9'
-          or else Dot = S'Last or else S (Dot + 1) < '0' or else S (Dot + 1) > '9'
+      if Point = 0
+          or else Point = Item'First or else Item (Point - 1) not in '0'..'9'
+          or else Point = Item'Last or else Item (Point + 1) not in '0'..'9'
         then
         raise Data_Error;
       end if;
-      return Decimal_Real_Value (S);
+      return Item;
+    end;
+  function Real_Token (File : File_Type; Width : Field) return String is
+    Table_Slot  : Integer := File.Handle;
+    Scratch     : String (1..256);
+    Text_Length : Integer;
+    begin
+      Require_Open (Table_Slot);
+      if File_Control_Blocks (Table_Slot).Mode /= In_File then raise Mode_Error; end if;
+      Read_Number_Token (Table_Slot, Integer (Width), True, Scratch, Text_Length);
+      if Text_Length = 0 then
+        if Raw_Peek (Table_Slot) < 0 then raise End_Error; else raise Data_Error; end if;
+      end if;
+      return Real_Literal (Scratch (1..Text_Length));
+    end;
+  procedure Find_Real_Token (From : String; First : out Integer; Last : out Integer) is
+    begin
+      First := First_Nonblank (From);
+      if First > From'Last then raise End_Error; end if;
+      Last := Scan_String_Number (From, First, True);
+    end;
+  procedure Put_Real_Image (File : File_Type; Image : String; Fore : Field) is
+    First : Integer := Image'First;
+    Point : Integer;
+    begin
+      Require_Open (File.Handle);
+      if File_Control_Blocks (File.Handle).Mode = In_File then raise Mode_Error; end if;
+      if Image (First) = ' ' then First := First + 1; end if;
+      Point := First;
+      while Point <= Image'Last and then Image (Point) /= '.' loop
+        Point := Point + 1;
+      end loop;
+      Put_Right_Justified (File, Image (First..Image'Last), Integer (Fore) - (Point - First) + (Image'Last - First + 1));
+    end;
+  procedure Put_Real_Image (To : out String; Image : String) is
+    First : Integer := Image'First;
+    begin
+      if Image (First) = ' ' then First := First + 1; end if;
+      if Image'Last - First + 1 > To'Length then raise Layout_Error; end if;
+      for I in To'Range loop To (I) := ' '; end loop;
+      To (To'Last - (Image'Last - First)..To'Last) := Image (First..Image'Last);
     end;
   package body Integer_IO is
-    function Image_In_Base (Item : Number; Base : Number_Base) return String is
+    function Image_In_Base (Item : Num; Base : Number_Base) return String is
       Digit_Set : constant String  := "0123456789ABCDEF";
       Temporary :          String (1..130);
       T         :          Integer := 0;
-      W         :          Number  := Item;
+      W         :          Num     := Item;
       D         :          Integer;
       begin
         if Base = 10 then
-          return Without_Leading_Blank (Number'Image (Item));
+          return Without_Leading_Blank (Num'Image (Item));
         end if;
         if W = 0 then
           T := 1; Temporary (1) := '0';
         else
           while W /= 0 loop
-            D := Integer (W rem Number (Base));
+            D := Integer (W rem Num (Base));
             if D < 0 then D := -D; end if;
             T := T + 1;
             Temporary (T) := Digit_Set (D + 1);
-            W := W / Number (Base);
+            W := W / Num (Base);
           end loop;
         end if;
         declare
@@ -2007,7 +1951,7 @@ package body Text_IO is
               end;
           end;
       end;
-    procedure Get (File : File_Type; Item : out Number; Width : Field := 0) is
+    procedure Get (File : File_Type; Item : out Num; Width : Field := 0) is
       Table_Slot  : Integer := File.Handle;
       Scratch     : String (1..256);
       Text_Length : Integer;
@@ -2019,45 +1963,45 @@ package body Text_IO is
           if Raw_Peek (Table_Slot) < 0 then raise End_Error; else raise Data_Error; end if;
         end if;
         declare
-          V : Number;
+          V : Num;
           begin
-            V := Number'Value (Scratch (1..Text_Length));
-            if V < Number'First or V > Number'Last then raise Data_Error; end if;
+            V := Num'Value (Scratch (1..Text_Length));
+            if V < Num'First or V > Num'Last then raise Data_Error; end if;
             Item := V;
           exception when others => raise Data_Error;
           end;
       end;
-    procedure Get (Item : out Number; Width : Field := 0) is
+    procedure Get (Item : out Num; Width : Field := 0) is
       begin
         Get (File_Type'(Handle => Current_Input_Slot), Item, Width);
       end;
-    procedure Put (File : File_Type; Item : Number; Width : Field := Default_Width; Base : Number_Base := Default_Base) is
+    procedure Put (File : File_Type; Item : Num; Width : Field := Default_Width; Base : Number_Base := Default_Base) is
       begin
         Require_Open (File.Handle);
         if File_Control_Blocks (File.Handle).Mode = In_File then raise Mode_Error; end if;
         Put_Right_Justified (File, Image_In_Base (Item, Base), Integer (Width));
       end;
-    procedure Put (Item : Number; Width : Field := Default_Width; Base : Number_Base := Default_Base) is
+    procedure Put (Item : Num; Width : Field := Default_Width; Base : Number_Base := Default_Base) is
       begin
         Put ((Handle => Current_Output_Slot), Item, Width, Base);
       end;
-    procedure Get (From : String; Item : out Number; Last : out Positive) is
+    procedure Get (From : String; Item : out Num; Last : out Positive) is
       Token_Start : constant Integer := First_Nonblank (From);
       Token_End   :          Integer;
       begin
         if Token_Start > From'Last then raise End_Error; end if;
         Token_End := Scan_String_Number (From, Token_Start, False);
         declare
-          V : Number;
+          V : Num;
           begin
-            V := Number'Value (From (Token_Start..Token_End));
-            if V < Number'First or V > Number'Last then raise Data_Error; end if;
+            V := Num'Value (From (Token_Start..Token_End));
+            if V < Num'First or V > Num'Last then raise Data_Error; end if;
             Item := V;
           exception when others => raise Data_Error;
           end;
         Last := Token_End;
       end;
-    procedure Put (To : out String; Item : Number; Base : Number_Base := Default_Base) is
+    procedure Put (To : out String; Item : Num; Base : Number_Base := Default_Base) is
       Img : constant String := Image_In_Base (Item, Base);
       begin
         if Img'Length > To'Length then raise Layout_Error; end if;
@@ -2066,27 +2010,27 @@ package body Text_IO is
       end;
   end;
   package body Modular_IO is
-    function Image_In_Base (Item : Number; Base : Number_Base) return String is
+    function Image_In_Base (Item : Num; Base : Number_Base) return String is
       Digit_Set : constant String  := "0123456789ABCDEF";
       Temporary :          String (1..130);
       T         :          Integer := 0;
-      W         :          Number  := Item;
-      Radix     :          Number  := Number'First;
+      W         :          Num     := Item;
+      Radix     :          Num     := Num'First;
       Fits      :          Boolean := True;
       begin
         if Base = 10 then
-          return Without_Leading_Blank (Number'Image (Item));
+          return Without_Leading_Blank (Num'Image (Item));
         end if;
         for I in 1..Integer (Base) loop
-          if Radix = Number'Last then Fits := False; exit; end if;
-          Radix := Number'Succ (Radix);
+          if Radix = Num'Last then Fits := False; exit; end if;
+          Radix := Num'Succ (Radix);
         end loop;
         if not Fits then
           T := 1; Temporary (1) := Digit_Set (Integer (Item) + 1);
-        elsif W = Number'First then
+        elsif W = Num'First then
           T := 1; Temporary (1) := '0';
         else
-          while W /= Number'First loop
+          while W /= Num'First loop
             T := T + 1;
             Temporary (T) := Digit_Set (Integer (W mod Radix) + 1);
             W := W / Radix;
@@ -2108,7 +2052,7 @@ package body Text_IO is
             return Result;
           end;
       end;
-    procedure Get (File : File_Type; Item : out Number; Width : Field := 0) is
+    procedure Get (File : File_Type; Item : out Num; Width : Field := 0) is
       Table_Slot  : Integer := File.Handle;
       Scratch     : String (1..256);
       Text_Length : Integer;
@@ -2120,37 +2064,37 @@ package body Text_IO is
           if Raw_Peek (Table_Slot) < 0 then raise End_Error; else raise Data_Error; end if;
         end if;
         begin
-          Item := Number'Value (Scratch (1..Text_Length));
+          Item := Num'Value (Scratch (1..Text_Length));
         exception when others => raise Data_Error;
         end;
       end;
-    procedure Get (Item : out Number; Width : Field := 0) is
+    procedure Get (Item : out Num; Width : Field := 0) is
       begin
         Get (File_Type'(Handle => Current_Input_Slot), Item, Width);
       end;
-    procedure Put (File : File_Type; Item : Number; Width : Field := Default_Width; Base : Number_Base := Default_Base) is
+    procedure Put (File : File_Type; Item : Num; Width : Field := Default_Width; Base : Number_Base := Default_Base) is
       begin
         Require_Open (File.Handle);
         if File_Control_Blocks (File.Handle).Mode = In_File then raise Mode_Error; end if;
         Put_Right_Justified (File, Image_In_Base (Item, Base), Integer (Width));
       end;
-    procedure Put (Item : Number; Width : Field := Default_Width; Base : Number_Base := Default_Base) is
+    procedure Put (Item : Num; Width : Field := Default_Width; Base : Number_Base := Default_Base) is
       begin
         Put ((Handle => Current_Output_Slot), Item, Width, Base);
       end;
-    procedure Get (From : String; Item : out Number; Last : out Positive) is
+    procedure Get (From : String; Item : out Num; Last : out Positive) is
       Token_Start : constant Integer := First_Nonblank (From);
       Token_End   :          Integer;
       begin
         if Token_Start > From'Last then raise End_Error; end if;
         Token_End := Scan_String_Number (From, Token_Start, False);
         begin
-          Item := Number'Value (From (Token_Start..Token_End));
+          Item := Num'Value (From (Token_Start..Token_End));
         exception when others => raise Data_Error;
         end;
         Last := Token_End;
       end;
-    procedure Put (To : out String; Item : Number; Base : Number_Base := Default_Base) is
+    procedure Put (To : out String; Item : Num; Base : Number_Base := Default_Base) is
       Img : constant String := Image_In_Base (Item, Base);
       begin
         if Img'Length > To'Length then raise Layout_Error; end if;
@@ -2158,131 +2102,108 @@ package body Text_IO is
         To (To'Last - Img'Length + 1..To'Last) := Img;
       end;
   end;
-  package body Float_IO is
-    procedure Get (File : File_Type; Item : out Number; Width : Field := 0) is
-      Table_Slot  : Integer := File.Handle;
-      Scratch     : String (1..256);
-      Text_Length : Integer;
+  generic
+    type Num is private;
+    Low, High : Num;
+    with function "<" (Left, Right : Num) return Boolean is <>;
+    with function Image (Item : Num; Aft : Field; Exp : Field) return String;
+    with function Value (Item : String) return Num;
+  package Real_Text is
+    procedure Get (File : File_Type; Item : out Num; Width : Field);
+    procedure Get (Item : out Num; Width : Field);
+    procedure Get (From : String; Item : out Num; Last : out Positive);
+    procedure Put (File : File_Type; Item : Num; Fore : Field; Aft : Field; Exp : Field);
+    procedure Put (Item : Num; Fore : Field; Aft : Field; Exp : Field);
+    procedure Put (To : out String; Item : Num; Aft : Field; Exp : Field);
+  end;
+  package body Real_Text is
+    function Checked (Item : String) return Num is
+      Result : Num;
       begin
-        Require_Open (Table_Slot);
-        if File_Control_Blocks (Table_Slot).Mode /= In_File then raise Mode_Error; end if;
-        Read_Number_Token (Table_Slot, Integer (Width), True, Scratch, Text_Length);
-        if Text_Length = 0 then
-          if Raw_Peek (Table_Slot) < 0 then raise End_Error; else raise Data_Error; end if;
-        end if;
-        declare
-          V : Number;
-          begin
-            V := Number (Real_Value (Scratch (1..Text_Length)));
-            if V < Number'First or V > Number'Last then raise Data_Error; end if;
-            Item := V;
-          exception when others => raise Data_Error;
-          end;
+        Result := Value (Item);
+        if Result < Low or High < Result then raise Data_Error; end if;
+        return Result;
+      exception when Constraint_Error => raise Data_Error;
       end;
-    procedure Get (Item : out Number; Width : Field := 0) is
+    procedure Get (File : File_Type; Item : out Num; Width : Field) is
+      begin
+        Item := Checked (Real_Token (File, Width));
+      end;
+    procedure Get (Item : out Num; Width : Field) is
       begin
         Get (File_Type'(Handle => Current_Input_Slot), Item, Width);
       end;
-    procedure Put (File : File_Type;
-                   Item : Number;
-                   Fore : Field := Default_Fore;
-                   Aft  : Field := Default_Aft;
-                   Exp  : Field := Default_Exp) is
+    procedure Get (From : String; Item : out Num; Last : out Positive) is
+      First     : Integer;
+      Token_End : Integer;
       begin
-        Require_Open (File.Handle);
-        if File_Control_Blocks (File.Handle).Mode = In_File then raise Mode_Error; end if;
-        Format_Real (File, Long_Real (Item), Integer (Fore), Integer (Aft), Integer (Exp));
+        Find_Real_Token (From, First, Token_End);
+        Item := Checked (Real_Literal (From (First..Token_End)));
+        Last := Token_End;
       end;
-    procedure Put (Item : Number; Fore : Field := Default_Fore; Aft : Field := Default_Aft; Exp : Field := Default_Exp) is
+    procedure Put (File : File_Type; Item : Num; Fore : Field; Aft : Field; Exp : Field) is
+      begin
+        Put_Real_Image (File, Image (Item, Aft, Exp), Fore);
+      end;
+    procedure Put (Item : Num; Fore : Field; Aft : Field; Exp : Field) is
       begin
         Put ((Handle => Current_Output_Slot), Item, Fore, Aft, Exp);
       end;
-    procedure Get (From : String; Item : out Number; Last : out Positive) is
-      Token_Start : constant Integer := First_Nonblank (From);
-      Token_End   :          Integer;
+    procedure Put (To : out String; Item : Num; Aft : Field; Exp : Field) is
       begin
-        if Token_Start > From'Last then raise End_Error; end if;
-        Token_End := Scan_String_Number (From, Token_Start, True);
-        declare
-          V : Number;
-          begin
-            V := Number (Real_Value (From (Token_Start..Token_End)));
-            if V < Number'First or V > Number'Last then raise Data_Error; end if;
-            Item := V;
-          exception when others => raise Data_Error;
-          end;
-        Last := Token_End;
-      end;
-    procedure Put (To : out String; Item : Number; Aft : Field := Default_Aft; Exp : Field := Default_Exp) is
-      Img : constant String := Render_Real (Long_Real (Item), 1, Integer (Aft), Integer (Exp));
-      begin
-        if Img'Length > To'Length then raise Layout_Error; end if;
-        for I in To'Range loop To (I) := ' '; end loop;
-        To (To'Last - Img'Length + 1..To'Last) := Img;
+        Put_Real_Image (To, Image (Item, Aft, Exp));
       end;
   end;
-  package body Fixed_IO is
-    procedure Get (File : File_Type; Item : out Number; Width : Field := 0) is
-      Table_Slot  : Integer := File.Handle;
-      Scratch     : String (1..256);
-      Text_Length : Integer;
-      begin
-        Require_Open (Table_Slot);
-        if File_Control_Blocks (Table_Slot).Mode /= In_File then raise Mode_Error; end if;
-        Read_Number_Token (Table_Slot, Integer (Width), True, Scratch, Text_Length);
-        if Text_Length = 0 then
-          if Raw_Peek (Table_Slot) < 0 then raise End_Error; else raise Data_Error; end if;
-        end if;
-        declare
-          V : Number;
-          begin
-            V := Number (Real_Value (Scratch (1..Text_Length)));
-            if V < Number'First or V > Number'Last then raise Data_Error; end if;
-            Item := V;
-          exception when others => raise Data_Error;
-          end;
-      end;
-    procedure Get (Item : out Number; Width : Field := 0) is
-      begin
-        Get (File_Type'(Handle => Current_Input_Slot), Item, Width);
-      end;
+  package body Float_IO is
+    function Image (Item : Num; Aft : Field; Exp : Field) return String;
+    function Value (Item : String) return Num;
+    pragma Import (Intrinsic, Image);
+    pragma Import (Intrinsic, Value);
+    package Text is new Real_Text (Num, Num'First, Num'Last, Image => Image, Value => Value);
+    procedure Get (File : File_Type; Item : out Num; Width : Field := 0) renames Text.Get;
+    procedure Get (Item : out Num; Width : Field := 0) renames Text.Get;
     procedure Put (File : File_Type;
-                   Item : Number;
+                   Item : Num;
                    Fore : Field := Default_Fore;
                    Aft  : Field := Default_Aft;
-                   Exp  : Field := Default_Exp) is
-      begin
-        Require_Open (File.Handle);
-        if File_Control_Blocks (File.Handle).Mode = In_File then raise Mode_Error; end if;
-        Format_Real (File, Long_Real (Item), Integer (Fore), Integer (Aft), Integer (Exp));
-      end;
-    procedure Put (Item : Number; Fore : Field := Default_Fore; Aft : Field := Default_Aft; Exp : Field := Default_Exp) is
-      begin
-        Put ((Handle => Current_Output_Slot), Item, Fore, Aft, Exp);
-      end;
-    procedure Get (From : String; Item : out Number; Last : out Positive) is
-      Token_Start : constant Integer := First_Nonblank (From);
-      Token_End   :          Integer;
-      begin
-        if Token_Start > From'Last then raise End_Error; end if;
-        Token_End := Scan_String_Number (From, Token_Start, True);
-        declare
-          V : Number;
-          begin
-            V := Number (Real_Value (From (Token_Start..Token_End)));
-            if V < Number'First or V > Number'Last then raise Data_Error; end if;
-            Item := V;
-          exception when others => raise Data_Error;
-          end;
-        Last := Token_End;
-      end;
-    procedure Put (To : out String; Item : Number; Aft : Field := Default_Aft; Exp : Field := Default_Exp) is
-      Img : constant String := Render_Real (Long_Real (Item), 1, Integer (Aft), Integer (Exp));
-      begin
-        if Img'Length > To'Length then raise Layout_Error; end if;
-        for I in To'Range loop To (I) := ' '; end loop;
-        To (To'Last - Img'Length + 1..To'Last) := Img;
-      end;
+                   Exp  : Field := Default_Exp) renames Text.Put;
+    procedure Put (Item : Num; Fore : Field := Default_Fore; Aft : Field := Default_Aft; Exp : Field := Default_Exp) renames Text.Put;
+    procedure Get (From : String; Item : out Num; Last : out Positive) renames Text.Get;
+    procedure Put (To : out String; Item : Num; Aft : Field := Default_Aft; Exp : Field := Default_Exp) renames Text.Put;
+  end;
+  package body Fixed_IO is
+    function Image (Item : Num; Aft : Field; Exp : Field) return String;
+    function Value (Item : String) return Num;
+    pragma Import (Intrinsic, Image);
+    pragma Import (Intrinsic, Value);
+    package Text is new Real_Text (Num, Num'First, Num'Last, Image => Image, Value => Value);
+    procedure Get (File : File_Type; Item : out Num; Width : Field := 0) renames Text.Get;
+    procedure Get (Item : out Num; Width : Field := 0) renames Text.Get;
+    procedure Put (File : File_Type;
+                   Item : Num;
+                   Fore : Field := Default_Fore;
+                   Aft  : Field := Default_Aft;
+                   Exp  : Field := Default_Exp) renames Text.Put;
+    procedure Put (Item : Num; Fore : Field := Default_Fore; Aft : Field := Default_Aft; Exp : Field := Default_Exp) renames Text.Put;
+    procedure Get (From : String; Item : out Num; Last : out Positive) renames Text.Get;
+    procedure Put (To : out String; Item : Num; Aft : Field := Default_Aft; Exp : Field := Default_Exp) renames Text.Put;
+  end;
+  package body Decimal_IO is
+    function Image (Item : Num; Aft : Field; Exp : Field) return String;
+    function Value (Item : String) return Num;
+    pragma Import (Intrinsic, Image);
+    pragma Import (Intrinsic, Value);
+    package Text is new Real_Text (Num, Num'First, Num'Last, Image => Image, Value => Value);
+    procedure Get (File : File_Type; Item : out Num; Width : Field := 0) renames Text.Get;
+    procedure Get (Item : out Num; Width : Field := 0) renames Text.Get;
+    procedure Put (File : File_Type;
+                   Item : Num;
+                   Fore : Field := Default_Fore;
+                   Aft  : Field := Default_Aft;
+                   Exp  : Field := Default_Exp) renames Text.Put;
+    procedure Put (Item : Num; Fore : Field := Default_Fore; Aft : Field := Default_Aft; Exp : Field := Default_Exp) renames Text.Put;
+    procedure Get (From : String; Item : out Num; Last : out Positive) renames Text.Get;
+    procedure Put (To : out String; Item : Num; Aft : Field := Default_Aft; Exp : Field := Default_Exp) renames Text.Put;
   end;
   package body Enumeration_IO is
     function Cased_Image (Item : Enum; Set : Type_Set) return String is
@@ -2416,9 +2337,10 @@ begin
   Init_Standard_Files;
   Initialized := True;
 end;
+with System;
 package Calendar is
   type Time is private;
-  subtype Year_Number is Integer range 1901..2099;
+  subtype Year_Number is Integer range 1901..System.Last_Calendar_Year;
   subtype Month_Number is Integer range 1..12;
   subtype Day_Number is Integer range 1..31;
   subtype Day_Duration is Duration range 0.0..86_400.0;
@@ -2448,7 +2370,7 @@ end;
 package body Calendar is
   function Rt_Time return Duration;
   pragma Import (Llvm, Rt_Time, "__ada_clock");
-  Epoch       : constant := 2440588;
+  Epoch       : constant          := System.Calendar_Epoch_Julian_Day;
   Day_Seconds : constant Duration := 86_400.0;
   Time_First  :          Duration;
   Time_Last   :          Duration;
@@ -2530,9 +2452,9 @@ package body Calendar is
     L : Duration := Duration (Left);
     begin
       if Right >= 0.0 then
-        if L > Time_Last - Right then raise Time_Error; end if;
+        if L > Duration'Last - Right or else L + Right > Time_Last then raise Time_Error; end if;
       else
-        if L < Time_First - Right then raise Time_Error; end if;
+        if L < Duration'First - Right or else L + Right < Time_First then raise Time_Error; end if;
       end if;
       return Time (L + Right);
     end;
@@ -2544,23 +2466,30 @@ package body Calendar is
     L : Duration := Duration (Left);
     begin
       if Right >= 0.0 then
-        if L < Time_First + Right then raise Time_Error; end if;
+        if L < Duration'First + Right or else L - Right < Time_First then raise Time_Error; end if;
       else
-        if L > Time_Last + Right then raise Time_Error; end if;
+        if L > Duration'Last + Right or else L - Right > Time_Last then raise Time_Error; end if;
       end if;
       return Time (L - Right);
     end;
   function "-" (Left : Time; Right : Time) return Duration is
+    L : Duration := Duration (Left);
+    R : Duration := Duration (Right);
     begin
-      return Duration (Left) - Duration (Right);
+      if R >= 0.0 then
+        if L < Duration'First + R then raise Time_Error; end if;
+      else
+        if L > Duration'Last + R then raise Time_Error; end if;
+      end if;
+      return L - R;
     end;
   function "<" (Left, Right : Time) return Boolean is begin return Duration (Left) < Duration (Right); end;
   function "<=" (Left, Right : Time) return Boolean is begin return Duration (Left) <= Duration (Right); end;
   function ">" (Left, Right : Time) return Boolean is begin return Duration (Left) > Duration (Right); end;
   function ">=" (Left, Right : Time) return Boolean is begin return Duration (Left) >= Duration (Right); end;
 begin
-  Time_First := (Julian_Day (1901, 1, 1) - Epoch) * Day_Seconds;
-  Time_Last := (Julian_Day (2099, 12, 31) - Epoch) * Day_Seconds + Day_Seconds;
+  Time_First := (Julian_Day (Year_Number'First, 1, 1) - Epoch) * Day_Seconds;
+  Time_Last  := (Julian_Day (Year_Number'Last, 12, 31) + 1 - Epoch) * Day_Seconds;
 end;
 with IO_Exceptions;
 generic
@@ -2601,8 +2530,9 @@ private
     end record;
 end;
 with System;
+with IO_Exceptions.Forms;
 package body Direct_IO is
-  type C_Size is range 0 .. 2 ** 63 - 1;
+  type C_Size is range 0 .. 2 ** (System.Word_Size - 1) - 1;
   type C_Offset is range -(2 ** 63) .. 2 ** 63 - 1;
   function C_Fopen (Name : System.Address; Mode : System.Address) return System.Address;
   pragma Import (C, C_Fopen, "__ada_fopen");
@@ -2616,12 +2546,10 @@ package body Direct_IO is
   function C_Fwrite (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer;
   function C_Remove (Name : System.Address) return Integer;
   pragma Import (C, C_Remove, "__ada_remove");
-  function C_Fseek_Raw (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
-  pragma Import (C, C_Fseek_Raw, "__ada_fseek");
-  function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer;
-  function C_Ftell_Raw (Stream : System.Address) return C_Offset;
-  pragma Import (C, C_Ftell_Raw, "__ada_ftell");
-  function C_Ftell (Stream : System.Address) return Integer;
+  function C_Fseek (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
+  pragma Import (C, C_Fseek, "__ada_fseek");
+  function C_Ftell (Stream : System.Address) return C_Offset;
+  pragma Import (C, C_Ftell, "__ada_ftell");
   function C_Fflush (Stream : System.Address) return Integer;
   pragma Import (C, C_Fflush, "__ada_fflush");
   function C_Tmpfile return System.Address;
@@ -2638,6 +2566,9 @@ package body Direct_IO is
       Slot        : Integer        := 0;
       Name_Length : Natural        := 0;
       Name        : String (1..1024);
+      Form_Length : Natural        := 0;
+      Form        : String (1..IO_Exceptions.Forms.Longest);
+      Capacity    : C_Offset       := -1;
     end record;
   File_Control_Blocks : array (1..99) of Control_Block;
   function C_Fread (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer is
@@ -2649,16 +2580,6 @@ package body Direct_IO is
   begin
     return Integer (C_Fwrite_Raw (Pointer, C_Size (Size), C_Size (Count), Stream));
   end C_Fwrite;
-
-  function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer is
-  begin
-    return C_Fseek_Raw (Stream, C_Offset (Offset), Whence);
-  end C_Fseek;
-
-  function C_Ftell (Stream : System.Address) return Integer is
-  begin
-    return Integer (C_Ftell_Raw (Stream));
-  end C_Ftell;
 
   function Is_Open_Index (Table_Slot : Integer) return Boolean is
     begin
@@ -2680,21 +2601,21 @@ package body Direct_IO is
       Buffer (J) := Character'Val (0);
     end;
   procedure Seek_To (Table_Slot : Integer; Element_Index : Positive_Count) is
-    Offset : Integer := Header_Bytes + Integer (Element_Index - 1) * (4 + File_Control_Blocks (Table_Slot).Slot);
+    Offset : C_Offset := C_Offset (Header_Bytes) + C_Offset (Element_Index - 1) * C_Offset (4 + File_Control_Blocks (Table_Slot).Slot);
     Ignore : Integer;
     begin
       Ignore := C_Fseek (File_Control_Blocks (Table_Slot).Stream, Offset, Seek_Set);
     end;
   function Element_Count (Table_Slot : Integer) return Count is
     Ignore : Integer;
-    Bytes  : Integer;
+    Bytes  : C_Offset;
     begin
       if File_Control_Blocks (Table_Slot).Slot = 0 then return 0; end if;
       Ignore := C_Fflush (File_Control_Blocks (Table_Slot).Stream);
       Ignore := C_Fseek (File_Control_Blocks (Table_Slot).Stream, 0, Seek_End);
       Bytes := C_Ftell (File_Control_Blocks (Table_Slot).Stream);
-      if Bytes <= Header_Bytes then return 0; end if;
-      return Count ((Bytes - Header_Bytes) / (4 + File_Control_Blocks (Table_Slot).Slot));
+      if Bytes <= C_Offset (Header_Bytes) then return 0; end if;
+      return Count ((Bytes - C_Offset (Header_Bytes)) / C_Offset (4 + File_Control_Blocks (Table_Slot).Slot));
     end;
   procedure Establish_Slot (Table_Slot : Integer; Item_Bytes : Integer) is
     Header : Integer := Item_Bytes;
@@ -2719,12 +2640,15 @@ package body Direct_IO is
         File_Control_Blocks (Table_Slot).Slot := Header;
       end if;
     end;
-  procedure Attach (File : in out File_Type; Mode : File_Mode; Name : String; Creating : Boolean) is
+  procedure Attach (File : in out File_Type; Mode : File_Mode; Name : String; Form : String; Creating : Boolean) is
     Table_Slot  : Integer;
     Name_Buffer : String (1..1026);
     Mode_Text   : String (1..4);
+    Capacity    : C_Offset;
     begin
       if Is_Open_Index (File.Handle) then raise Status_Error; end if;
+      if Form'Length > IO_Exceptions.Forms.Longest then raise Use_Error; end if;
+      Capacity := C_Offset (IO_Exceptions.Forms.Limit (Form, "CAPACITY"));
       Table_Slot := 0;
       for J in File_Control_Blocks'Range loop
         if not File_Control_Blocks (J).Is_Open then Table_Slot := J; exit; end if;
@@ -2742,7 +2666,7 @@ package body Direct_IO is
         To_C_String (Name, Name_Buffer);
         File_Control_Blocks (Table_Slot).Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
         if File_Control_Blocks (Table_Slot).Stream = Null_Address then
-          if Creating then raise Use_Error; else raise Name_Error; end if;
+          raise Name_Error;
         end if;
         File_Control_Blocks (Table_Slot).Name_Length := Name'Length;
         File_Control_Blocks (Table_Slot).Name (1..Name'Length) := Name;
@@ -2753,6 +2677,9 @@ package body Direct_IO is
       end if;
       File_Control_Blocks (Table_Slot).Mode := Mode;
       File_Control_Blocks (Table_Slot).Is_Open := True;
+      File_Control_Blocks (Table_Slot).Form_Length := Form'Length;
+      File_Control_Blocks (Table_Slot).Form (1..Form'Length) := Form;
+      File_Control_Blocks (Table_Slot).Capacity := Capacity;
       File_Control_Blocks (Table_Slot).Index := 1;
       File_Control_Blocks (Table_Slot).Slot := 0;
       if not Creating then
@@ -2762,11 +2689,11 @@ package body Direct_IO is
     end;
   procedure Create (File : in out File_Type; Mode : File_Mode := Inout_File; Name : String := ""; Form : String := "") is
     begin
-      Attach (File, Mode, Name, Creating => True);
+      Attach (File, Mode, Name, Form, Creating => True);
     end;
   procedure Open (File : in out File_Type; Mode : File_Mode; Name : String; Form : String := "") is
     begin
-      Attach (File, Mode, Name, Creating => False);
+      Attach (File, Mode, Name, Form, Creating => False);
     end;
   procedure Close (File : in out File_Type) is
     Table_Slot : Integer := Require_Open (File);
@@ -2818,7 +2745,7 @@ package body Direct_IO is
   function Form (File : File_Type) return String is
     Table_Slot : Integer := Require_Open (File);
     begin
-      return "";
+      return File_Control_Blocks (Table_Slot).Form (1..File_Control_Blocks (Table_Slot).Form_Length);
     end;
   function Is_Open (File : File_Type) return Boolean is
     begin
@@ -2859,6 +2786,12 @@ package body Direct_IO is
       if File_Control_Blocks (Table_Slot).Mode = In_File then raise Mode_Error; end if;
       Establish_Slot (Table_Slot, Item_Bytes);
       Seek_To (Table_Slot, To);
+      if File_Control_Blocks (Table_Slot).Capacity >= 0
+         and then C_Ftell (File_Control_Blocks (Table_Slot).Stream) + C_Offset (4 + Item_Bytes)
+                    > File_Control_Blocks (Table_Slot).Capacity
+      then
+        raise Use_Error;
+      end if;
       if C_Fwrite (Item_Bytes'Address, 4, 1, File_Control_Blocks (Table_Slot).Stream) /= 1 then
         raise Device_Error;
       end if;
@@ -2905,7 +2838,7 @@ generic
   type Element_Type is private;
 package Sequential_IO is
   type File_Type is limited private;
-  type File_Mode is (In_File, Out_File);
+  type File_Mode is (In_File, Out_File, Append_File);
   Status_Error : exception renames IO_Exceptions.Status_Error;
   Mode_Error   : exception renames IO_Exceptions.Mode_Error;
   Name_Error   : exception renames IO_Exceptions.Name_Error;
@@ -2932,8 +2865,9 @@ private
     end record;
 end;
 with System;
+with IO_Exceptions.Forms;
 package body Sequential_IO is
-  type C_Size is range 0 .. 2 ** 63 - 1;
+  type C_Size is range 0 .. 2 ** (System.Word_Size - 1) - 1;
   type C_Offset is range -(2 ** 63) .. 2 ** 63 - 1;
   function C_Fopen (Name : System.Address; Mode : System.Address) return System.Address;
   pragma Import (C, C_Fopen, "__ada_fopen");
@@ -2947,9 +2881,10 @@ package body Sequential_IO is
   function C_Fwrite (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer;
   function C_Remove (Name : System.Address) return Integer;
   pragma Import (C, C_Remove, "__ada_remove");
-  function C_Fseek_Raw (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
-  pragma Import (C, C_Fseek_Raw, "__ada_fseek");
-  function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer;
+  function C_Fseek (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
+  pragma Import (C, C_Fseek, "__ada_fseek");
+  function C_Ftell (Stream : System.Address) return C_Offset;
+  pragma Import (C, C_Ftell, "__ada_ftell");
   function C_Fflush (Stream : System.Address) return Integer;
   pragma Import (C, C_Fflush, "__ada_fflush");
   function C_Fgetc (Stream : System.Address) return Integer;
@@ -2960,12 +2895,16 @@ package body Sequential_IO is
   pragma Import (C, C_Tmpfile, "__ada_tmpfile");
   Null_Address : constant System.Address := System.Null_Address;
   Seek_Set     : constant Integer        := 0;
+  Seek_End     : constant Integer        := 2;
   type Control_Block is record
       Stream      : System.Address := Null_Address;
       Mode        : File_Mode      := In_File;
       Is_Open     : Boolean        := False;
       Name_Length : Natural        := 0;
       Name        : String (1..1024);
+      Form_Length : Natural        := 0;
+      Form        : String (1..IO_Exceptions.Forms.Longest);
+      Capacity    : C_Offset       := -1;
     end record;
   File_Control_Blocks : array (1..99) of Control_Block;
   function C_Fread (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer is
@@ -2977,11 +2916,6 @@ package body Sequential_IO is
   begin
     return Integer (C_Fwrite_Raw (Pointer, C_Size (Size), C_Size (Count), Stream));
   end C_Fwrite;
-
-  function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer is
-  begin
-    return C_Fseek_Raw (Stream, C_Offset (Offset), Whence);
-  end C_Fseek;
 
   function Is_Open_Index (Table_Slot : Integer) return Boolean is
     begin
@@ -3002,30 +2936,45 @@ package body Sequential_IO is
       end loop;
       Buffer (J) := Character'Val (0);
     end;
-  procedure Attach (File : in out File_Type; Mode : File_Mode; Name : String; Creating : Boolean) is
+  function Exists (Name_Buffer : String) return Boolean is
+    Read_Only : constant String         := "rb" & Character'Val (0);
+    Probe     : constant System.Address := C_Fopen (Name_Buffer'Address, Read_Only'Address);
+    Ignore    :          Integer;
+    begin
+      if Probe = Null_Address then return False; end if;
+      Ignore := C_Fclose (Probe);
+      return True;
+    end;
+  procedure Attach (File : in out File_Type; Mode : File_Mode; Name : String; Form : String; Creating : Boolean) is
     Table_Slot  : Integer;
     Name_Buffer : String (1..1026);
     Mode_Text   : String (1..4);
+    Capacity    : C_Offset;
     begin
       if Is_Open_Index (File.Handle) then raise Status_Error; end if;
+      if Form'Length > IO_Exceptions.Forms.Longest then raise Use_Error; end if;
+      Capacity := C_Offset (IO_Exceptions.Forms.Limit (Form, "CAPACITY"));
       Table_Slot := 0;
       for J in File_Control_Blocks'Range loop
         if not File_Control_Blocks (J).Is_Open then Table_Slot := J; exit; end if;
       end loop;
       if Table_Slot = 0 then raise Use_Error; end if;
       if not Creating and then Name'Length = 0 then raise Name_Error; end if;
-      if Creating then
-        Mode_Text := ('w', '+', 'b', Character'Val (0));
-      elsif Mode = In_File then
+      if Mode = In_File and not Creating then
         Mode_Text := ('r', 'b', Character'Val (0), Character'Val (0));
+      elsif Mode = Append_File and not Creating then
+        Mode_Text := ('a', '+', 'b', Character'Val (0));
       else
-        Mode_Text := ('r', '+', 'b', Character'Val (0));
+        Mode_Text := ('w', '+', 'b', Character'Val (0));
       end if;
       if Name'Length > 0 then
         To_C_String (Name, Name_Buffer);
-        File_Control_Blocks (Table_Slot).Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
+        File_Control_Blocks (Table_Slot).Stream := Null_Address;
+        if Creating or else Mode = In_File or else Exists (Name_Buffer) then
+          File_Control_Blocks (Table_Slot).Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
+        end if;
         if File_Control_Blocks (Table_Slot).Stream = Null_Address then
-          if Creating then raise Use_Error; else raise Name_Error; end if;
+          raise Name_Error;
         end if;
         File_Control_Blocks (Table_Slot).Name_Length := Name'Length;
         File_Control_Blocks (Table_Slot).Name (1..Name'Length) := Name;
@@ -3036,15 +2985,18 @@ package body Sequential_IO is
       end if;
       File_Control_Blocks (Table_Slot).Mode := Mode;
       File_Control_Blocks (Table_Slot).Is_Open := True;
+      File_Control_Blocks (Table_Slot).Form_Length := Form'Length;
+      File_Control_Blocks (Table_Slot).Form (1..Form'Length) := Form;
+      File_Control_Blocks (Table_Slot).Capacity := Capacity;
       File := (Handle => Table_Slot);
     end;
   procedure Create (File : in out File_Type; Mode : File_Mode := Out_File; Name : String := ""; Form : String := "") is
     begin
-      Attach (File, Mode, Name, Creating => True);
+      Attach (File, Mode, Name, Form, Creating => True);
     end;
   procedure Open (File : in out File_Type; Mode : File_Mode; Name : String; Form : String := "") is
     begin
-      Attach (File, Mode, Name, Creating => False);
+      Attach (File, Mode, Name, Form, Creating => False);
     end;
   procedure Close (File : in out File_Type) is
     Table_Slot : Integer := Require_Open (File);
@@ -3074,7 +3026,11 @@ package body Sequential_IO is
     Ignore     : Integer;
     begin
       Ignore := C_Fflush (File_Control_Blocks (Table_Slot).Stream);
-      Ignore := C_Fseek (File_Control_Blocks (Table_Slot).Stream, 0, Seek_Set);
+      if Mode = Append_File then
+        Ignore := C_Fseek (File_Control_Blocks (Table_Slot).Stream, 0, Seek_End);
+      else
+        Ignore := C_Fseek (File_Control_Blocks (Table_Slot).Stream, 0, Seek_Set);
+      end if;
       File_Control_Blocks (Table_Slot).Mode := Mode;
     end;
   procedure Reset (File : in out File_Type) is
@@ -3095,7 +3051,7 @@ package body Sequential_IO is
   function Form (File : File_Type) return String is
     Table_Slot : Integer := Require_Open (File);
     begin
-      return "";
+      return File_Control_Blocks (Table_Slot).Form (1..File_Control_Blocks (Table_Slot).Form_Length);
     end;
   function Is_Open (File : File_Type) return Boolean is
     begin
@@ -3106,7 +3062,7 @@ package body Sequential_IO is
     Stored_Bytes :          Integer;
     Item_Bytes   : constant Integer := (Item'Size + 7) / 8;
     begin
-      if File_Control_Blocks (Table_Slot).Mode = Out_File then raise Mode_Error; end if;
+      if File_Control_Blocks (Table_Slot).Mode /= In_File then raise Mode_Error; end if;
       if C_Fread (Stored_Bytes'Address, 4, 1, File_Control_Blocks (Table_Slot).Stream) /= 1 then
         raise End_Error;
       end if;
@@ -3122,6 +3078,12 @@ package body Sequential_IO is
     Item_Bytes : Integer := (Item'Size + 7) / 8;
     begin
       if File_Control_Blocks (Table_Slot).Mode = In_File then raise Mode_Error; end if;
+      if File_Control_Blocks (Table_Slot).Capacity >= 0
+         and then C_Ftell (File_Control_Blocks (Table_Slot).Stream) + C_Offset (4 + Item_Bytes)
+                    > File_Control_Blocks (Table_Slot).Capacity
+      then
+        raise Use_Error;
+      end if;
       if C_Fwrite (Item_Bytes'Address, 4, 1, File_Control_Blocks (Table_Slot).Stream) /= 1 then
         raise Device_Error;
       end if;
@@ -3134,7 +3096,7 @@ package body Sequential_IO is
     C          : Integer;
     Ignore     : Integer;
     begin
-      if File_Control_Blocks (Table_Slot).Mode = Out_File then raise Mode_Error; end if;
+      if File_Control_Blocks (Table_Slot).Mode /= In_File then raise Mode_Error; end if;
       C := C_Fgetc (File_Control_Blocks (Table_Slot).Stream);
       if C = -1 then
         return True;
@@ -3155,7 +3117,27 @@ generic
   type Name is access Object;
 procedure Unchecked_Deallocation (X : in out Name);
 pragma Convention (Intrinsic, Unchecked_Deallocation);
-pragma Pure (Unchecked_Deallocation);
+pragma Preelaborate (Unchecked_Deallocation);
+procedure Unchecked_Deallocate_Subpool (Subpool : in out Standard.Subpool_Handle);
+pragma Preelaborate (Unchecked_Deallocate_Subpool);
+procedure Unchecked_Deallocate_Subpool (Subpool : in out Standard.Subpool_Handle) is
+  begin
+    if Subpool = null then
+      return;
+    end if;
+    declare
+      Pool : constant Standard.Pool_Of_Subpools_Reference := Subpool.Enclosing_Pool;
+    begin
+      if Pool = null then
+        Subpool := null;
+        return;
+      end if;
+      Standard.Finalize_Subpool_Objects (Subpool.Allocated_Chain);
+      Standard.Close_Subpool_Chain (Subpool.Allocated_Chain);
+      Standard.Deallocate_Subpool (Pool.all, Subpool);
+      Subpool := null;
+    end;
+  end;
 package Machine_Code is
   type Asm_Input_Operand is private;
   type Asm_Output_Operand is private;
@@ -3215,9 +3197,14 @@ private
   No_Output_Operands : constant Asm_Output_Operand := 0;
 end;
 package Command_Line is
+  pragma Preelaborate;
   function Argument_Count return Natural;
   function Argument (Number : Positive) return String;
   function Command_Name return String;
+  type Exit_Status is new Integer;
+  Success : constant Exit_Status := 0;
+  Failure : constant Exit_Status := 1;
+  procedure Set_Exit_Status (Code : Exit_Status);
 end;
 package body Command_Line is
   function C_Argc return Integer;
@@ -3226,6 +3213,8 @@ package body Command_Line is
   pragma Import (C, C_Arg_Length, "__ada_arg_length");
   function C_Arg_Char (N : Integer; I : Integer) return Integer;
   pragma Import (C, C_Arg_Char, "__ada_arg_char");
+  procedure C_Set_Exit_Status (Code : Integer);
+  pragma Import (C, C_Set_Exit_Status, "__ada_set_exit_status");
   function Fetch (N : Integer) return String is
     Result : String (1 .. C_Arg_Length (N));
     begin
@@ -3252,18 +3241,26 @@ package body Command_Line is
     begin
       return Fetch (0);
     end;
+  procedure Set_Exit_Status (Code : Exit_Status) is
+    begin
+      C_Set_Exit_Status (Integer (Code));
+    end;
 end;
 with System;
 with IO_Exceptions;
 package Stream_IO is
-  type Stream_Type is new Root_Stream_Type with record
+  pragma Preelaborate;
+  type Stream_Type is new Standard.Root_Stream_Type with record
       Handle : Integer := 0;
     end record;
-  procedure Read (Stream : in out Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset);
-  procedure Write (Stream : in out Stream_Type; Item : in Stream_Element_Array);
+  procedure Read (Stream : in out Stream_Type; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset);
+  procedure Write (Stream : in out Stream_Type; Item : in Standard.Stream_Element_Array);
   type Stream_Access is access Stream_Type;
   type File_Type is limited private;
+  pragma Preelaborable_Initialization (File_Type);
   type File_Mode is (In_File, Out_File, Append_File);
+  type Count is range 0 .. 2 ** 63 - 1;
+  subtype Positive_Count is Count range 1 .. Count'Last;
   Status_Error : exception renames IO_Exceptions.Status_Error;
   Mode_Error   : exception renames IO_Exceptions.Mode_Error;
   Name_Error   : exception renames IO_Exceptions.Name_Error;
@@ -3283,15 +3280,22 @@ package Stream_IO is
   function Is_Open (File : File_Type) return Boolean;
   function End_Of_File (File : File_Type) return Boolean;
   function Stream (File : File_Type) return Stream_Access;
-  procedure Read (File : File_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset);
-  procedure Write (File : File_Type; Item : in Stream_Element_Array);
+  procedure Read (File : File_Type; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset);
+  procedure Read (File : File_Type; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset; From : Positive_Count);
+  procedure Write (File : File_Type; Item : in Standard.Stream_Element_Array);
+  procedure Write (File : File_Type; Item : in Standard.Stream_Element_Array; To : Positive_Count);
+  procedure Set_Index (File : File_Type; To : Positive_Count);
+  function Index (File : File_Type) return Positive_Count;
+  function Size (File : File_Type) return Count;
+  procedure Set_Mode (File : in out File_Type; Mode : File_Mode);
+  procedure Flush (File : File_Type);
 private
   type File_Type is record
       Handle : Integer := 0;
     end record;
 end;
 package body Stream_IO is
-  type C_Size is range 0 .. 2 ** 63 - 1;
+  type C_Size is range 0 .. 2 ** (System.Word_Size - 1) - 1;
   type C_Offset is range -(2 ** 63) .. 2 ** 63 - 1;
   function C_Fopen (Name : System.Address; Mode : System.Address) return System.Address;
   pragma Import (C, C_Fopen, "__ada_fopen");
@@ -3305,9 +3309,10 @@ package body Stream_IO is
   function C_Fwrite (Pointer : System.Address; Size : Integer; Count : Integer; Stream : System.Address) return Integer;
   function C_Remove (Name : System.Address) return Integer;
   pragma Import (C, C_Remove, "__ada_remove");
-  function C_Fseek_Raw (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
-  pragma Import (C, C_Fseek_Raw, "__ada_fseek");
-  function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer;
+  function C_Fseek (Stream : System.Address; Offset : C_Offset; Whence : Integer) return Integer;
+  pragma Import (C, C_Fseek, "__ada_fseek");
+  function C_Ftell (Stream : System.Address) return C_Offset;
+  pragma Import (C, C_Ftell, "__ada_ftell");
   function C_Fflush (Stream : System.Address) return Integer;
   pragma Import (C, C_Fflush, "__ada_fflush");
   function C_Fgetc (Stream : System.Address) return Integer;
@@ -3318,12 +3323,14 @@ package body Stream_IO is
   pragma Import (C, C_Tmpfile, "__ada_tmpfile");
   Null_Address : constant System.Address := System.Null_Address;
   Seek_Set     : constant Integer        := 0;
+  Seek_Current : constant Integer        := 1;
   Seek_End     : constant Integer        := 2;
   type Control_Block is record
       Stream      : System.Address := Null_Address;
       Channel     : Stream_Access;
       Mode        : File_Mode      := In_File;
       Is_Open     : Boolean        := False;
+      Writable    : Boolean        := False;
       Name_Length : Natural        := 0;
       Name        : String (1..1024);
     end record;
@@ -3337,11 +3344,6 @@ package body Stream_IO is
   begin
     return Integer (C_Fwrite_Raw (Pointer, C_Size (Size), C_Size (Count), Stream));
   end C_Fwrite;
-
-  function C_Fseek (Stream : System.Address; Offset : Integer; Whence : Integer) return Integer is
-  begin
-    return C_Fseek_Raw (Stream, C_Offset (Offset), Whence);
-  end C_Fseek;
 
   function Is_Open_Index (Table_Slot : Integer) return Boolean is
     begin
@@ -3383,7 +3385,7 @@ package body Stream_IO is
         To_C_String (Name, Name_Buffer);
         File_Control_Blocks (Table_Slot).Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
         if File_Control_Blocks (Table_Slot).Stream = Null_Address then
-          if Creating then raise Use_Error; else raise Name_Error; end if;
+          raise Name_Error;
         end if;
         File_Control_Blocks (Table_Slot).Name_Length := Name'Length;
         File_Control_Blocks (Table_Slot).Name (1..Name'Length) := Name;
@@ -3401,7 +3403,24 @@ package body Stream_IO is
       File_Control_Blocks (Table_Slot).Channel.Handle := Table_Slot;
       File_Control_Blocks (Table_Slot).Mode := Mode;
       File_Control_Blocks (Table_Slot).Is_Open := True;
+      File_Control_Blocks (Table_Slot).Writable := Creating or Mode /= In_File;
       File := (Handle => Table_Slot);
+    end;
+  procedure Allow_Writing (Table_Slot : Integer) is
+    Control     : Control_Block renames File_Control_Blocks (Table_Slot);
+    Name_Buffer : String (1..1026);
+    Mode_Text   : constant String := ('r', '+', 'b', Character'Val (0));
+    Here        : C_Offset;
+    Ignore      : Integer;
+    begin
+      if Control.Writable or Control.Name_Length = 0 then return; end if;
+      Here   := C_Ftell (Control.Stream);
+      Ignore := C_Fclose (Control.Stream);
+      To_C_String (Control.Name (1..Control.Name_Length), Name_Buffer);
+      Control.Stream := C_Fopen (Name_Buffer'Address, Mode_Text'Address);
+      if Control.Stream = Null_Address then raise Use_Error; end if;
+      Ignore           := C_Fseek (Control.Stream, Here, Seek_Set);
+      Control.Writable := True;
     end;
   procedure Detach (File : in out File_Type; Removing : Boolean) is
     Table_Slot  : Integer := Require_Open (File);
@@ -3438,6 +3457,7 @@ package body Stream_IO is
     Table_Slot : Integer := Require_Open (File);
     Ignore     : Integer;
     begin
+      if Mode /= In_File then Allow_Writing (Table_Slot); end if;
       Ignore := C_Fflush (File_Control_Blocks (Table_Slot).Stream);
       if Mode = Append_File then
         Ignore := C_Fseek (File_Control_Blocks (Table_Slot).Stream, 0, Seek_End);
@@ -3484,7 +3504,7 @@ package body Stream_IO is
     begin
       return File_Control_Blocks (Require_Open (File)).Channel;
     end;
-  procedure Read (Stream : in out Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
+  procedure Read (Stream : in out Stream_Type; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset) is
     Got : Integer := 0;
     begin
       if not Is_Open_Index (Stream.Handle) then raise Status_Error; end if;
@@ -3492,9 +3512,9 @@ package body Stream_IO is
       if Item'Length > 0 then
         Got := C_Fread (Item (Item'First)'Address, 1, Item'Length, File_Control_Blocks (Stream.Handle).Stream);
       end if;
-      Last := Item'First + Stream_Element_Offset (Got) - 1;
+      Last := Item'First + Standard.Stream_Element_Offset (Got) - 1;
     end;
-  procedure Write (Stream : in out Stream_Type; Item : in Stream_Element_Array) is
+  procedure Write (Stream : in out Stream_Type; Item : in Standard.Stream_Element_Array) is
     begin
       if not Is_Open_Index (Stream.Handle) then raise Status_Error; end if;
       if File_Control_Blocks (Stream.Handle).Mode = In_File then raise Mode_Error; end if;
@@ -3503,41 +3523,88 @@ package body Stream_IO is
         raise Device_Error;
       end if;
     end;
-  procedure Read (File : File_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
+  procedure Read (File : File_Type; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset) is
     begin
       Read (File_Control_Blocks (Require_Open (File)).Channel.all, Item, Last);
     end;
-  procedure Write (File : File_Type; Item : in Stream_Element_Array) is
+  procedure Write (File : File_Type; Item : in Standard.Stream_Element_Array) is
     begin
       Write (File_Control_Blocks (Require_Open (File)).Channel.all, Item);
     end;
+  procedure Read (File : File_Type; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset; From : Positive_Count) is
+    begin
+      Set_Index (File, From);
+      Read (File, Item, Last);
+    end;
+  procedure Write (File : File_Type; Item : in Standard.Stream_Element_Array; To : Positive_Count) is
+    begin
+      Set_Index (File, To);
+      Write (File, Item);
+    end;
+  procedure Set_Index (File : File_Type; To : Positive_Count) is
+    Table_Slot : Integer := Require_Open (File);
+    begin
+      if C_Fseek (File_Control_Blocks (Table_Slot).Stream, C_Offset (To) - 1, Seek_Set) /= 0 then raise Use_Error; end if;
+    end;
+  function Index (File : File_Type) return Positive_Count is
+    begin
+      return Positive_Count (C_Ftell (File_Control_Blocks (Require_Open (File)).Stream) + 1);
+    end;
+  function Size (File : File_Type) return Count is
+    Stream : constant System.Address := File_Control_Blocks (Require_Open (File)).Stream;
+    Here   : constant C_Offset       := C_Ftell (Stream);
+    Last   :          C_Offset;
+    begin
+      if C_Fseek (Stream, 0, Seek_End) /= 0 then raise Use_Error; end if;
+      Last := C_Ftell (Stream);
+      if C_Fseek (Stream, Here, Seek_Set) /= 0 then raise Use_Error; end if;
+      return Count (Last);
+    end;
+  procedure Set_Mode (File : in out File_Type; Mode : File_Mode) is
+    Table_Slot : Integer := Require_Open (File);
+    Ignore     : Integer;
+    begin
+      if Mode /= In_File then Allow_Writing (Table_Slot); end if;
+      Ignore := C_Fflush (File_Control_Blocks (Table_Slot).Stream);
+      if Mode = Append_File then
+        Ignore := C_Fseek (File_Control_Blocks (Table_Slot).Stream, 0, Seek_End);
+      else
+        Ignore := C_Fseek (File_Control_Blocks (Table_Slot).Stream, 0, Seek_Current);
+      end if;
+      File_Control_Blocks (Table_Slot).Mode := Mode;
+    end;
+  procedure Flush (File : File_Type) is
+    Ignore : Integer;
+    begin
+      Ignore := C_Fflush (File_Control_Blocks (Require_Open (File)).Stream);
+    end;
 end;
 package Stream_Storage is
-  type Storage_Stream_Type is new Root_Stream_Type with null record;
+  type Storage_Stream_Type is new Standard.Root_Stream_Type with null record;
 end;
 package Stream_Storage.Bounded is
-  type Stream_Type (Max_Elements : Stream_Element_Count) is new Storage_Stream_Type with private;
-  procedure Read (Stream : in out Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset);
-  procedure Write (Stream : in out Stream_Type; Item : in Stream_Element_Array);
-  function Element_Count (Stream : Stream_Type) return Stream_Element_Count;
+  type Stream_Type (Max_Elements : Standard.Stream_Element_Count) is new Storage_Stream_Type with private;
+  procedure Read (Stream : in out Stream_Type; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset);
+  procedure Write (Stream : in out Stream_Type; Item : in Standard.Stream_Element_Array);
+  function Element_Count (Stream : Stream_Type) return Standard.Stream_Element_Count;
   procedure Clear (Stream : in out Stream_Type);
 private
-  type Stream_Type (Max_Elements : Stream_Element_Count) is new Storage_Stream_Type with record
-      First    : Stream_Element_Offset := 1;
-      Count    : Stream_Element_Count  := 0;
-      Elements : Stream_Element_Array (1 .. Max_Elements);
+  type Stream_Type (Max_Elements : Standard.Stream_Element_Count) is new Storage_Stream_Type with record
+      First    : Standard.Stream_Element_Offset := 1;
+      Count    : Standard.Stream_Element_Count  := 0;
+      Elements : Standard.Stream_Element_Array (1 .. Max_Elements);
     end record;
 end;
 package body Stream_Storage.Bounded is
-  procedure Read (Stream : in out Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
-    Taken : constant Stream_Element_Count := Stream_Element_Count'Min (Stream.Count, Item'Length);
+  procedure Read (Stream : in out Stream_Type; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset) is
+    Taken : constant Standard.Stream_Element_Count := Standard.Stream_Element_Count'Min (Stream.Count, Item'Length);
     begin
       Last := Item'First + Taken - 1;
       Item (Item'First .. Last) := Stream.Elements (Stream.First .. Stream.First + Taken - 1);
       Stream.Count := Stream.Count - Taken;
       Stream.First := (if Stream.Count = 0 then 1 else Stream.First + Taken);
     end;
-  procedure Write (Stream : in out Stream_Type; Item : in Stream_Element_Array) is
+  procedure Write (Stream : in out Stream_Type; Item : in Standard.Stream_Element_Array) is
     begin
       if Item'Length > Stream.Max_Elements - Stream.Count then
         raise Constraint_Error;
@@ -3549,7 +3616,7 @@ package body Stream_Storage.Bounded is
       Stream.Elements (Stream.First + Stream.Count .. Stream.First + Stream.Count + Item'Length - 1) := Item;
       Stream.Count := Stream.Count + Item'Length;
     end;
-  function Element_Count (Stream : Stream_Type) return Stream_Element_Count is
+  function Element_Count (Stream : Stream_Type) return Standard.Stream_Element_Count is
     begin
       return Stream.Count;
     end;
@@ -3561,16 +3628,16 @@ package body Stream_Storage.Bounded is
 end;
 package Stream_Storage.Unbounded is
   type Stream_Type is new Storage_Stream_Type with private;
-  procedure Read (Stream : in out Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset);
-  procedure Write (Stream : in out Stream_Type; Item : in Stream_Element_Array);
-  function Element_Count (Stream : Stream_Type) return Stream_Element_Count;
+  procedure Read (Stream : in out Stream_Type; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset);
+  procedure Write (Stream : in out Stream_Type; Item : in Standard.Stream_Element_Array);
+  function Element_Count (Stream : Stream_Type) return Standard.Stream_Element_Count;
   procedure Clear (Stream : in out Stream_Type);
 private
-  type Elements_Access is access Stream_Element_Array;
-  type Storage is new Controlled with record
+  type Elements_Access is access Standard.Stream_Element_Array;
+  type Storage is new Standard.Controlled with record
       Elements : Elements_Access       := null;
-      First    : Stream_Element_Offset := 1;
-      Count    : Stream_Element_Count  := 0;
+      First    : Standard.Stream_Element_Offset := 1;
+      Count    : Standard.Stream_Element_Count  := 0;
     end record;
   procedure Adjust (Object : in out Storage);
   procedure Finalize (Object : in out Storage);
@@ -3580,14 +3647,14 @@ private
 end;
 with Unchecked_Deallocation;
 package body Stream_Storage.Unbounded is
-  procedure Release is new Unchecked_Deallocation (Stream_Element_Array, Elements_Access);
-  Least_Capacity : constant Stream_Element_Count := 256;
+  procedure Release is new Unchecked_Deallocation (Standard.Stream_Element_Array, Elements_Access);
+  Least_Capacity : constant Standard.Stream_Element_Count := 256;
   procedure Adjust (Object : in out Storage) is
     Shared : constant Elements_Access := Object.Elements;
     begin
       Object.Elements := null;
       if Object.Count > 0 then
-        Object.Elements := new Stream_Element_Array (1 .. Object.Count);
+        Object.Elements := new Standard.Stream_Element_Array (1 .. Object.Count);
         Object.Elements.all := Shared (Object.First .. Object.First + Object.Count - 1);
       end if;
       Object.First := 1;
@@ -3598,9 +3665,9 @@ package body Stream_Storage.Unbounded is
       Object.First := 1;
       Object.Count := 0;
     end;
-  procedure Read (Stream : in out Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
+  procedure Read (Stream : in out Stream_Type; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset) is
     Held  : Storage renames Stream.Held;
-    Taken : constant Stream_Element_Count := Stream_Element_Count'Min (Held.Count, Item'Length);
+    Taken : constant Standard.Stream_Element_Count := Standard.Stream_Element_Count'Min (Held.Count, Item'Length);
     begin
       Last := Item'First + Taken - 1;
       if Taken > 0 then
@@ -3609,9 +3676,9 @@ package body Stream_Storage.Unbounded is
         Held.First := (if Held.Count = 0 then 1 else Held.First + Taken);
       end if;
     end;
-  procedure Write (Stream : in out Stream_Type; Item : in Stream_Element_Array) is
+  procedure Write (Stream : in out Stream_Type; Item : in Standard.Stream_Element_Array) is
     Held   : Storage renames Stream.Held;
-    Needed : constant Stream_Element_Count := Held.Count + Item'Length;
+    Needed : constant Standard.Stream_Element_Count := Held.Count + Item'Length;
     begin
       if Item'Length = 0 then
         return;
@@ -3619,7 +3686,7 @@ package body Stream_Storage.Unbounded is
       if Held.Elements = null or else Needed > Held.Elements'Length then
         declare
           Grown : constant Elements_Access :=
-            new Stream_Element_Array (1 .. Stream_Element_Count'Max (Least_Capacity, 2 * Needed));
+            new Standard.Stream_Element_Array (1 .. Standard.Stream_Element_Count'Max (Least_Capacity, 2 * Needed));
         begin
           if Held.Count > 0 then
             Grown (1 .. Held.Count) := Held.Elements (Held.First .. Held.First + Held.Count - 1);
@@ -3635,7 +3702,7 @@ package body Stream_Storage.Unbounded is
       Held.Elements (Held.First + Held.Count .. Held.First + Needed - 1) := Item;
       Held.Count := Needed;
     end;
-  function Element_Count (Stream : Stream_Type) return Stream_Element_Count is
+  function Element_Count (Stream : Stream_Type) return Standard.Stream_Element_Count is
     begin
       return Stream.Held.Count;
     end;
@@ -3645,3 +3712,166 @@ package body Stream_Storage.Unbounded is
       Stream.Held.Count := 0;
     end;
 end;
+with Unchecked_Deallocation;
+package Stream_Storage.Parameters is
+
+  --  What a System.RPC.Params_Stream_Type holds: the elements written, of
+  --  which the first Taken have been read.  It is a unit of its own so that
+  --  the declaration of System.RPC asks its body for nothing the standard
+  --  does not declare, and a body written against the standard completes
+  --  it (RM E.5(27)): Read and Write here are what its Read and Write of a
+  --  stream come to, Write reserving at least Reserve elements the first
+  --  time it allocates.
+
+  type Element_Block is access Standard.Stream_Element_Array;
+  procedure Release is new Unchecked_Deallocation (Standard.Stream_Element_Array, Element_Block);
+  type Element_Store is new Standard.Controlled with record
+      Elements : Element_Block;
+      Taken    : Standard.Stream_Element_Count := 0;
+      Held     : Standard.Stream_Element_Count := 0;
+    end record;
+  procedure Adjust (Store : in out Element_Store);
+  procedure Finalize (Store : in out Element_Store);
+  procedure Read (Store : in out Element_Store; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset);
+  procedure Write (Store : in out Element_Store; Item : in Standard.Stream_Element_Array; Reserve : Standard.Stream_Element_Count := 0);
+end;
+package body Stream_Storage.Parameters is
+  procedure Adjust (Store : in out Element_Store) is
+    begin
+      if Store.Elements /= null then
+        Store.Elements := new Standard.Stream_Element_Array'(Store.Elements.all);
+      end if;
+    end;
+  procedure Finalize (Store : in out Element_Store) is
+    begin
+      Release (Store.Elements);
+    end;
+  procedure Read (Store : in out Element_Store; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset) is
+    Count : constant Standard.Stream_Element_Count := Standard.Stream_Element_Count'Min (Item'Length, Store.Held - Store.Taken);
+    begin
+      Last := Item'First + Count - 1;
+      if Count > 0 then
+        Item (Item'First .. Last) := Store.Elements (Store.Taken + 1 .. Store.Taken + Count);
+        Store.Taken := Store.Taken + Count;
+      end if;
+    end;
+  procedure Write (Store : in out Element_Store; Item : in Standard.Stream_Element_Array; Reserve : Standard.Stream_Element_Count := 0) is
+    Needed : constant Standard.Stream_Element_Count := Store.Held + Item'Length;
+    Grown  : Element_Block;
+    begin
+      if Store.Elements = null or else Needed > Store.Elements'Length then
+        Grown := new Standard.Stream_Element_Array (1 .. Standard.Stream_Element_Count'Max (Reserve, 2 * Needed));
+        if Store.Held > 0 then
+          Grown (1 .. Store.Held) := Store.Elements (1 .. Store.Held);
+        end if;
+        Release (Store.Elements);
+        Store.Elements := Grown;
+      end if;
+      Store.Elements (Store.Held + 1 .. Needed) := Item;
+      Store.Held := Needed;
+    end;
+end;
+package ADA is
+  pragma Pure;
+end ADA;
+with Text_IO;
+package Ada.Text_IO renames Text_IO;
+with IO_Exceptions;
+package Ada.IO_Exceptions renames IO_Exceptions;
+with Calendar;
+package Ada.Calendar renames Calendar;
+with Command_Line;
+package Ada.Command_Line renames Command_Line;
+with Machine_Code;
+package System.Machine_Code renames Machine_Code;
+with Sequential_IO;
+generic package Ada.Sequential_IO renames Sequential_IO;
+with Direct_IO;
+generic package Ada.Direct_IO renames Direct_IO;
+with Unchecked_Conversion;
+generic function Ada.Unchecked_Conversion renames Unchecked_Conversion;
+with Unchecked_Deallocation;
+generic procedure Ada.Unchecked_Deallocation renames Unchecked_Deallocation;
+with Unchecked_Deallocate_Subpool;
+procedure Ada.Unchecked_Deallocate_Subpool (Subpool : in out Standard.Subpool_Handle)
+  renames Unchecked_Deallocate_Subpool;
+with Text_IO;
+package Ada.Short_Short_Integer_Text_IO is new Text_IO.Integer_IO (Short_Short_Integer);
+with Text_IO;
+package Ada.Short_Integer_Text_IO is new Text_IO.Integer_IO (Short_Integer);
+with Text_IO;
+package Ada.Integer_Text_IO is new Text_IO.Integer_IO (Integer);
+with Text_IO;
+package Ada.Long_Integer_Text_IO is new Text_IO.Integer_IO (Long_Integer);
+with Text_IO;
+package Ada.Long_Long_Integer_Text_IO is new Text_IO.Integer_IO (Long_Long_Integer);
+with Text_IO;
+package Ada.Float_Text_IO is new Text_IO.Float_IO (Float);
+with Text_IO;
+package Ada.Long_Float_Text_IO is new Text_IO.Float_IO (Long_Float);
+with Text_IO;
+package Ada.Long_Long_Float_Text_IO is new Text_IO.Float_IO (Long_Long_Float);
+package Ada.Finalization is
+  pragma Pure;
+  subtype Controlled is Standard.Controlled;
+  procedure Initialize (Object : in out Controlled) renames Standard.Initialize;
+  procedure Adjust (Object : in out Controlled) renames Standard.Adjust;
+  procedure Finalize (Object : in out Controlled) renames Standard.Finalize;
+  subtype Limited_Controlled is Standard.Limited_Controlled;
+  procedure Initialize (Object : in out Limited_Controlled) renames Standard.Initialize;
+  procedure Finalize (Object : in out Limited_Controlled) renames Standard.Finalize;
+end Ada.Finalization;
+generic package Ada.Iterator_Interfaces renames Standard.Iterator_Interfaces;
+package Ada.Assertions is
+  pragma Pure;
+  Assertion_Error : exception renames Standard.Assertion_Error;
+  procedure Assert (Check : Boolean) renames Standard.Assert;
+  procedure Assert (Check : Boolean; Message : String) renames Standard.Assert;
+end Ada.Assertions;
+package Ada.Exceptions is
+  pragma Preelaborate;
+  subtype Exception_Id is Standard.Exception_Id;
+  Null_Id : constant Exception_Id := Standard.Null_Id;
+  subtype Exception_Occurrence is Standard.Exception_Occurrence;
+  subtype Exception_Occurrence_Access is Standard.Exception_Occurrence_Access;
+  Null_Occurrence : constant Exception_Occurrence;
+  pragma Import (Llvm, Null_Occurrence, "__ada_null_occurrence");
+  function Exception_Name (Id : Exception_Id) return String renames Standard.Exception_Name;
+  function Exception_Name (X : Exception_Occurrence) return String renames Standard.Exception_Name;
+  function Exception_Message (X : Exception_Occurrence) return String
+    renames Standard.Exception_Message;
+  function Exception_Information (X : Exception_Occurrence) return String
+    renames Standard.Exception_Information;
+  function Exception_Identity (X : Exception_Occurrence) return Exception_Id
+    renames Standard.Exception_Identity;
+  procedure Raise_Exception (E : Exception_Id; Message : String := "")
+    renames Standard.Raise_Exception;
+  procedure Reraise_Occurrence (X : Exception_Occurrence) renames Standard.Reraise_Occurrence;
+  procedure Save_Occurrence (Target : out Exception_Occurrence; Source : Exception_Occurrence)
+    renames Standard.Save_Occurrence;
+  function Save_Occurrence (Source : Exception_Occurrence) return Exception_Occurrence_Access
+    renames Standard.Save_Occurrence;
+end Ada.Exceptions;
+package Ada.Streams is
+  pragma Pure;
+  subtype Root_Stream_Type is Standard.Root_Stream_Type;
+  procedure Read (Stream : in out Root_Stream_Type;
+                  Item   : out Standard.Stream_Element_Array;
+                  Last   : out Standard.Stream_Element_Offset) renames Standard.Read;
+  procedure Write (Stream : in out Root_Stream_Type; Item : Standard.Stream_Element_Array)
+    renames Standard.Write;
+  subtype Stream_Element is Standard.Stream_Element;
+  subtype Stream_Element_Offset is Standard.Stream_Element_Offset;
+  subtype Stream_Element_Count is Standard.Stream_Element_Count;
+  subtype Stream_Element_Array is Standard.Stream_Element_Array;
+end Ada.Streams;
+with Stream_IO;
+package Ada.Streams.Stream_IO renames Stream_IO;
+with Stream_Storage;
+package Ada.Streams.Storage is
+  subtype Storage_Stream_Type is Stream_Storage.Storage_Stream_Type;
+end Ada.Streams.Storage;
+with Stream_Storage.Bounded;
+package Ada.Streams.Storage.Bounded renames Stream_Storage.Bounded;
+with Stream_Storage.Unbounded;
+package Ada.Streams.Storage.Unbounded renames Stream_Storage.Unbounded;

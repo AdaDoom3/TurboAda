@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 defaults:
   run:
@@ -14,12 +14,16 @@ defaults:
 
 jobs:
   verify:
-    name: verify tag
+    name: verify the tag, and that CI passed on its commit
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      ci-run: ${{ steps.ci.outputs.run }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -32,61 +36,136 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           [[ $GITHUB_REF_NAME == "v$VERSION" ]] ||
-            { echo "::error file=turboada.c::tag $GITHUB_REF_NAME does not match the compiled version v$VERSION; retag, or fix TURBOADA_VERSION_MAJOR/_MINOR"; exit 1; }
+            { echo "::error file=turboada.h::tag $GITHUB_REF_NAME does not match the compiled version v$VERSION; retag, or fix TURBOADA_VERSION_MAJOR/_MINOR"; exit 1; }
           git fetch --no-tags origin main:refs/remotes/origin/main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
             { echo "::error::$GITHUB_REF_NAME points at a commit that is not on main"; exit 1; }
           ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
             { echo "::error::a release for $GITHUB_REF_NAME already exists; versions are published once"; exit 1; }
 
-  package:
-    name: package (${{ matrix.platform }})
+      - id: ci
+        name: CI concluded successfully for this exact commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+                  -f head_sha="$GITHUB_SHA" -f branch=main -f status=completed -F per_page=100 \
+                  --jq '[.workflow_runs[]
+                         | select(.conclusion == "success"
+                                  and (.event == "push" or .event == "workflow_dispatch"))]
+                        | first | .id // empty')
+          if [[ -z $run ]]; then
+            echo "::error::no CI run on main concluded successfully for $GITHUB_SHA. The release runs no suites: CI is what tests a commit, and it is skipped for a push that changes only Markdown and cancelled by a newer push. Run CI for this commit (Actions, CI, Run workflow, on main with this commit at its head), then re-run this job."
+            exit 1
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "CI run $run passed every suite on $GITHUB_SHA: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
     needs: verify
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [linux, macos, windows]
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-latest","macos":"macos-latest","windows":"windows-latest"}')[matrix.platform] }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v5
-
-      - id: toolchain
-        uses: ./.github/actions/toolchain
-        with:
-          platform: ${{ matrix.platform }}
-
-      - if: matrix.platform == 'windows'
-        run: echo '${{ steps.toolchain.outputs.mingw }}' >> "$GITHUB_PATH"
-
-      - if: matrix.platform != 'windows'
-        run: make package TARGET=${{ matrix.platform }}
-
-      - if: matrix.platform == 'windows'
-        shell: cmd
-        run: make.bat package
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: builds-${{ matrix.platform }}
-          path: builds/bin-${{ matrix.platform }}.zip
-          if-no-files-found: error
+    uses: ./.github/workflows/build.yml
 
   publish:
     name: publish
-    needs: package
+    needs: [verify, build]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
         with:
-          pattern: builds-*
-          path: builds
+          pattern: package-*
+          path: release
           merge-multiple: true
 
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/download-artifact@v8
+        with:
+          name: vsix
+          path: release
+
+      - name: the conformance summaries of the CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ needs.verify.outputs.ci-run }}
+        run: |
+          gh run download "$CI_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'conformance-*' --dir conformance
+          found=0
+          for summary in conformance/*/conformance-*.md; do
+            [[ -f $summary ]] || continue
+            cp "$summary" release/
+            found=$((found + 1))
+          done
+          for results in conformance/*/results-*.tsv; do
+            [[ ! -f $results ]] || cp "$results" release/
+          done
+          ((found > 0)) ||
+            { echo "::error::CI run $CI_RUN carries no conformance summary (they are kept 90 days); run CI again for this commit"; exit 1; }
+
+      - name: every package of release-targets.tsv is here
+        run: |
+          missing=0
+          while IFS=$'\t' read -r _ system machine _ _ _ proof _; do
+            [[ $proof != none ]] || continue
+            [[ -f release/bin-$system-$machine.zip ]] ||
+              { echo "::error file=release-targets.tsv::bin-$system-$machine.zip was not built"; missing=1; }
+          done < <(bash .github/targets.sh rows host)
+          exit "$missing"
+
+      - name: checksums
+        working-directory: release
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-checksums: release/SHA256SUMS
+
+      - name: release notes
+        env:
+          CI_RUN: ${{ needs.verify.outputs.ci-run }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          {
+            echo "TurboAda $VERSION. Every row below is a row of \`release-targets.tsv\` at this tag."
+            echo
+            bash .github/targets.sh notes
+            echo
+            echo "### Conformance"
+            echo
+            echo "The release itself runs no suite. CI run [$CI_RUN]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$CI_RUN)"
+            echo "ran every suite on this exact commit, on packages built by the same recipe as the"
+            echo "downloads, and passed; its summaries are attached as \`conformance-<package>.md\`, with"
+            echo "every verdict in \`results-<package>.tsv\`."
+            echo
+            for summary in release/conformance-*.md; do
+              name=${summary##*/conformance-}
+              echo "<details><summary>${name%.md}</summary>"
+              echo
+              cat "$summary"
+              echo
+              echo "</details>"
+              echo
+            done
+            echo "\`turboada.vsix\` is the VS Code extension (Extensions: Install from VSIX...)."
+            echo "\`SHA256SUMS\` lists every download's digest, and each download carries a build"
+            echo "provenance attestation: \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`."
+            echo
+          } > notes.md
+
+      - uses: softprops/action-gh-release@v3
         with:
           name: ${{ github.ref_name }}
           make_latest: true
           generate_release_notes: true
-          files: builds/*
+          body_path: notes.md
+          fail_on_unmatched_files: true
+          files: release/*

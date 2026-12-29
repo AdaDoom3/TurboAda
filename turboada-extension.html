@@ -9,25 +9,28 @@
 
 TurboAda is a native-code Ada 2022 compiler built on LLVM.
 
-![A Mars rover example](https://raw.githubusercontent.com/AdaDoom3/Ada83/main/readme-images/shot-mars-rover.png)
+![A Mars rover example](https://raw.githubusercontent.com/AdaDoom3/TurboAda/main/readme-images/shot-mars-rover.png)
 
 | | |
 |---|---|
-| ![Diagnostics as you type](https://raw.githubusercontent.com/AdaDoom3/Ada83/main/readme-images/shot-diagnostics.png) | ![A spelling fix offered as a quick fix](https://raw.githubusercontent.com/AdaDoom3/Ada83/main/readme-images/shot-quickfix.png) |
-| ![Picking a scenario variable](https://raw.githubusercontent.com/AdaDoom3/Ada83/main/readme-images/shot-scenario.png) | ![The project view and a build](https://raw.githubusercontent.com/AdaDoom3/Ada83/main/readme-images/shot-build.png) |
+| ![Diagnostics as you type](https://raw.githubusercontent.com/AdaDoom3/TurboAda/main/readme-images/shot-diagnostics.png) | ![A spelling fix offered as a quick fix](https://raw.githubusercontent.com/AdaDoom3/TurboAda/main/readme-images/shot-quickfix.png) |
+| ![Picking a scenario variable](https://raw.githubusercontent.com/AdaDoom3/TurboAda/main/readme-images/shot-scenario.png) | ![The project view and a build](https://raw.githubusercontent.com/AdaDoom3/TurboAda/main/readme-images/shot-build.png) |
 
 ## Getting a compiler
 
 The extension looks for `ta` in this order: the `turboada.compilerPath`
-setting, a `bin-linux/`, `bin-macos/` or `bin-windows/` folder in the
-workspace, then your PATH. If none of those work, it offers to download a
-release or let you point at one. A project can also name its compiler with
-`IDE'Compiler_Command`.
+setting, the `bin-<target>/` and `bin-<target>-<machine>/` folders the
+build scripts write in the workspace, then your PATH. If none of those
+answers `--version`, it offers the other ways: download the release built
+for this computer (`bin-linux-x86_64.zip`, `bin-macos-universal.zip` and
+the rest), build it with the workspace's own `make ta` or `make.bat` when
+the workspace holds the compiler's source, or point at one you have. A
+project can also name its compiler with `IDE'Compiler_Command`.
 
-Downloads go into the extension's own storage, are checked with
-`--version` before use, and include `turboada-runtime.ada`, which has to
-be next to the executable, the two library files beside it, and the
-shared libraries the API units load that the platform lacks.
+A download goes into the extension's own storage, is checked with
+`--version` before use, and brings `turboada-runtime.ada`, which has to be
+next to the executable, the two library files beside it, and the shared
+libraries the API units load that the platform lacks.
 
 ## Starting a project
 
@@ -49,18 +52,32 @@ line. `Ctrl+Alt+Shift+B` builds it.
 - **Hover, completion and signature help.** After a dot you get exactly
   the record's components, the protected object's operations or the
   package's declarations. Signature help opens on `(` and follows each `,`.
-- **Semantic highlighting** from the compiler, so a type and a variable
-  with the same name can be coloured differently.
-- Syntax highlighting, file icons for `.ada`, `.ads`, `.adb`, `.gpr` and
-  `.gpj`, outline, folding, snippets, and formatting (on demand, on save,
-  or reindent as you type).
+- **Semantic highlighting** from the compiler, on for Ada files under
+  every theme, so a type and a variable with the same name can be
+  coloured differently and a predefined name is coloured for what it is.
+- **The compiler's own vocabulary.** Highlighting knows exactly the
+  reserved words, aspects and pragmas the compiler does, and completion
+  offers its attributes after a tick, its aspects in an aspect
+  specification, its pragmas after `pragma` and its check names in
+  `pragma Suppress`, all read from the compiler's tables when the
+  extension is built.
+- File icons for `.ada`, `.ads`, `.adb`, `.gpr` and `.gpj`, outline,
+  folding, snippets for the later constructs as well as the 1983 ones,
+  indentation as you type, and formatting on demand or on save.
 - A file with CRLF line endings gets a warning on its first line; the
   compiler wants LF.
 
 ## Building
 
-`Ctrl+Alt+B` builds the current file and `Ctrl+Alt+C` checks it without
-producing output.
+`Ctrl+Alt+B` builds the current file and `Ctrl+Alt+C` checks it, and
+**Build**, **Build Main** and **Plan** sit above every main procedure.
+
+Every build takes its code generation from the settings: the machine it
+compiles for (`turboada.target`, any triple the compiler knows, from
+`aarch64-linux-gnu` and `riscv64-linux-musl` to `x86_64-vxworks` and bare
+metal with `turboada.freestanding`), the optimization level, the checks to
+suppress, whether assertions are checked, and the warning classes, each of
+which the settings list from the compiler's own table.
 
 The ▶ button at the top right of the editor runs or debugs the main you
 are looking at. Without a project it builds the file on its own and runs
@@ -78,6 +95,10 @@ Select Project**.
   building anything.
 - **Clean Project** removes the compiler's own outputs from `Object_Dir`
   and `Exec_Dir`, after asking.
+
+A project's `Target` attribute picks the machine its builds compile for;
+`turboada.target`, when set, overrides it as `--target` does on the
+command line.
 
 ### The project view
 
@@ -106,7 +127,7 @@ The outline lists the imports, the project, its packages, attributes,
 types and variables, or a `.gpj`'s entries and their options, and
 **Format Document** indents a `.gpr` three spaces a level and puts a
 `.gpj`'s options under their entries with a tab.
-  
+
 ## Scenario variables
 
 Projects take their settings from `external (...)`, and a typed variable
@@ -140,13 +161,15 @@ and records print as aggregates. While the program is stopped, a **Tasks**
 view lists its tasks and their states.
 
 A `launch.json` is optional; without one, `F5` debugs the project's first
-main. `turboada.debugAdapterPath` substitutes any other DAP executable,
-and a project's `IDE'Debugger_Command` is honoured too.
+main. A configuration can also attach to a running program by its process
+id. `turboada.debugAdapterPath` substitutes any other DAP executable, and a
+project's `IDE'Debugger_Command` is honoured too.
 
-The same works in the terminal: `ta --debug prog` gives you `break
-unit.subprogram`, `print record` and `tasks`. For gdb, build with
-`-ggdb`; gdb 14 and later then understands the Ada names. Both flags
-default the build to `-O0`.
+**Debug Main in Terminal** does the same in the compiler's own terminal
+debugger, `ta --debug`, which gives you `break unit.subprogram`, `print
+record` and `tasks`. For gdb, set `turboada.debugInformation` to `-ggdb`;
+gdb 14 and later then understands the Ada names. A debug build is always
+at `-O0`.
 
 ## Working with AI assistants
 
@@ -176,11 +199,13 @@ with `turboada.language`.
 | TurboAda: Refresh Project View |  | `turboada.refreshProjectView` |
 | TurboAda: Set Variable |  | `turboada.setScenarioVariable` |
 | TurboAda: Build |  | `turboada.buildMainWithProgress` |
-| TurboAda: Run |  | `turboada.runMain` |
+| TurboAda: Stop Build |  | `turboada.stopBuild` |
+| TurboAda: Run Main |  | `turboada.runMain` |
 | TurboAda: Debug Main |  | `turboada.debugMain` |
 | TurboAda: Debug |  | `turboada.debugMainWithProgress` |
+| TurboAda: Debug Main in Terminal |  | `turboada.debugInTerminal` |
 | TurboAda: Download Compiler |  | `turboada.updateCompiler` |
-| TurboAda: Locate Compiler |  | `turboada.chooseCompiler` |
+| TurboAda: Choose Compiler |  | `turboada.chooseCompiler` |
 | TurboAda: Restart Language Server |  | `turboada.restartServer` |
 | TurboAda: Show Server Log |  | `turboada.showOutput` |
 <!-- END GENERATED: commands -->
@@ -190,21 +215,28 @@ with `turboada.language`.
 <!-- BEGIN GENERATED: settings -->
 | Setting | Default | What it does |
 |---|---|---|
-| `turboada.compilerPath` | `"ta"` | Where the compiler is. |
-| `turboada.downloadBase` | `"https://raw.githubusercontent.com/AdaDoom3/Ada83/main"` | Where to fetch the compiler from. |
-| `turboada.debugAdapterPath` |  | Another debug adapter, should you prefer your own. |
+| `turboada.compilerPath` | `"ta"` | Path to the ta compiler. |
+| `turboada.downloadBase` | `"https://github.com/AdaDoom3/TurboAda/releases/latest/download"` | Where the released compiler archives are, bin-<target>-<machine>.zip for this computer. |
+| `turboada.debugAdapterPath` |  | Path to a different debug adapter. |
 | `turboada.enable` | `true` | Check the program as you type. |
-| `turboada.languageExtensions` | `true` | Accept the extensions this compiler adds to Ada 83: protected types, timed and conditional calls to a protected entry, controlled types without tagged types, child units, general and anonymous access types and access discriminants, access-to-subprogram types, modular types, discriminants of an unconstrained type, null and empty record definitions (is null record, is record;), if, case, quantified and declare expressions, raise expressions, expression functions, null procedures, the Pre, Post and Predicate aspects, Pre and Post on an entry, Atomic on a protected type, user-defined literals, indexing and iteration, for ... |
-| `turboada.requestTimeout` | `15000` | How long to wait for an answer, in milliseconds. |
-| `turboada.workspaceRequestTimeout` | `120000` | The same, for a search across the workspace. |
-| `turboada.includePaths` | `[]` | Further places to look for with-ed units. |
-| `turboada.projectFile` |  | Your project file. |
-| `turboada.scenario` | `{}` | Scenario variables, passed as -X NAME=VALUE. |
-| `turboada.formatOnType` | `false` | Reindent each line as you type it, two spaces to a level. |
+| `turboada.languageMode` | `"default"` | The language the compiler accepts, by the names the manual gives its three modes. |
+| `turboada.languageExtensions` | `true` | Use turboada.languageMode instead. |
+| `turboada.requestTimeout` | `15000` | How long to wait for the language server to answer, in milliseconds. |
+| `turboada.workspaceRequestTimeout` | `120000` | The same for workspace-wide searches, which read every file and take longer. |
+| `turboada.includePaths` | `[]` | Extra directories to search for with-ed units. |
+| `turboada.target` |  | The machine builds compile for, as a target triple such as aarch64-linux-gnu, riscv64-linux-musl, powerpc64le-linux-gnu, x86_64-freebsd, aarch64-none-elf or x86_64-vxworks; passed as --target. |
+| `turboada.freestanding` | `false` | Build for bare metal on the chosen processor, as --freestanding: the runtime calls no operating system, and the image supplies the primitives the manual lists in F.4. |
+| `turboada.optimization` | `"default"` | The optimization level of builds. |
+| `turboada.debugInformation` | `"-g"` | The debug information a debug build carries. |
+| `turboada.suppressedChecks` | `[]` | Runtime checks to omit in every unit of a build, as pragma Suppress would; passed as --suppress. |
+| `turboada.ignoreAssertions` | `false` | Start every unit with the assertion policy Ignore, so Assert, Pre, Post and predicates go unchecked unless a pragma Assertion_Policy says otherwise; passed as --ignore-assertions. |
+| `turboada.warnings` |  | Turn a warning class of builds off, or back on, as -Wno-<class> and -W<class>. |
+| `turboada.projectFile` |  | The project file to use, a .gpr or a .gpj. |
+| `turboada.scenario` |  | Scenario variables, passed to the compiler as -X NAME=VALUE. |
 | `turboada.formatOnSave` | `false` | Reformat the whole file on save. |
 | `turboada.formatStrength` | `"style"` | How far a reformat may go. |
-| `turboada.language` | `"en"` | Which language to read errors in. |
-| `turboada.syncDelay` | `120` | How long to wait after you stop typing, in milliseconds. |
+| `turboada.language` | `"en"` | The language to show error messages in. |
+| `turboada.syncDelay` | `120` | How long to wait after you stop typing before checking the file, in milliseconds. |
 | `turboada.trace.server` | `"off"` | Log the traffic between the editor and the language server. |
 <!-- END GENERATED: settings -->
 
@@ -255,16 +287,63 @@ with `turboada.language`.
 | `forall` | A quantified expression |
 | `forof` | A loop over the components of an array or container |
 | `protected` | A protected type, its entry and its body |
-| `controlled` | A controlled type and its finalization |
+| `controlled` | A controlled type with its Initialize, Adjust and Finalize |
+| `caseexpr` | A case expression |
+| `declareexpr` | A declare expression |
+| `raiseexpr` | A raise expression or statement with a message |
+| `delta` | A copy of a record or array with some components changed |
+| `iterated` | An array aggregate built by an iterated component association |
+| `mod` | A modular type |
+| `accessproc` | An access-to-subprogram type |
+| `nullproc` | A null procedure |
+| `extreturn` | An extended return statement |
+| `child` | A child package specification |
+| `separate` | A subunit and the body it completes |
+| `requeue` | A requeue to another entry |
+| `delayuntil` | A delay until a time |
+| `selectabort` | An asynchronous select whose abortable part stops when the trigger completes |
+| `literal` | A private type that takes integer literals |
+| `dynamiclibrary` | A package whose imports bind at their first call from the named libraries |
+| `tagged` | A tagged record type and a primitive function |
+| `extension` | A type extension that overrides an inherited function |
+| `privateextension` | A private extension, to be completed in the private part |
+| `abstract` | An abstract tagged type and an abstract primitive procedure |
+| `interface` | An interface type and an abstract primitive function |
+| `implements` | A type that implements an interface |
+| `overriding` | An overriding primitive procedure |
+| `classwide` | A class-wide procedure whose call of a primitive dispatches |
+| `preclass` | A primitive procedure with class-wide pre- and postconditions |
+| `invariant` | A private type with a type invariant |
+| `genericderived` | A generic package with a formal derived type that takes a class-wide actual |
+| `genericpackage` | A generic package with a formal package |
+| `protectedinterface` | A protected type that implements a synchronized interface |
+| `taskinterface` | A task type that implements a task interface |
+| `extensionaggregate` | An extension aggregate |
+| `parallelloop` | A parallel loop with a chunk parameter |
+| `parallelblock` | A parallel block statement |
 <!-- END GENERATED: snippets -->
 
 ## Dialect
 
-By default the compiler accepts a set of later constructs: protected
-types, controlled types, child units, general and anonymous access,
-contracts and predicates, expression functions, user-defined literals,
-indexing and iteration, streams, and the rest listed under
-`turboada.languageExtensions`.
+The compiler takes one of three languages, and `turboada.languageMode`
+chooses among them by the names the manual gives them:
+
+- **default**: every construct the manual describes, from the 1983
+  language to tagged types, interfaces, protected types, contracts,
+  predicates and the later expressions and aggregates, with the
+  relaxations the manual lists in its section 1.1.2;
+- **original** (`-ada83`): ANSI/MIL-STD-1815A alone, where every later
+  construct is an error;
+- **strict** (`-ada22`): ISO/IEC 8652:2023 held as written, where each of
+  those relaxations is an error.
+
+The mode reaches the language server, Build and Check, project builds
+and the build a debug session starts from. The chat instructions list
+every later construct with the clause that describes it, read from the
+manual when the extension is built, along with the predefined units the
+compiler has. `turboada.languageExtensions`, the switch this setting
+replaces, still selects the original mode when it is off and
+`turboada.languageMode` is not set.
 
 ## Requirements
 
@@ -276,33 +355,40 @@ indexing and iteration, streams, and the rest listed under
 
 ## More information
 
-- [Compiler and source](https://github.com/AdaDoom3/Ada83)
-- [Issue tracker](https://github.com/AdaDoom3/Ada83/issues)
-- [Language reference](https://github.com/AdaDoom3/Ada83/blob/main/turboada-manual.md)
+- [Compiler and source](https://github.com/AdaDoom3/TurboAda)
+- [Issue tracker](https://github.com/AdaDoom3/TurboAda/issues)
+- [Language reference](https://github.com/AdaDoom3/TurboAda/blob/main/turboada-manual.md)
 </script>
 
 <script id="package.json" type="application/json">
 {
   "name": "turboada",
   "displayName": "TurboAda",
-  "description": "An Ada compiler and a place to work in it. Native code through LLVM, and every answer in the editor comes from the compiler itself.",
-  "version": "1.1.0",
+  "description": "An Ada 2022 compiler and a place to work in it: tagged types, interfaces, contracts and tasking, the 1983 language unchanged beneath them, native code through LLVM, and every answer in the editor from the compiler itself.",
+  "version": "{{version}}",
   "publisher": "turboada",
   "license": "SEE LICENSE IN ../readme.md",
   "repository": {
     "type": "git",
-    "url": "https://github.com/AdaDoom3/Ada83.git"
+    "url": "https://github.com/AdaDoom3/TurboAda.git"
   },
-  "homepage": "https://github.com/AdaDoom3/Ada83#readme",
+  "homepage": "https://github.com/AdaDoom3/TurboAda#readme",
   "bugs": {
-    "url": "https://github.com/AdaDoom3/Ada83/issues"
+    "url": "https://github.com/AdaDoom3/TurboAda/issues"
   },
   "qna": false,
   "keywords": [
     "ada",
     "turboada",
+    "Ada 2022",
+    "ISO/IEC 8652",
+    "Ada 83",
     "MIL-STD-1815A",
+    "tagged types",
+    "contracts",
+    "tasking",
     "compiler",
+    "debugger",
     "llvm"
   ],
   "galleryBanner": {
@@ -368,7 +454,7 @@ indexing and iteration, streams, and the rest listed under
       {
         "view": "turboada.projectView",
         "when": "turboada.compiler == missing",
-        "contents": "TurboAda needs its compiler, ta, to check and build your code.\n[Download Compiler](command:turboada.updateCompiler)\n[Locate Compiler](command:turboada.chooseCompiler)"
+        "contents": "TurboAda needs its compiler, ta, to check and build your code.\n[Download Compiler](command:turboada.updateCompiler)\n[Choose Compiler](command:turboada.chooseCompiler)\nChoose Compiler also builds it from a workspace that holds its source."
       },
       {
         "view": "turboada.projectView",
@@ -394,7 +480,8 @@ indexing and iteration, streams, and the rest listed under
     "configurationDefaults": {
       "[turboada]": {
         "editor.tabSize": 2,
-        "editor.insertSpaces": true
+        "editor.insertSpaces": true,
+        "editor.semanticHighlighting.enabled": true
       },
       "explorer.fileNesting.patterns": {
         "*.ada": "${capture}.ali, ${capture}.native.ll, ${capture}.native.ali",
@@ -487,12 +574,12 @@ indexing and iteration, streams, and the rest listed under
         "turboada.compilerPath": {
           "type": "string",
           "default": "ta",
-          "description": "Path to the ta compiler. Leave it empty to have the extension find one. turboada-runtime.ada must be in the same folder."
+          "description": "Path to the ta compiler. Leave it at ta to have the extension find one: the bin-<target> and bin-<target>-<machine> folders of the workspace, then PATH. turboada-runtime.ada must be in the same folder."
         },
         "turboada.downloadBase": {
           "type": "string",
-          "default": "https://raw.githubusercontent.com/AdaDoom3/Ada83/main",
-          "description": "Base URL the compiler is downloaded from. Point it at a mirror if you keep one."
+          "default": "https://github.com/AdaDoom3/TurboAda/releases/latest/download",
+          "description": "Where the released compiler archives are, bin-<target>-<machine>.zip for this computer. Point it at a mirror if you keep one."
         },
         "turboada.debugAdapterPath": {
           "type": "string",
@@ -504,10 +591,27 @@ indexing and iteration, streams, and the rest listed under
           "default": true,
           "description": "Check the program as you type."
         },
+        "turboada.languageMode": {
+          "type": "string",
+          "enum": [
+            "default",
+            "original",
+            "strict"
+          ],
+          "enumDescriptions": [
+            "The default mode: every construct the manual describes, with the relaxations its section 1.1.2 lists. No option is passed.",
+            "The original mode, -ada83: ANSI/MIL-STD-1815A alone. Every later construct is an error.",
+            "The strict mode, -ada22: ISO/IEC 8652:2023 held as written. Each relaxation of the default mode is an error."
+          ],
+          "default": "default",
+          "description": "The language the compiler accepts, by the names the manual gives its three modes. It reaches the language server, every build and check, project builds and the build a debug session starts from.",
+          "scope": "resource"
+        },
         "turboada.languageExtensions": {
           "type": "boolean",
           "default": true,
-          "description": "Accept the extensions this compiler adds to Ada 83: protected types, timed and conditional calls to a protected entry, controlled types without tagged types, child units, general and anonymous access types and access discriminants, access-to-subprogram types, modular types, discriminants of an unconstrained type, null and empty record definitions (is null record, is record;), if, case, quantified and declare expressions, raise expressions, expression functions, null procedures, the Pre, Post and Predicate aspects, Pre and Post on an entry, Atomic on a protected type, user-defined literals, indexing and iteration, for ... of loops, continue, raise ... with, delta aggregates, the <> box and iterated component associations in aggregates, private extensions, requeue, delay until, streams, Atomic and Volatile, defaults for generic formals, dot notation for a call on its first parameter, Ada. names for the predefined units, and a use clause that stands for its with clause. Turn it off to compile strict Ada 83 (-ada83), where each of these is an error.",
+          "description": "Use turboada.languageMode instead. Off, this still selects the original mode, -ada83, wherever turboada.languageMode is not set.",
+          "deprecationMessage": "Set turboada.languageMode to \"original\" instead of turning this off.",
           "scope": "resource"
         },
         "turboada.requestTimeout": {
@@ -528,6 +632,79 @@ indexing and iteration, streams, and the rest listed under
           "default": [],
           "description": "Extra directories to search for with-ed units. The file's own folder and the workspace root are always searched."
         },
+        "turboada.target": {
+          "type": "string",
+          "default": "",
+          "description": "The machine builds compile for, as a target triple such as aarch64-linux-gnu, riscv64-linux-musl, powerpc64le-linux-gnu, x86_64-freebsd, aarch64-none-elf or x86_64-vxworks; passed as --target. Empty builds for this computer, unless the project's Target attribute names another.",
+          "scope": "resource"
+        },
+        "turboada.freestanding": {
+          "type": "boolean",
+          "default": false,
+          "description": "Build for bare metal on the chosen processor, as --freestanding: the runtime calls no operating system, and the image supplies the primitives the manual lists in F.4.",
+          "scope": "resource"
+        },
+        "turboada.optimization": {
+          "type": "string",
+          "enum": [
+            "default",
+            "-O0",
+            "-O1",
+            "-O2",
+            "-O3",
+            "-Os"
+          ],
+          "enumDescriptions": [
+            "The compiler's own default, -O2.",
+            "No optimization.",
+            "Light optimization.",
+            "Full optimization.",
+            "Aggressive optimization.",
+            "Optimize for size."
+          ],
+          "default": "default",
+          "description": "The optimization level of builds. A debug build ignores it and builds at -O0.",
+          "scope": "resource"
+        },
+        "turboada.debugInformation": {
+          "type": "string",
+          "enum": [
+            "-g",
+            "-ggdb"
+          ],
+          "enumDescriptions": [
+            "DWARF for lldb, which the built-in debug adapter uses underneath.",
+            "DWARF marked as Ada for gdb's Ada mode; lldb cannot inspect variables in it."
+          ],
+          "default": "-g",
+          "description": "The debug information a debug build carries.",
+          "scope": "resource"
+        },
+        "turboada.suppressedChecks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": "{{checks}}"
+          },
+          "uniqueItems": true,
+          "default": [],
+          "description": "Runtime checks to omit in every unit of a build, as pragma Suppress would; passed as --suppress.",
+          "scope": "resource"
+        },
+        "turboada.ignoreAssertions": {
+          "type": "boolean",
+          "default": false,
+          "description": "Start every unit with the assertion policy Ignore, so Assert, Pre, Post and predicates go unchecked unless a pragma Assertion_Policy says otherwise; passed as --ignore-assertions.",
+          "scope": "resource"
+        },
+        "turboada.warnings": {
+          "type": "object",
+          "properties": "{{warning switches}}",
+          "additionalProperties": false,
+          "default": {},
+          "description": "Turn a warning class of builds off, or back on, as -Wno-<class> and -W<class>. A class left out keeps the compiler's default, on.",
+          "scope": "resource"
+        },
         "turboada.projectFile": {
           "type": "string",
           "default": "",
@@ -541,11 +718,6 @@ indexing and iteration, streams, and the rest listed under
           "default": {},
           "description": "Scenario variables, passed to the compiler as -X NAME=VALUE. Names are case-sensitive.",
           "scope": "resource"
-        },
-        "turboada.formatOnType": {
-          "type": "boolean",
-          "default": false,
-          "description": "Reindent each line as you type it, two spaces per level."
         },
         "turboada.formatOnSave": {
           "type": "boolean",
@@ -695,6 +867,12 @@ indexing and iteration, streams, and the rest listed under
         "icon": "$(gear)"
       },
       {
+        "command": "turboada.stopBuild",
+        "title": "Stop Build",
+        "category": "TurboAda",
+        "icon": "$(debug-stop)"
+      },
+      {
         "command": "turboada.runMain",
         "title": "Run Main",
         "category": "TurboAda",
@@ -713,6 +891,12 @@ indexing and iteration, streams, and the rest listed under
         "icon": "$(debug-alt)"
       },
       {
+        "command": "turboada.debugInTerminal",
+        "title": "Debug Main in Terminal",
+        "category": "TurboAda",
+        "icon": "$(terminal)"
+      },
+      {
         "command": "turboada.updateCompiler",
         "title": "Download Compiler",
         "category": "TurboAda",
@@ -720,7 +904,7 @@ indexing and iteration, streams, and the rest listed under
       },
       {
         "command": "turboada.chooseCompiler",
-        "title": "Locate Compiler",
+        "title": "Choose Compiler",
         "category": "TurboAda",
         "icon": "$(tools)"
       },
@@ -765,6 +949,11 @@ indexing and iteration, streams, and the rest listed under
           "command": "turboada.debugMainWithProgress",
           "when": "view == turboada.projectView && viewItem == turboadaMain",
           "group": "inline@3"
+        },
+        {
+          "command": "turboada.debugInTerminal",
+          "when": "view == turboada.projectView && viewItem == turboadaMain",
+          "group": "turboada@1"
         }
       ],
       "editor/title/run": [
@@ -777,6 +966,11 @@ indexing and iteration, streams, and the rest listed under
           "command": "turboada.debugMain",
           "when": "resourceLangId == turboada",
           "group": "navigation@2"
+        },
+        {
+          "command": "turboada.debugInTerminal",
+          "when": "resourceLangId == turboada",
+          "group": "navigation@3"
         }
       ],
       "editor/title": [
@@ -857,6 +1051,14 @@ indexing and iteration, streams, and the rest listed under
         {
           "command": "turboada.debugMainWithProgress",
           "when": "false"
+        },
+        {
+          "command": "turboada.debugInTerminal",
+          "when": "turboada.hasProject || resourceLangId == turboada"
+        },
+        {
+          "command": "turboada.stopBuild",
+          "when": "false"
         }
       ],
       "explorer/context": [
@@ -929,7 +1131,7 @@ indexing and iteration, streams, and the rest listed under
           {
             "id": "turboada.start.compiler",
             "title": "Get a compiler",
-            "description": "The extension needs the `ta` compiler. It checks `turboada.compilerPath`, then `bin-<platform>/` in the workspace, then your PATH, and offers to download one if none is found. The status bar shows which one is in use.\n[Download the compiler](command:turboada.updateCompiler)\n[Set turboada.compilerPath](command:workbench.action.openSettings?%22turboada.compilerPath%22)",
+            "description": "The extension needs the `ta` compiler. It checks `turboada.compilerPath`, then the `bin-<target>/` and `bin-<target>-<machine>/` folders of the workspace, then your PATH, and offers to download the release built for this computer, or to build it when the workspace holds its source. The status bar shows which one is in use.\n[Download the compiler](command:turboada.updateCompiler)\n[Choose a compiler](command:turboada.chooseCompiler)",
             "media": {
               "image": "./turboada-logo.png",
               "altText": "The TurboAda logo"
@@ -954,7 +1156,7 @@ indexing and iteration, streams, and the rest listed under
           {
             "id": "turboada.start.write",
             "title": "Write a program",
-            "description": "Open a .ada, .adb or .ads file and type `hello` for a program that prints a line. There are snippets for packages, generics, tasks, variant records and more.\n[New Ada file](command:workbench.action.files.newUntitledFile?%7B%22languageId%22%3A%22turboada%22%7D)",
+            "description": "Open a .ada, .adb or .ads file and type `hello` for a program that prints a line. There are snippets for packages, generics, tasks and variant records, and for the later language: tagged types and their extensions, interfaces, class-wide operations, contracts, protected types and controlled types.\n[New Ada file](command:workbench.action.files.newUntitledFile?%7B%22languageId%22%3A%22turboada%22%7D)",
             "media": {
               "image": "./turboada-icon.png",
               "altText": "The TurboAda icon"
@@ -1008,7 +1210,7 @@ indexing and iteration, streams, and the rest listed under
           {
             "id": "turboada.start.manual",
             "title": "Look things up in the standard",
-            "description": "The language manual ships with the extension. Chat assistants can search it, so they answer from the standard instead of from memory.\n[Show the server log](command:turboada.showOutput)",
+            "description": "The language manual ships with the extension. It describes the 1983 language and, clause by clause, everything the compiler adds to it up to Ada 2022, in three modes: the default, `-ada83` and `-ada22`, which `turboada.languageMode` selects. Chat assistants can search it, so they answer from the manual instead of from memory.\n[Show the server log](command:turboada.showOutput)",
             "media": {
               "image": "./turboada-logo.png",
               "altText": "The TurboAda logo"
@@ -1037,7 +1239,7 @@ indexing and iteration, streams, and the rest listed under
           "turboada"
         ],
         "userDescription": "Look a rule up in the bundled TurboAda reference manual.",
-        "modelDescription": "Searches the bundled reference manual and returns the matching clauses verbatim, each headed by its clause number and title. The manual is the full text of ANSI/MIL-STD-1815A, the 1983 standard; every construct this compiler admits beyond it is described in an Extension callout inside the clause it extends, and the style guide the formatter applies closes the manual. Use this tool whenever legality, semantics or wording is in question: whether a construct exists here at all, reserved words, syntax productions, visibility and scope, overload resolution, type and subtype rules, discriminants, generics, tasking, exceptions, representation clauses, attributes, pragmas, the predefined environment, or implementation permissions. It is also the way to read a clause you already know by number. Prefer it to recalling Ada from memory: most of Ada 95, 2005, 2012 and 2022 is not here, tagged types included, and what is here is exactly what the callouts describe. Query it with a clause number such as 4.5.7 or 13.1, or with the terms in question such as universal_integer, protected type, expression function or representation clause.",
+        "modelDescription": "Searches the bundled reference manual and returns the matching clauses verbatim, each headed by its clause number and title. The manual keeps the structure and text of ANSI/MIL-STD-1815A, the 1983 standard; every construct this compiler admits beyond it, up to ISO/IEC 8652:2023, is described in an Extension callout or section inside the chapter it belongs to (tagged types in 3.10, contracts in 6.8, controlled types in 7.7, synchronized interfaces in 9.13, freezing in 13.11), section 1.1 defines the three language modes (the default, -ada83 and -ada22) and lists the rules the default mode relaxes, Appendix F gives the options, restrictions, profiles and annexes provided, and the style guide the formatter applies closes the manual. Use this tool whenever legality, semantics or wording is in question: whether a construct exists here at all, reserved words, syntax productions, visibility and scope, overload resolution, type and subtype rules, discriminants, generics, tasking, exceptions, representation clauses, attributes, pragmas, the predefined environment, or implementation permissions. It is also the way to read a clause you already know by number. Prefer it to recalling Ada from memory: what is here is exactly what the callouts describe, the compiler differs from the standard in the places they state, and the distributed systems and high integrity annexes are not provided. Query it with a clause number such as 4.5.7, 3.10.3 or 13.1, or with the terms in question such as universal_integer, protected type, dispatching operation, class-wide type or representation clause.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1085,9 +1287,10 @@ indexing and iteration, streams, and the rest listed under
               "check",
               "project",
               "main",
-              "plan"
+              "plan",
+              "compiler"
             ],
-            "description": "build compiles the current file to an executable; check compiles it without writing output; project builds every main of the active project; main builds the one named in the task; plan prints what the project resolves to (-n) without building."
+            "description": "build compiles the current file to an executable; check compiles it to scratch IR, for its diagnostics; project builds every main of the active project; main builds the one named in the task; plan prints what the project resolves to (-n) without building; compiler builds ta itself from a workspace that holds its source."
           },
           "main": {
             "type": "string",
@@ -1134,6 +1337,29 @@ indexing and iteration, streams, and the rest listed under
                 "type": "boolean",
                 "default": false,
                 "description": "Stop at the program's entry point before running anything."
+              },
+              "env": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "description": "Environment variables for the program, each written NAME=VALUE."
+              }
+            }
+          },
+          "attach": {
+            "required": [
+              "pid"
+            ],
+            "properties": {
+              "pid": {
+                "type": "number",
+                "description": "The process to attach to. Build its program with -g to see Ada names."
+              },
+              "program": {
+                "type": "string",
+                "description": "The executable the process runs, when the debugger cannot find it on its own."
               }
             }
           }
@@ -1158,6 +1384,16 @@ indexing and iteration, streams, and the rest listed under
               "program": "^\"\\${workspaceFolder}/${1:main}\"",
               "stopOnEntry": false
             }
+          },
+          {
+            "label": "TurboAda: Attach to a Process",
+            "description": "Attach the compiler's debug adapter (ta --dap) to a running program built with -g.",
+            "body": {
+              "type": "turboada",
+              "request": "attach",
+              "name": "TurboAda: attach",
+              "pid": 0
+            }
           }
         ]
       }
@@ -1166,7 +1402,7 @@ indexing and iteration, streams, and the rest listed under
 }
 </script>
 
-<script id="turboada-extension.js">
+<script id="turboada-extension.js" type="text/javascript">
 'use strict';
 
 const { spawn } = require('child_process');
@@ -1208,8 +1444,33 @@ const Parsed = (Body) => {
   try { return JSON.parse (Body); } catch { return null; }
 };
 
-const Configured = (Name, Fallback) =>
-  vscode.workspace.getConfiguration ('turboada').get (Name, Fallback);
+const Configured = (Name) =>
+  vscode.workspace.getConfiguration ('turboada').get (Name);
+
+const Chosen = (Name) =>
+  ((Seen) =>
+     Seen?.workspaceFolderValue ?? Seen?.workspaceValue ?? Seen?.globalValue)
+    (vscode.workspace.getConfiguration ('turboada').inspect (Name));
+
+const Language_Modes = {
+  default:  { Options: [],
+              Dialect: (Told) => Told () },
+  original: { Options: ['-ada83'],
+              Dialect: () => 'The project is built with -ada83, so the ' +
+                             'dialect is Ada 83 (ANSI/MIL-STD-1815A) ' +
+                             'alone: nothing from a later Ada.' },
+  strict:   { Options: ['-ada22'],
+              Dialect: (Told) => Told () + '\n\nThe project is built ' +
+                                 'with -ada22, so the rules of ISO/IEC ' +
+                                 '8652:2023 hold as written: use none of ' +
+                                 'the relaxations of the default mode that ' +
+                                 'section 1.1.2 of the manual lists.' },
+};
+
+const Language_Mode = () =>
+  ((Named) => Language_Modes[Named] ?? Language_Modes.default)
+    (Chosen ('languageMode') ??
+     (Chosen ('languageExtensions') === false ? 'original' : 'default'));
 
 const Opened_Folders = () => vscode.workspace.workspaceFolders ?? [];
 
@@ -1220,6 +1481,7 @@ const Initialize = (Id) => ({
   method: 'initialize',
   params: {
     processId: process.pid,
+    clientInfo: { name: vscode.env.appName, version: vscode.version },
     rootUri: ((Folder) => (Folder === null ? null : Folder.uri.toString ()))
                (Opened_Folder ()),
     workspaceFolders:
@@ -1232,11 +1494,14 @@ const Initialize = (Id) => ({
     capabilities: {
       general: { positionEncodings: ['utf-16'] },
       textDocument: {
+        synchronization: { didSave: true },
         publishDiagnostics: { relatedInformation: true },
+        hover: { contentFormat: ['markdown'] },
         signatureHelp: { signatureInformation: { parameterInformation: {
           labelOffsetSupport: true } } },
       },
-      workspace: { workspaceFolders: true },
+      workspace: { workspaceFolders: true,
+                   didChangeWatchedFiles: { dynamicRegistration: false } },
     },
   },
 });
@@ -1266,9 +1531,25 @@ const Did_Change = (Document) => ({
   },
 });
 
+const Did_Save = (Document) => ({
+  method: 'textDocument/didSave',
+  params: { textDocument: { uri: Document.uri.toString () } },
+});
+
 const Did_Close = (Document) => ({
   method: 'textDocument/didClose',
   params: { textDocument: { uri: Document.uri.toString () } },
+});
+
+const File_Changes = [
+  { Event: 'onDidCreate', Type: 1 },
+  { Event: 'onDidChange', Type: 2 },
+  { Event: 'onDidDelete', Type: 3 },
+];
+
+const Did_Change_Watched = (Uri, Type) => ({
+  method: 'workspace/didChangeWatchedFiles',
+  params: { changes: [{ uri: Uri.toString (), type: Type }] },
 });
 
 const Shutdown = (Id) => ({ id: Id, method: 'shutdown' });
@@ -1317,9 +1598,16 @@ const Is_Answer = (Message) =>
 const Is_Publication = (Message) =>
   Message !== null && Message.method === 'textDocument/publishDiagnostics';
 
+const Told_Where = ({ range: { start, end }, severity, message }) =>
+  [start.line, start.character, end.line, end.character, severity, message]
+    .join ('\u0000');
+
+const Told_Once = (Diagnostics) =>
+  [...new Map (Diagnostics.map ((Told) => [Told_Where (Told), Told])).values ()];
+
 const Publication_Of = (Message) => ({
   Uri: vscode.Uri.parse (Message.params.uri),
-  Diagnostics: (Message.params.diagnostics ?? []).map (Diagnostic_Of),
+  Diagnostics: Told_Once ((Message.params.diagnostics ?? []).map (Diagnostic_Of)),
 });
 
 const Publications_In = (Messages) =>
@@ -1402,7 +1690,7 @@ const Ask = (Build, Token, Patience) =>
            };
            const Waiting = setTimeout (
              Abandon (true),
-             Patience ?? Configured ('requestTimeout', 15000));
+             Patience ?? Configured ('requestTimeout'));
            Token?.onCancellationRequested (() => {
              clearTimeout (Waiting);
              Abandon (true) ();
@@ -1436,10 +1724,10 @@ const Hover_Of = (Result) =>
     : new vscode.Hover (new vscode.MarkdownString (Result.contents.value),
                         Range_Of (Result.range));
 
-const Symbol_Kind_Of = (Reported) =>
-  Number.isInteger (Reported) && Reported >= 1 && Reported <= 26
-    ? Reported - 1
-    : vscode.SymbolKind.Variable;
+const Lsp_Kind_Of = (Fallback) => (Reported) =>
+  Number.isInteger (Reported) && Reported >= 1 ? Reported - 1 : Fallback;
+
+const Symbol_Kind_Of = Lsp_Kind_Of (vscode.SymbolKind.Variable);
 
 const Symbol_Of = (Reported) =>
   new vscode.SymbolInformation (Reported.name,
@@ -1449,21 +1737,7 @@ const Symbol_Of = (Reported) =>
 
 const Symbols_Of = Listed (Symbol_Of);
 
-const Completion_Kind_Table = {
-  2: vscode.CompletionItemKind.Method,
-  3: vscode.CompletionItemKind.Function,
-  5: vscode.CompletionItemKind.Field,
-  6: vscode.CompletionItemKind.Variable,
-  9: vscode.CompletionItemKind.Module,
-  14: vscode.CompletionItemKind.Keyword,
-  20: vscode.CompletionItemKind.EnumMember,
-  21: vscode.CompletionItemKind.Constant,
-  22: vscode.CompletionItemKind.Struct,
-  23: vscode.CompletionItemKind.Event,
-};
-
-const Completion_Kind_Of =
-  Mapped (Completion_Kind_Table, vscode.CompletionItemKind.Text);
+const Completion_Kind_Of = Lsp_Kind_Of (vscode.CompletionItemKind.Text);
 
 const Completion_Item_Of = (Reported) =>
   Object.assign (
@@ -1665,7 +1939,7 @@ const Provider_For = ({ Method, Parameters, Answer, Provides, Patience }) => ({
   [Provides]: (...Given) =>
     Ask ((Id) => ({ id: Id, method: Method, params: Parameters (...Given) }),
          Given.find (Is_Cancellable),
-         Patience === undefined ? undefined : Configured (Patience, 120000))
+         Patience === undefined ? undefined : Configured (Patience))
       .then (Answer),
 });
 
@@ -1676,6 +1950,38 @@ const Registrations = (Capabilities) =>
   Language_Features
     .filter (({ Capability }) => Offered (Capabilities, Capability))
     .map ((Feature) => Feature.Register (Provider_For (Feature), Capabilities));
+
+const Vocabulary = require ('./turboada-vocabulary.json');
+
+const Mixed_Case = (Word) =>
+  Word.replace (/(^|_)([a-z])/g, (Whole, Joint, Letter) => Joint + Letter.toUpperCase ());
+
+const Vocabulary_Places = [
+  { Place: /[A-Za-z0-9_)\]]'[A-Za-z_]*$/,
+    Words: Vocabulary.attributes, Detail: 'attribute' },
+  { Place: /(?:\S.*\s|^\s+)(?<!\braise\s+[\w.]+\s+)(?<!\bnew\s+[\w.']+(?:\s+and\s+[\w.]+)*\s+)(?<!\([^()]*)with\s+(?:[A-Za-z]\w*(?:'Class)?(?:\s*=>[^,;]*)?\s*,\s*)*[A-Za-z_]*$/i,
+    Words: Vocabulary['aspect marks'], Detail: 'aspect' },
+  { Place: /\bpragma\s+[A-Za-z_]*$/i,
+    Words: Vocabulary.pragmas, Detail: 'pragma' },
+  { Place: /\bpragma\s+(?:Un)?Suppress\s*\(\s*[A-Za-z_]*$/i,
+    Words: Vocabulary.checks.map (Mixed_Case), Detail: 'check' },
+];
+
+const Vocabulary_Items = ({ Words, Detail }) =>
+  Words.map ((Word) =>
+    Object.assign (new vscode.CompletionItem (Word, vscode.CompletionItemKind.Property),
+                   { detail: Detail }));
+
+const Vocabulary_Provider = {
+  provideCompletionItems: (Document, Position) =>
+    ((Before) =>
+       Vocabulary_Places.filter (({ Place }) => Place.test (Before))
+                        .flatMap (Vocabulary_Items))
+      (Document.lineAt (Position.line).text.slice (0, Position.character)),
+};
+
+const Vocabulary_Registration = () =>
+  [vscode.languages.registerCompletionItemProvider (Ada_Selector, Vocabulary_Provider, "'")];
 
 const Manual_Name = 'turboada-manual.md';
 const Manual_Results = 4;
@@ -1887,45 +2193,22 @@ const Strengths = {
 };
 
 const Strength_Of = () =>
-  Strengths[Configured ('formatStrength', 'style')] ?? Strengths.style;
+  Strengths[Configured ('formatStrength')] ?? Strengths.style;
 
-const Admitted_Constructs =
-  ['protected types, timed and conditional calls to a protected entry,',
-   'controlled types (Ada.Finalization) without tagged types, child units,',
-   'general and anonymous access types, access discriminants,',
-   'access-to-subprogram types, modular types, discriminants of an',
-   'unconstrained type, null and empty record definitions, if, case,',
-   'quantified and declare expressions, raise expressions, expression',
-   'functions, null procedures, the Pre, Post and Predicate aspects and',
-   'pragma Assert, Pre on an entry, user-defined literals, indexing and',
-   'iteration, for ... of',
-   'loops, continue, raise ... with, delta aggregates, the <> box and',
-   'iterated component associations in aggregates, Ada.Exceptions, private',
-   'extensions, requeue, delay until, the asynchronous select,',
-   'access-to-protected-subprogram types, streams, Atomic and Volatile',
-   '(Atomic may name a protected type), defaults for generic formals, a',
-   'use clause that stands for its with clause, Interfaces, Interfaces.C and',
-   'Interfaces.C.Strings, pragma Dynamic_Library, and the units SDL, OpenAL,',
-   'Vulkan, OpenGL, DirectX, Zlib, Opus and Metal'].join (' ');
+const Instructions_Name = 'turboada.instructions.md';
 
-const Absent_Constructs =
-  ['tagged types or anything that dispatches (no \'Class, abstract types,',
-   'interfaces or extension aggregates), and no Ada.Containers,',
-   'Ada.Strings, Ada.Characters.Handling or Ada.Numerics'].join (' ');
+const Instructions_Body = (Root) =>
+  fs.readFileSync (path.join (Root, Instructions_Name), 'utf8')
+    .replace (/^---\n[\s\S]*?\n---\n/, '').trim ();
 
-const Dialect_Rule = () =>
-  (Configured ('languageExtensions', true)
-     ? `The dialect is Ada 83 with what this compiler admits beyond it: ` +
-       `${Admitted_Constructs}. It has no ${Absent_Constructs}; never write ` +
-       'any of them.'
-     : 'The project is built with -ada83, so the dialect is Ada 83 ' +
-       '(ANSI/MIL-STD-1815A) alone: nothing from a later Ada.');
+const Dialect_Rule = (Root) =>
+  Language_Mode ().Dialect (() => Instructions_Body (Root));
 
-const Reformat_Instruction = (Rules, Source) =>
+const Reformat_Instruction = (Root, Rules, Source) =>
   ['Rewrite the Ada source below so that it follows the style rules that',
    'come after it.', Strength_Of (), 'Do not change what the program does:',
    'add and remove nothing, reorder nothing, and spell no name differently',
-   'except in its casing.', Dialect_Rule (), 'Answer with the rewritten',
+   'except in its casing.', Dialect_Rule (Root), 'Answer with the rewritten',
    'source alone, with no explanation and no code fence.',
    '', 'The source:', '', Source, '', 'The rules:', '', Rules].join ('\n');
 
@@ -1981,7 +2264,7 @@ const Reformatted = async (Root, Document, Token) => {
                         'style rules, and no model is available here.' };
 
   const Answer = Unfenced (
-    await Spoken (Models[0], Reformat_Instruction (Rules, Document.getText ()),
+    await Spoken (Models[0], Reformat_Instruction (Root, Rules, Document.getText ()),
                   Token)).trim ();
   if (Answer === '')
     return { Complaint: 'The model returned nothing.' };
@@ -2004,49 +2287,9 @@ const Formatting_Provider = (Root) => ({
 const Reformat_Command = () =>
   vscode.commands.executeCommand ('editor.action.formatDocument');
 
-const Opens_A_Block =
-  /(?:^|\s)(?:is|then|loop|record|declare|select|begin|do|else|private|generic)\s*$/i;
-const Closes_A_Block = /^\s*(?:end|elsif|else|exception|when|begin|private|or)\b/i;
-const Indent_Width = 2;
-
-const Indent_Of = (Line) => (/^\s*/.exec (Line))[0].length;
-
-const Standing_Before = (Document, Line) =>
-  ((Earlier) =>
-     (Earlier.length === 0 ? null : Earlier[Earlier.length - 1]))
-    (Array.from ({ length: Line }, (Ignored, Index) => Document.lineAt (Index))
-          .filter (({ text }) => text.trim () !== '' &&
-                                 !/^\s*--/.test (text)));
-
-const Wanted_Indent = (Document, Line) =>
-  ((Previous, Present) =>
-     (Previous === null
-        ? 0
-        : Math.max (0, Indent_Of (Previous.text) +
-                       (Opens_A_Block.test (Previous.text.replace (/--.*$/, ''))
-                          ? Indent_Width : 0) -
-                       (Closes_A_Block.test (Present) ? Indent_Width : 0))))
-    (Standing_Before (Document, Line), Document.lineAt (Line).text);
-
-const Reindented = (Document, Line) =>
-  ((Present, Wanted) =>
-     (Present.text.trim () === '' || Indent_Of (Present.text) === Wanted
-        ? []
-        : [vscode.TextEdit.replace (
-             new vscode.Range (Line, 0, Line, Indent_Of (Present.text)),
-             ' '.repeat (Wanted))]))
-    (Document.lineAt (Line), Wanted_Indent (Document, Line));
-
-const On_Type_Provider = {
-  provideOnTypeFormattingEdits: (Document, Position) =>
-    Configured ('formatOnType', false)
-      ? Reindented (Document, Position.line)
-      : [],
-};
-
 const Reformat_On_Save = (Root) => (Event) =>
   ((Document) => {
-     if (!Configured ('formatOnSave', false) ||
+     if (!Configured ('formatOnSave') ||
          !Is_Ada_Document (Document)) return;
      Event.waitUntil (
        Reformatted (Root, Document, Event.token ?? undefined)
@@ -2063,10 +2306,6 @@ const Reformat_Registration = (Root) =>
          Ada_Selector, Formatting_Provider (Root)),
        vscode.commands.registerCommand ('turboada.reformat', Reformat_Command),
        vscode.workspace.onWillSaveTextDocument (Reformat_On_Save (Root))];
-
-const On_Type_Registration = () =>
-  [vscode.languages.registerOnTypeFormattingEditProvider (
-     Ada_Selector, On_Type_Provider, '\n', ';')];
 
 const Suggestion_Scheme = 'turboada-suggestion';
 const Suggestion_Sources = new Map ();
@@ -2088,11 +2327,11 @@ const Complained_Of = (Diagnostics) =>
       message)
     .join ('\n');
 
-const Suggestion_Instruction = (Rules, Source, Complaints) =>
+const Suggestion_Instruction = (Root, Rules, Source, Complaints) =>
   ['Repair the Ada source below, which the compiler rejects with these',
    'errors:', '', Complaints, '',
    'Fix what is reported and leave the rest of the file alone.',
-   Dialect_Rule (),
+   Dialect_Rule (Root),
    'Prefer the shortest form that still says what it means: one expression',
    'rather than a sequence of statements, one subprogram rather than a',
    'passage written out twice, and no scaffolding that carries no meaning.',
@@ -2120,7 +2359,7 @@ const Suggested = async (Root, Document, Diagnostics, Token) => {
 
   const Answer = Unfenced (
     await Spoken (Models[0],
-                  Suggestion_Instruction (Rules, Document.getText (),
+                  Suggestion_Instruction (Root, Rules, Document.getText (),
                                           Complained_Of (Diagnostics)),
                   Token)).trim ();
   if (Answer === '')
@@ -2237,7 +2476,7 @@ const Languages = [
 const Language_Table = new Map (Languages.map ((L) => [L.Tag, L]));
 
 const Language_Spoken = () =>
-  Language_Table.get (Configured ('language', 'en')) ?? Language_Table.get ('en');
+  Language_Table.get (Configured ('language')) ?? Language_Table.get ('en');
 
 const Code_Span = /'[^'\n]*'|`[^`\n]*`|"[^"\n]*"/g;
 
@@ -2352,7 +2591,7 @@ const Beside_The_Folder = (Named) =>
 
 const Named_Project = () =>
   ((Named) => (Named === '' ? null : Beside_The_Folder (Named)))
-    (Substituted (Configured ('projectFile', '')).trim ());
+    (Substituted (Configured ('projectFile')).trim ());
 
 const Root_Projects = () => {
   const Folder = Opened_Folder ();
@@ -2370,13 +2609,42 @@ const Active_Project = () =>
   Named_Project () ??
   ((Found) => (Found.length === 1 ? Found[0] : null)) (Root_Projects ());
 
-const Scenario = () => Configured ('scenario', {});
+const Scenario = () => Configured ('scenario');
 
 const Scenario_Arguments = () =>
   Object.entries (Scenario ()).map (([Name, Value]) => `-X${Name}=${Value}`);
 
-const Extension_Arguments = () =>
-  (Configured ('languageExtensions', true) ? [] : ['-ada83']);
+const Extension_Arguments = () => Language_Mode ().Options;
+
+const Build_Purposes = {
+  build: { Optimizes: true,  Debugs: false },
+  debug: { Optimizes: false, Debugs: true },
+  check: { Optimizes: false, Debugs: false },
+};
+
+const Build_Settings = [
+  { Name: 'target',
+    Arguments: (Triple) => (Triple.trim () === '' ? [] : [`--target=${Triple.trim ()}`]) },
+  { Name: 'freestanding',
+    Arguments: (Chosen) => (Chosen ? ['--freestanding'] : []) },
+  { Name: 'optimization',
+    Arguments: (Level, { Optimizes }) => (Optimizes && Level !== 'default' ? [Level] : []) },
+  { Name: 'debugInformation',
+    Arguments: (Flag, { Debugs }) => (Debugs ? [Flag] : []) },
+  { Name: 'suppressedChecks',
+    Arguments: (Checks) => (Checks.length === 0 ? [] : [`--suppress=${Checks.join (',')}`]) },
+  { Name: 'ignoreAssertions',
+    Arguments: (Chosen) => (Chosen ? ['--ignore-assertions'] : []) },
+  { Name: 'warnings',
+    Arguments: (Classes) =>
+      Object.entries (Classes).map (([Class, On]) => `-W${On ? '' : 'no-'}${Class}`) },
+];
+
+const Build_Arguments = (Purpose) =>
+  Build_Settings.flatMap (({ Name, Arguments }) =>
+    Arguments (Configured (Name), Build_Purposes[Purpose]));
+
+const Purpose_Of = (Debug) => (Debug === true ? 'debug' : 'build');
 
 const Project_Arguments = (Project, Rest) =>
   ['-P', Project, ...Extension_Arguments (), ...Scenario_Arguments (), ...Rest];
@@ -2481,7 +2749,7 @@ const Language_Groups = (Values_Named) =>
                      .map (Source_Row_Of (Tagged)) })));
 
 const Complaint_Pattern =
-  /^(.*?):(\d+):(\d+):\s+(error|warning|note|internal error):\s+(.*)$/;
+  new RegExp (require ('./package.json').contributes.problemMatchers[0].pattern.regexp);
 
 const Project_Severity_Table = {
   error: vscode.DiagnosticSeverity.Error,
@@ -2499,24 +2767,33 @@ const Complaint_Of = (Row, Column, Severity, Message) =>
       new vscode.Range (Number (Row) - 1, Number (Column) - 1,
                         Number (Row) - 1, Number.MAX_SAFE_INTEGER),
       Message, Project_Severity_Of (Severity)),
-    { source: 'turboada' });
+    { source: 'turboada', relatedInformation: [] });
+
+const Note_Beside = (File, Told) =>
+  new vscode.DiagnosticRelatedInformation (
+    new vscode.Location (vscode.Uri.file (Beside_The_Folder (File)), Told.range),
+    Told.message);
 
 const Live_Project_Files = new Set ();
 
 const Complained_About = (Complaints, Text) => {
   const Found = new Map ();
+  let Annotated = null;
   Text.split (/\r?\n/).forEach ((Line) =>
     ((Match) => {
        if (Match === null) return;
        const [, File, Row, Column, Severity, Message] = Match;
-       Recorded (Found, File,
-                 Complaint_Of (Row, Column, Severity, Message));
+       const Told = Complaint_Of (Row, Column, Severity, Message);
+       if (Severity === 'note' && Annotated !== null)
+         return void Annotated.relatedInformation.push (Note_Beside (File, Told));
+       Annotated = Told;
+       Recorded (Found, File, Told);
      }) (Complaint_Pattern.exec (Line)));
   Complaints.clear ();
   Found.forEach ((Diagnostics, File) =>
     ((Uri) => {
        if (!Live_Project_Files.has (Uri.fsPath))
-         Complaints.set (Uri, Diagnostics);
+         Complaints.set (Uri, Told_Once (Diagnostics));
      }) (vscode.Uri.file (Beside_The_Folder (File))));
 };
 
@@ -2663,8 +2940,7 @@ const File_Executable = (Source_Path) =>
 
 const Build_Task = (Source_Path, Debug, Extra) =>
   Task_Of ('build', 'build this file',
-           [...Extension_Arguments (), ...Include_Arguments (),
-            ...(Debug === true ? ['-g'] : []),
+           [...Extension_Arguments (), ...Include_Arguments (), ...Build_Arguments (Purpose_Of (Debug)),
             Source_Path, '-o', File_Executable (Source_Path)],
            vscode.TaskGroup.Build, Extra);
 
@@ -2694,24 +2970,31 @@ const File_Built = async (Source_Path, Debug) =>
 
 const Check_Task = (Source_Path) =>
   Task_Of ('check', 'check this file',
-           ['--ir', ...Extension_Arguments (), ...Include_Arguments (),
-            Source_Path],
+           ['--ir', ...Extension_Arguments (), ...Include_Arguments (), ...Build_Arguments ('check'),
+            Source_Path, '-o', path.join (os.tmpdir (), 'turboada-check.ll')],
            vscode.TaskGroup.Test);
-
-const Task_For = (Name) => (Name === 'check' ? Check_Task : Build_Task);
 
 const Project_Task = (Project) =>
   Task_Of ('project', 'build the project',
-           Project_Arguments (Project, []), vscode.TaskGroup.Build);
+           Project_Arguments (Project, Build_Arguments ('build')), vscode.TaskGroup.Build);
 
 const Main_Task = (Project, Main) =>
   Task_Of ('main', `build ${Main}`,
-           Project_Arguments (Project, [Main]), vscode.TaskGroup.Build,
+           Project_Arguments (Project, [...Build_Arguments ('build'), Main]), vscode.TaskGroup.Build,
            { main: Main });
 
 const Plan_Task = (Project) =>
   Task_Of ('plan', 'show the build plan',
            Project_Arguments (Project, ['-n']), vscode.TaskGroup.Build);
+
+const Compiler_Task = (Folder, Extra) =>
+  ((Command, Arguments) =>
+     Object.assign (
+       new vscode.Task ({ type: 'turboada', task: 'compiler', ...Extra },
+                        vscode.TaskScope.Workspace, 'build the compiler', 'turboada',
+                        new vscode.ShellExecution (Command, Arguments, { cwd: Folder })),
+       { group: vscode.TaskGroup.Build }))
+    (...Build_Script ());
 
 const Active_Ada_Path = () =>
   ((Editor) =>
@@ -2720,39 +3003,45 @@ const Active_Ada_Path = () =>
        : Editor.document.uri.fsPath)
     (vscode.window.activeTextEditor);
 
-const File_Tasks = (Source_Path) =>
-  Source_Path === null
-    ? []
-    : [Build_Task (Source_Path), Check_Task (Source_Path)];
+const Source_Folder = () =>
+  Holds_The_Source () ? Opened_Folder ().uri.fsPath : null;
 
-const Project_Tasks = (Project) =>
-  Project === null
-    ? []
-    : [Project_Task (Project), Plan_Task (Project),
-       ...In_The_Root ('Main').map ((Main) => Main_Task (Project, Main))];
-
-const Resolved_Task = (Definition, Project, Source_Path) =>
-  Definition.task === 'project' && Project !== null ? Project_Task (Project)
-  : Definition.task === 'plan' && Project !== null ? Plan_Task (Project)
-  : Definition.task === 'main' && Project !== null
-    ? Main_Task (Project, Definition.main ?? In_The_Root ('Main')[0] ?? '')
-  : Source_Path === null ? undefined
-  : Task_For (Definition.task) (Source_Path);
-
-const Task_Provider = {
-  provideTasks: () => [...File_Tasks (Active_Ada_Path ()),
-                       ...Project_Tasks (Active_Project ())],
-  resolveTask: (Given) =>
-    Resolved_Task (Given.definition, Active_Project (), Active_Ada_Path ()),
+const Task_Subjects = {
+  file: Active_Ada_Path,
+  project: Active_Project,
+  source: Source_Folder,
 };
 
-const Run_On_The_Active_File = (Make) => () =>
+const Task_Kinds = {
+  build:    { Of: 'file',    Make: (Source_Path) => [Build_Task (Source_Path)] },
+  check:    { Of: 'file',    Make: (Source_Path) => [Check_Task (Source_Path)] },
+  project:  { Of: 'project', Make: (Project) => [Project_Task (Project)] },
+  plan:     { Of: 'project', Make: (Project) => [Plan_Task (Project)] },
+  main:     { Of: 'project',
+              Make: (Project, Definition) =>
+                (Definition?.main === undefined ? In_The_Root ('Main') : [Definition.main])
+                  .map ((Main) => Main_Task (Project, Main)) },
+  compiler: { Of: 'source',  Make: (Folder) => [Compiler_Task (Folder)] },
+};
+
+const Tasks_Of = ({ Of, Make }, Definition) =>
+  ((Subject) => (Subject === null ? [] : Make (Subject, Definition)))
+    (Task_Subjects[Of] ());
+
+const Task_Provider = {
+  provideTasks: () => Object.values (Task_Kinds).flatMap ((Kind) => Tasks_Of (Kind)),
+  resolveTask: (Given) =>
+    ((Kind) => (Kind === undefined ? undefined : Tasks_Of (Kind, Given.definition)[0]))
+      (Task_Kinds[Given.definition.task]),
+};
+
+const Run_On_A_File = (Make) => (Given) =>
   ((Source_Path) =>
      Source_Path === null
        ? vscode.window.showErrorMessage (
            'TurboAda: open an Ada file before building or checking it.')
        : vscode.tasks.executeTask (Make (Source_Path)))
-    (Active_Ada_Path ());
+    (Source_Given (Given));
 
 const Scenario_Target = () =>
   Opened_Folder () === null
@@ -2784,8 +3073,8 @@ const Select_Project = async () => {
                  vscode.workspace.asRelativePath (Chosen.Path));
 };
 
-const With_A_Project = (Use) => () =>
-  ((Project) => (Project === null ? Select_Project () : Use (Project)))
+const With_A_Project = (Use) => (Given) =>
+  ((Project) => (Project === null ? Select_Project () : Use (Project, Given)))
     (Active_Project ());
 
 const Detail_Of = (Variable) =>
@@ -2917,18 +3206,9 @@ const Build_Project = (Memory, Clean) => With_A_Project (async (Project) => {
   vscode.tasks.executeTask (Project_Task (Project));
 });
 
-const Build_Main = (Memory, Clean) => With_A_Project (async (Project) => {
-  const Mains = ((Planned) =>
-    Planned.length > 0
-      ? Planned
-      : In_The_Root ('Main').map ((Main) => ({ Main, Label: Main })))
-    (Debug_Mains ());
-  if (Mains.length === 0)
-    return void vscode.window.showInformationMessage (
-      'TurboAda: cannot build. The project declares no Main.');
-  const Chosen = Mains.length === 1
-    ? Mains[0]
-    : await Main_Picked (Mains, 'Build Main');
+const Build_Main = (Memory, Clean) => With_A_Project (async (Project, Given) => {
+  const Chosen = await Chosen_Main (Given, 'Build Main');
+  if (Chosen === null) return Told_Cannot ('build', 'The project declares no Main.');
   if (Chosen === undefined) return;
   if (!await Cleared_First (Memory, Clean)) return;
   await Memory.update (Built_With, Stamp_Of ());
@@ -3005,10 +3285,10 @@ const Pinned_Compiler = () =>
         (Indexed_In_The_Root ("IDE'Compiler_Command", 'ada')[0]);
 
 const Compiler_Path = () =>
-  Pinned_Compiler () ?? Substituted (Configured ('compilerPath', Compiler_Name));
+  Pinned_Compiler () ?? Substituted (Configured ('compilerPath'));
 
 const Include_Paths = () =>
-  [...new Set ([...Configured ('includePaths', []).map (Substituted),
+  [...new Set ([...Configured ('includePaths').map (Substituted),
                 ...Everywhere ('Source_Dirs'),
                 ...Everywhere ('directory')])];
 
@@ -3058,7 +3338,7 @@ const Restart_Delay = (Attempt) => Math.min (1000 * 2 ** Attempt, 30000);
 const Restart_Limit = 5;
 
 const Start = (Diagnostics, Output, Status, Attempt) => {
-  if (!Configured ('enable', true)) return Show_State (Status, 'stopped');
+  if (!Configured ('enable')) return Show_State (Status, 'stopped');
 
   const Path = Compiler_Path ();
   const [Command, Arguments] =
@@ -3142,23 +3422,28 @@ const Settles_Down = (Notify) => (Event) =>
      Pending_Change = {
        Notify,
        Document,
-       Timer: setTimeout (Flush_Changes, Configured ('syncDelay', 120)),
+       Timer: setTimeout (Flush_Changes, Configured ('syncDelay')),
      };
    }) (Event.document ?? Event);
 
 const Touches_The_Server = (Change) =>
-  ['enable', 'compilerPath', 'includePaths', 'languageExtensions']
+  ['enable', 'compilerPath', 'includePaths', 'languageMode', 'languageExtensions']
     .some ((Name) => Change.affectsConfiguration (`turboada.${Name}`));
 
 const Touches_The_Project = (Change) =>
   ['projectFile', 'scenario']
     .some ((Name) => Change.affectsConfiguration (`turboada.${Name}`));
 
-const Watched_Projects = (Reload) =>
+const Watched_Files = (Pattern, Notify) =>
   ((Watcher) =>
-     [Watcher, Watcher.onDidChange (Reload), Watcher.onDidCreate (Reload),
-      Watcher.onDidDelete (Reload)])
-    (vscode.workspace.createFileSystemWatcher ('**/*.{gpr,gpj}'));
+     [Watcher, ...File_Changes.map (({ Event, Type }) =>
+        Watcher[Event] ((Uri) => Notify (Uri, Type)))])
+    (vscode.workspace.createFileSystemWatcher (Pattern));
+
+const Watched_Sources = () =>
+  Watched_Files ('**/*.{ada,ads,adb}', (Uri, Type) => Send (Did_Change_Watched (Uri, Type)));
+
+const Watched_Projects = (Reload) => Watched_Files ('**/*.{gpr,gpj}', Reload);
 
 const Sidebar_View = 'turboada.projectView';
 
@@ -3656,9 +3941,7 @@ const Progress_Build = (Project, Mains, Output, Debug) =>
     (Progress) => new Promise ((Resolve) => {
       const [Command, Given, Options] = Host_Escaped (
         Compiler_Path (),
-        Project_Arguments (Project, ['--progress',
-                                     ...(Debug === true ? ['-g'] : []),
-                                     ...Mains]));
+        Project_Arguments (Project, ['--progress', ...Build_Arguments (Purpose_Of (Debug)), ...Mains]));
       const Child = spawn (Command, Given, Options);
       let Compiled = 0;
       let Buffered = '';
@@ -3747,10 +4030,10 @@ const Sidebar_Executable = (Given, Main) =>
                                       "Builder'Executable_Suffix")[0] ?? '')))
     (Sidebar_Attribute_Values (Given, 'Exec_Dir')[0]);
 
-const Run_In_A_Terminal = (Executable, Directory) => {
-  const [Command, Arguments] = Host_Escaped (Executable, []);
+const Run_In_A_Terminal = (Words, Directory) => {
+  const [Command, Arguments] = Host_Escaped (Words[0], Words.slice (1));
   const Terminal = vscode.window.createTerminal (
-    { name: `TurboAda: ${path.basename (Executable)}`, cwd: Directory });
+    { name: `TurboAda: ${path.basename (Words[Words.length - 1])}`, cwd: Directory });
   Terminal.show ();
   Terminal.sendText (
     [Command, ...Arguments].map ((Word) => JSON.stringify (Word)).join (' '));
@@ -3760,29 +4043,6 @@ const Told_Cannot = (Verb, Why) =>
   void vscode.window.showInformationMessage (
     `TurboAda: cannot ${Verb}. ${Why}`);
 
-const Run_File = async (Source_Path) =>
-  ((Executable) =>
-     Executable === null
-       ? undefined
-       : Run_In_A_Terminal (Executable, path.dirname (Executable)))
-    (await File_Built (Source_Path, false));
-
-const Run_Main = (Memory, Clean, Output) => async (Given) => {
-  const Source_Path = Source_Given (Given);
-  if (Active_Project () === null)
-    return Source_Path === null ? Select_Project () : Run_File (Source_Path);
-  const Element = await Chosen_Main (Given, 'Run Main');
-  if (Element === null)
-    return Told_Cannot ('run', 'The project declares no Main.');
-  if (Element === undefined) return;
-  if (!Succeeded (await Sidebar_Build (Memory, Clean, Output) (Element)))
-    return;
-  const Executable = Sidebar_Executable (Element.Given, Element.Main);
-  if (Executable === null)
-    return Told_Cannot ('run', 'The project names no Exec_Dir.');
-  Run_In_A_Terminal (Executable);
-};
-
 const Sidebar_Registration = (Memory, Output, Refreshed) =>
   [vscode.window.registerTreeDataProvider (Sidebar_View, Sidebar_Provider),
    vscode.commands.registerCommand ('turboada.refreshProjectView', Refreshed),
@@ -3790,8 +4050,6 @@ const Sidebar_Registration = (Memory, Output, Refreshed) =>
                                     Sidebar_Set_Variable),
    vscode.commands.registerCommand ('turboada.buildMainWithProgress',
      Sidebar_Build (Memory, Clean_Project, Output)),
-   vscode.commands.registerCommand ('turboada.runMain',
-     Run_Main (Memory, Clean_Project, Output)),
    vscode.commands.registerCommand ('turboada.stopBuild',
      () => Build_Stop?.())];
 
@@ -3916,9 +4174,7 @@ const Word_At = (Line, Column, Pattern) => {
 };
 
 const Gpr_Keywords =
-  ['project', 'is', 'end', 'for', 'use', 'package', 'renames', 'extends',
-   'all', 'with', 'limited', 'type', 'case', 'when', 'others', 'null', 'at',
-   'abstract', 'aggregate', 'library', 'configuration', 'standard'];
+  [...Vocabulary['project reserved words'], ...Vocabulary['project qualifiers']];
 
 const Completion_Row = (Label, Kind, Detail, Documentation, Insert) =>
   ({ Label, Kind, Detail, Documentation, Insert: Insert ?? Label });
@@ -4258,7 +4514,7 @@ const Project_Check_Soon = (Edits) => (Document) => {
   clearTimeout (Live_Project_Timers.get (File));
   Live_Project_Timers.set (File,
     setTimeout (() => Project_Checked (Edits) (Document),
-                Math.max (250, Configured ('syncDelay', 120))));
+                Math.max (250, Configured ('syncDelay'))));
 };
 
 const Project_Unwatched = (Edits) => (Document) => {
@@ -4369,9 +4625,29 @@ const Executable_Suffix = process.platform === 'win32' ? '.exe' : '';
 
 const Compiler_Name = 'ta' + Executable_Suffix;
 
-const Platform_Folder =
-  process.platform === 'win32'  ? 'bin-windows' :
-  process.platform === 'darwin' ? 'bin-macos'   : 'bin-linux';
+const Host_Targets = { linux: 'linux', darwin: 'macos', win32: 'windows', freebsd: 'freebsd' };
+
+const Host_Machines = {
+  x64: 'x86_64', arm64: 'aarch64', riscv64: 'riscv64', mips64el: 'mips64el', mips64: 'mips64',
+  ppc64: os.endianness () === 'LE' ? 'powerpc64le' : 'powerpc64',
+};
+
+const Default_Machines = { macos: 'universal', windows: 'x86_64' };
+
+const Host_Target = Host_Targets[process.platform] ?? process.platform;
+
+const Host_Machine = Host_Machines[process.arch] ?? process.arch;
+
+const Default_Machine = Default_Machines[Host_Target] ?? Host_Machine;
+
+const Machine_Folders =
+  [...new Set ([`bin-${Host_Target}`, `bin-${Host_Target}-${Host_Machine}`])];
+
+const Earlier_Archive_Machines = { linux: 'x86_64', windows: 'x86_64', macos: 'universal' };
+
+const Release_Archives =
+  [`bin-${Host_Target}-${Default_Machine}.zip`,
+   ...(Earlier_Archive_Machines[Host_Target] === Default_Machine ? [`bin-${Host_Target}.zip`] : [])];
 
 const Version_Of = (Command) =>
   new Promise ((Resolve) => {
@@ -4397,11 +4673,12 @@ const Setting_Written = () =>
        .some ((Value) => Value !== undefined))
     (vscode.workspace.getConfiguration ('turboada').inspect ('compilerPath'));
 
-const Workspace_Compiler = () =>
+const Workspace_Compilers = () =>
   ((Folder) =>
-     Folder === null
-       ? null
-       : path.join (Folder.uri.fsPath, Platform_Folder, Compiler_Name))
+     (Folder === null
+        ? []
+        : Machine_Folders.map ((Machine_Folder) =>
+            path.join (Folder.uri.fsPath, Machine_Folder, Compiler_Name))))
     (Opened_Folder ());
 
 let Known_Compiler = { Path: null, Version: null };
@@ -4440,36 +4717,24 @@ const Adopted = async (Context, Executable, Version, Target) => {
   Terminals_Told (Context, Executable);
   Show_Compiler ();
   if (Target !== undefined &&
-      Substituted (Configured ('compilerPath', Compiler_Name)) !== Executable)
+      Substituted (Configured ('compilerPath')) !== Executable)
     await vscode.workspace.getConfiguration ('turboada')
       .update ('compilerPath', Executable, Target);
 };
 
-const Default_Download_Base =
-  'https://raw.githubusercontent.com/AdaDoom3/Ada83/main';
-
-const Download_Base = () =>
-  Configured ('downloadBase', Default_Download_Base).replace (/\/+$/, '');
-
-const Fetched_Names = () =>
-  [`${Platform_Folder}/${Compiler_Name}`, 'turboada-runtime.ada',
-   'turboada-runtime-legacy.ada', 'turboada-runtime-apis.ada',
-   'bin-libraries.zip'];
-
-const Payload_Folder = Platform_Folder.replace (/^bin-/, '') + '/';
+const Download_Base = () => Configured ('downloadBase').replace (/\/+$/, '');
 
 const Belongs_Beside_Compiler = (Member) =>
-  !Member.Name.endsWith ('/') &&
-  (Member.Name.startsWith (Payload_Folder) ||
-   (process.platform === 'win32' && !Member.Name.includes ('/') &&
-    Member.Name.toLowerCase ().endsWith ('.dll')));
+  !Member.Name.includes ('/') && !Member.Name.endsWith ('.vsix');
 
 const Got = (Address, Redirects) =>
   new Promise ((Resolve, Reject) => {
     const Where = new URL (Address);
     if (Where.protocol === 'file:')
       return fs.readFile (fileURLToPath (Where), (Complaint, Data) =>
-        (Complaint ? Reject (Complaint) : Resolve (Data)));
+        (Complaint === null ? Resolve (Data)
+         : Complaint.code === 'ENOENT' ? Resolve (null)
+         : Reject (Complaint)));
     const Transport = Where.protocol === 'http:' ? http : https;
     const Request = Transport.get (Where, (Reply) => {
       if (Reply.statusCode >= 300 && Reply.statusCode < 400 &&
@@ -4482,7 +4747,9 @@ const Got = (Address, Redirects) =>
       }
       if (Reply.statusCode !== 200) {
         Reply.resume ();
-        return Reject (new Error (`${Reply.statusCode} for ${Address}`));
+        return Reply.statusCode === 404
+          ? Resolve (null)
+          : Reject (new Error (`${Reply.statusCode} for ${Address}`));
       }
       const Pieces = [];
       Reply.on ('data', (Piece) => Pieces.push (Piece));
@@ -4528,29 +4795,30 @@ const Unpacked = (Member) =>
   Member.Method === 8 ? zlib.inflateRawSync (Member.Data) :
   (() => { throw new Error (`zip method ${Member.Method}`); }) ();
 
+const Released_Archive = async () => {
+  for (const Name of Release_Archives) {
+    const Data = await Got (`${Download_Base ()}/${Name}`);
+    if (Data !== null) return { Name, Data };
+  }
+  throw new Error (`the latest release has no package for this ${Host_Target} ` +
+                   `${Host_Machine} machine`);
+};
+
 const Downloaded_Compiler = async (Context) => {
-  const Home = path.join (Context.globalStorageUri.fsPath,
-                          Context.extension?.packageJSON?.version ?? '0');
+  const Home = path.join (Context.globalStorageUri.fsPath, Release_Archives[0].replace (/\.zip$/, ''));
   const Staging = Home + '.partial';
   fs.rmSync (Staging, { recursive: true, force: true });
   fs.mkdirSync (Staging, { recursive: true });
   try {
-    for (const Name of Fetched_Names ()) {
-      const Data = await Got (`${Download_Base ()}/${Name}`);
-      if (Name === 'bin-libraries.zip')
-        Zip_Members (Data)
-          .filter (Belongs_Beside_Compiler)
-          .forEach ((Member) =>
-            fs.writeFileSync (
-              path.join (Staging, path.basename (Member.Name)),
-              Unpacked (Member)));
-      else
-        fs.writeFileSync (path.join (Staging, path.basename (Name)), Data);
-    }
+    const { Name, Data } = await Released_Archive ();
+    Zip_Members (Data)
+      .filter (Belongs_Beside_Compiler)
+      .forEach ((Member) =>
+        fs.writeFileSync (path.join (Staging, Member.Name), Unpacked (Member)));
     fs.chmodSync (path.join (Staging, Compiler_Name), 0o755);
     const Version = await Version_Of (path.join (Staging, Compiler_Name));
     if (Version === null)
-      throw new Error ('the downloaded compiler does not answer --version');
+      throw new Error (`the compiler in ${Name} does not answer --version here`);
     fs.rmSync (Home, { recursive: true, force: true });
     fs.renameSync (Staging, Home);
     return { Executable: path.join (Home, Compiler_Name), Version };
@@ -4573,8 +4841,8 @@ const Fetch_Compiler = (Context) =>
   })
   .catch ((Reason) =>
     vscode.window.showErrorMessage (
-      `TurboAda: download failed (${Reason.message}). Set ` +
-      'turboada.downloadBase, or locate a compiler.'));
+      `TurboAda: no compiler was downloaded: ${Reason.message}. Build it ` +
+      'from its source, set turboada.downloadBase, or locate a compiler.'));
 
 const Locate_Compiler = async (Context) => {
   const Chosen = await vscode.window.showOpenDialog (
@@ -4596,43 +4864,79 @@ const Offer_Compiler = (Context) =>
   vscode.window.showInformationMessage (
     'TurboAda: no compiler found in turboada.compilerPath, the workspace, ' +
     'or PATH. Language features need one.',
-    'Download', 'Locate…', 'Not Now')
+    'Download', 'Other Ways…', 'Not Now')
   .then ((Chosen) =>
     Chosen === 'Download' ? Fetch_Compiler (Context)
-    : Chosen === 'Locate…' ? Locate_Compiler (Context)
+    : Chosen === 'Other Ways…' ? Choose_Compiler (Context) ()
     : undefined);
 
+const First_Answering = async (Candidates) => {
+  for (const Candidate of Candidates) {
+    const Version = await Version_Of (Candidate);
+    if (Version !== null) return { Executable: Candidate, Version };
+  }
+  return null;
+};
+
 const Compiler_Settled = async (Context) => {
-  if (Setting_Written ()) {
-    const Named = Compiler_Path ();
-    const Version = await Version_Of (Named);
-    if (Version !== null) return Adopted (Context, Named, Version);
-  }
-  const Local = Workspace_Compiler ();
-  if (Local !== null && fs.existsSync (Local)) {
-    const Version = await Version_Of (Local);
-    if (Version !== null)
-      return Adopted (Context, Local, Version, Scenario_Target ());
-  }
-  const On_Path = await Version_Of (Compiler_Name);
-  if (On_Path !== null) return Adopted (Context, Compiler_Name, On_Path);
+  const Named = Setting_Written () ? await First_Answering ([Compiler_Path ()]) : null;
+  if (Named !== null) return Adopted (Context, Named.Executable, Named.Version);
+  const Local = await First_Answering (Workspace_Compilers ().filter (fs.existsSync));
+  if (Local !== null)
+    return Adopted (Context, Local.Executable, Local.Version, Scenario_Target ());
+  const On_Path = await First_Answering ([Compiler_Name]);
+  if (On_Path !== null) return Adopted (Context, On_Path.Executable, On_Path.Version);
   Known_Compiler = { Path: null, Version: null };
   Terminals_Told (Context, null);
   Show_Compiler ();
   Offer_Compiler (Context);
 };
 
+const Build_Scripts = {
+  windows: () => ['make.bat', ['build', 'windows', Host_Machine]],
+  macos: () => ['make', ['ta']],
+};
+
+const Build_Script = () =>
+  (Build_Scripts[Host_Target] ?? (() => ['make', ['ta', `MACHINE=${Host_Machine}`]])) ();
+
+const Holds_The_Source = () =>
+  ((Folder) =>
+     Folder !== null &&
+     ['turboada.c', 'turboada-runtime.ada'].every ((Name) =>
+       fs.existsSync (path.join (Folder.uri.fsPath, Name))))
+    (Opened_Folder ());
+
+const Built_Compiler = async (Context) => {
+  const [Command, Arguments] = Build_Script ();
+  const Code = await Task_Outcome ((Extra) => Compiler_Task (Source_Folder (), Extra));
+  if (Code !== 0)
+    return void vscode.window.showErrorMessage (
+      `TurboAda: ${[Command, ...Arguments].join (' ')} failed; see the terminal.`);
+  const Built = await First_Answering (Workspace_Compilers ().filter (fs.existsSync));
+  if (Built === null)
+    return void vscode.window.showErrorMessage (
+      `TurboAda: the build left no compiler in ${Machine_Folders.join (' or ')}.`);
+  await Adopted (Context, Built.Executable, Built.Version, Scenario_Target ());
+};
+
 const Compiler_Choices = (Context) => [
   { label: '$(cloud-download) Download the released compiler',
-    detail: 'Fetched from turboada.downloadBase into the extension\'s own ' +
-            'storage, the runtime beside it.',
+    detail: `${Release_Archives.join (' or ')} from turboada.downloadBase, into the ` +
+            'extension\'s own storage with the runtime beside it.',
     Act: () => Fetch_Compiler (Context) },
+  ...(Holds_The_Source ()
+        ? [{ label: '$(tools) Build the compiler from this workspace',
+             detail: `${Build_Script ().flat ().join (' ')}, for this ` +
+                     `${Host_Target} ${Host_Machine} machine.`,
+             Act: () => Built_Compiler (Context) }]
+        : []),
   { label: '$(folder-opened) Locate a compiler…',
     detail: 'Point at a compiler you already have.',
     Act: () => Locate_Compiler (Context) },
   { label: '$(sync) Look again',
-    detail: 'The setting, then bin-<platform> under the workspace, then ' +
-            'PATH.',
+    detail: `The setting, then ${Machine_Folders.join (' and ')} under the ` +
+            'workspace, then PATH.',
     Act: () => Compiler_Settled (Context) },
 ];
 
@@ -4904,7 +5208,7 @@ const Debugger_Command = () =>
 
 const Debug_Adapter_Factory = {
   createDebugAdapterDescriptor: async () => {
-    const Named = Substituted (Configured ('debugAdapterPath', '')).trim ();
+    const Named = Substituted (Configured ('debugAdapterPath')).trim ();
     if (Named !== '') return Adapter_Executable (Named, []);
     const Commanded = Debugger_Command ();
     if (Commanded !== null)
@@ -4965,40 +5269,52 @@ const Debug_Configuration = (Element, Executable) => ({
   program: Executable,
 });
 
-const Debug_Built = (Memory, Output) => async (Element) => {
-  if (!Succeeded (
-        await Sidebar_Build (Memory, Clean_Project, Output) (Element, true)))
-    return null;
+const Program_Of = (Memory, Output, Debug, Verb) => async (Given) => {
+  const Source_Path = Source_Given (Given);
+  if (Active_Project () === null) {
+    if (Source_Path === null) return void Select_Project ();
+    const Executable = await File_Built (Source_Path, Debug);
+    return Executable === null
+      ? undefined
+      : { Executable, Element: { Main: path.basename (Source_Path) },
+          Directory: path.dirname (Executable) };
+  }
+  const Element = await Chosen_Main (Given, `${Verb} Main`);
+  if (Element === null) return void Told_Cannot (Verb.toLowerCase (), 'The project declares no Main.');
+  if (Element === undefined) return undefined;
+  if (!Succeeded (await Sidebar_Build (Memory, Clean_Project, Output) (Element, Debug)))
+    return undefined;
   const Executable = Sidebar_Executable (Element.Given, Element.Main);
-  if (Executable !== null) return Debug_Configuration (Element, Executable);
-  Told_Cannot ('debug', 'The project names no Exec_Dir.');
-  return null;
+  return Executable === null
+    ? void Told_Cannot (Verb.toLowerCase (), 'The project names no Exec_Dir.')
+    : { Executable, Element, Directory: undefined };
 };
+
+const Debug_Built = (Memory, Output) => async (Element) =>
+  ((Program) =>
+     (Program === undefined ? null : Debug_Configuration (Program.Element, Program.Executable)))
+    (await Program_Of (Memory, Output, true, 'Debug') (Element));
 
 const Debug_Started = (Configuration) =>
   vscode.debug.startDebugging (
     Opened_Folder () ?? undefined,
     { ...Configuration, [Debug_Prebuilt]: true });
 
-const Debug_File = async (Source_Path) =>
-  ((Executable) =>
-     Executable === null
-       ? undefined
-       : Debug_Started (Debug_Configuration (
-           { Main: path.basename (Source_Path) }, Executable)))
-    (await File_Built (Source_Path, true));
+const Launches = [
+  { Command: 'turboada.runMain', Verb: 'Run', Debug: false,
+    Act: ({ Executable, Directory }) => Run_In_A_Terminal ([Executable], Directory) },
+  { Command: 'turboada.debugMain', Verb: 'Debug', Debug: true,
+    Act: ({ Executable, Element }) => Debug_Started (Debug_Configuration (Element, Executable)) },
+  { Command: 'turboada.debugMainWithProgress', Verb: 'Debug', Debug: true,
+    Act: ({ Executable, Element }) => Debug_Started (Debug_Configuration (Element, Executable)) },
+  { Command: 'turboada.debugInTerminal', Verb: 'Debug', Debug: true,
+    Act: ({ Executable, Directory }) =>
+      Run_In_A_Terminal ([Compiler_Path (), '--debug', Executable], Directory) },
+];
 
-const Debug_Main = (Memory, Output) => async (Given) => {
-  const Source_Path = Source_Given (Given);
-  if (Active_Project () === null)
-    return Source_Path === null ? Select_Project () : Debug_File (Source_Path);
-  const Element = await Chosen_Main (Given, 'Debug Main');
-  if (Element === null)
-    return Told_Cannot ('debug', 'The project declares no Main.');
-  if (Element === undefined) return;
-  const Configuration = await Debug_Built (Memory, Output) (Element);
-  if (Configuration !== null) Debug_Started (Configuration);
-};
+const Launched = (Memory, Output, { Verb, Debug, Act }) => async (Given) =>
+  ((Program) => (Program === undefined ? undefined : Act (Program)))
+    (await Program_Of (Memory, Output, Debug, Verb) (Given));
 
 const Debug_Empty = (Given) =>
   Given.type === undefined && Given.request === undefined &&
@@ -5046,15 +5362,13 @@ const Debug_Provider = (Memory, Output) => ({
   },
 });
 
-const Debug_Registration = (Memory, Output) =>
+const Launch_Registration = (Memory, Output) =>
   [vscode.debug.registerDebugAdapterDescriptorFactory (
      Debug_Type, Debug_Adapter_Factory),
    vscode.debug.registerDebugConfigurationProvider (
      Debug_Type, Debug_Provider (Memory, Output)),
-   vscode.commands.registerCommand ('turboada.debugMain',
-     Debug_Main (Memory, Output)),
-   vscode.commands.registerCommand ('turboada.debugMainWithProgress',
-     Debug_Main (Memory, Output))];
+   ...Launches.map ((Launch) =>
+     vscode.commands.registerCommand (Launch.Command, Launched (Memory, Output, Launch)))];
 
 const Ada_Tasks_View = 'turboada.tasksView';
 
@@ -5150,7 +5464,7 @@ const activate = (Context) => {
   Build_Item = vscode.window.createStatusBarItem (
     vscode.StatusBarAlignment.Left, 50);
   Trace_Channel = Output;
-  Tracing = Configured ('trace.server', 'off');
+  Tracing = Configured ('trace.server');
 
   const Read_The_Project = () =>
     Project_Refresh (Complaints)
@@ -5187,18 +5501,19 @@ const activate = (Context) => {
     vscode.workspace.onDidOpenTextDocument (On_Ada (Did_Open)),
     vscode.workspace.onDidChangeTextDocument (Settles_Down (Did_Change)),
     vscode.workspace.onDidCloseTextDocument (On_Ada (Did_Close)),
-    vscode.workspace.onDidSaveTextDocument (On_Ada (Did_Change)),
+    vscode.workspace.onDidSaveTextDocument (On_Ada (Did_Save)),
+    ...Watched_Sources (),
     vscode.workspace.onDidChangeConfiguration ((Change) => {
-      Tracing = Configured ('trace.server', 'off');
+      Tracing = Configured ('trace.server');
       if (Touches_The_Project (Change)) return void Reload ();
       if (Touches_The_Server (Change)) Restart (Diagnostics, Output, Status);
     }),
     Watched_Folders (Reload_Soon),
     ...Watched_Projects (Reload_Soon),
     vscode.commands.registerCommand ('turboada.build',
-                                     Run_On_The_Active_File (Build_Task)),
+                                     Run_On_A_File (Build_Task)),
     vscode.commands.registerCommand ('turboada.check',
-                                     Run_On_The_Active_File (Check_Task)),
+                                     Run_On_A_File (Check_Task)),
     vscode.commands.registerCommand ('turboada.selectProject', Select_Project),
     vscode.commands.registerCommand ('turboada.setScenario', Set_Scenario),
     vscode.commands.registerCommand (
@@ -5217,7 +5532,7 @@ const activate = (Context) => {
     vscode.tasks.registerTaskProvider ('turboada', Task_Provider),
     ...Sidebar_Registration (Context.workspaceState, Output,
                              Read_The_Project),
-    ...Debug_Registration (Context.workspaceState, Output),
+    ...Launch_Registration (Context.workspaceState, Output),
     ...Ada_Tasks_Registration (),
     ...Bootstrap_Registration (Context),
     ...Scaffold_Registration (Context),
@@ -5225,7 +5540,7 @@ const activate = (Context) => {
     ...Manual_Registration (Context.extensionPath),
     ...Reformat_Registration (Context.extensionPath),
     ...Suggestion_Registration (Context.extensionPath),
-    ...On_Type_Registration ());
+    ...Vocabulary_Registration ());
 };
 
 const deactivate = Stop;
@@ -5234,7 +5549,7 @@ module.exports = { activate, deactivate };
 
 </script>
 
-<script id="readme-tables.js" type="text/javascript">
+<script id="fold-tables.js" type="text/javascript">
 #!/usr/bin/env node
 'use strict';
 
@@ -5242,12 +5557,272 @@ const fs = require ('fs');
 const path = require ('path');
 
 const Root = process.argv[2] ?? __dirname;
+const Compiler_Source = process.argv[3] ?? 'turboada.h';
 
-const Read = (Name) =>
-  JSON.parse (fs.readFileSync (path.join (Root, Name), 'utf8'));
+const Refused = (Why) => {
+  console.error (Why);
+  process.exit (1);
+};
 
-const Manifest = Read ('package.json');
-const Snippets = Read ('snippets.json');
+const Read_Text = (Name) => fs.readFileSync (path.join (Root, Name), 'utf8');
+
+const Read_Json = (Name) => JSON.parse (Read_Text (Name));
+
+const Source = fs.readFileSync (Compiler_Source, 'utf8');
+
+const Macro_Of = (List) =>
+  ((Match) =>
+     (Match === null
+        ? Refused (`${Compiler_Source} no longer defines ${List}`)
+        : { Markers: Match[1].split (',').map ((Marker) => Marker.trim ()),
+            Body: Match[2].replace (/\\\n/g, '\n') }))
+    (new RegExp (`^#define ${List}\\(([^)]*)\\)((?:.*\\\\\\n)*.*)`, 'm')
+       .exec (Source));
+
+const C_Tokens = /"(?:[^"\\]|\\.)*"|[A-Za-z_]\w*|[(),]|[^\s(),"A-Za-z_]+/g;
+
+const Rows_Of = (List) => {
+  const { Markers, Body } = Macro_Of (List);
+  const Tokens = Body.match (C_Tokens) ?? [];
+  const Rows = [];
+  for (let At = 0; At < Tokens.length; At++) {
+    if (!Markers.includes (Tokens[At]) || Tokens[At + 1] !== '(') continue;
+    const Row = { Marker: Tokens[At], Arguments: [[]] };
+    let Depth = 0;
+    for (At += 2; At < Tokens.length; At++) {
+      const Token = Tokens[At];
+      if (Token === ')' && Depth === 0) break;
+      if (Token === ',' && Depth === 0) {
+        Row.Arguments.push ([]);
+        continue;
+      }
+      if (Token === '(') Depth++;
+      if (Token === ')') Depth--;
+      Row.Arguments[Row.Arguments.length - 1].push (Token);
+    }
+    Rows.push (Row);
+  }
+  if (Rows.length === 0) Refused (`${List} in ${Compiler_Source} has no rows`);
+  return Rows;
+};
+
+const Literal_Of = (Argument) =>
+  Argument.filter ((Token) => Token.startsWith ('"'))
+          .map ((Token) => JSON.parse (Token))
+          .join ('');
+
+const Named_In = (List, Prefix) =>
+  Rows_Of (List).map (({ Arguments }) => Arguments[0][0].slice ((Prefix ?? '').length));
+
+const Lower_Case = (Word) => Word.toLowerCase ();
+
+const Mixed_Case = (Word) =>
+  Word.toLowerCase ().replace (/(^|_)([a-z])/g,
+                               (Whole, Joint, Letter) => Joint + Letter.toUpperCase ());
+
+const Reserved_Words =
+  Rows_Of ('TOKEN_KIND_LIST')
+    .filter (({ Marker, Arguments }) =>
+       Marker === 'W' && (Arguments[1] ?? []).includes ('TOKEN_CLASS_RESERVED_WORD'))
+    .map (({ Arguments }) => Arguments[0][0]);
+
+const Aspects = [...Named_In ('ASPECT_KIND_LIST'), ...Named_In ('ASPECT_ALIAS_LIST')];
+
+const Pragmas =
+  Rows_Of ('PRAGMA_LIST')
+    .filter (({ Arguments }) => Arguments[1][0] !== 'ASPECT_PRODUCT')
+    .map (({ Arguments }) => Arguments[0][0]);
+
+const Switch_Of = (Class) => Class.toLowerCase ().replace (/_/g, '-');
+
+const Warning_Switches =
+  Object.fromEntries (Named_In ('WARNING_CLASS_TABLE').map ((Class) =>
+    [Switch_Of (Class),
+     { type: 'boolean', default: true,
+       description: `-W${Switch_Of (Class)}, or -Wno-${Switch_Of (Class)} when off.` }]));
+
+const Project_Reserved_Words =
+  [...Named_In ('PROJECT_GPR_RESERVED_LIST', 'TK_'),
+   ...Named_In ('PROJECT_GPR_WORD_LIST', 'GPR_WORD_')];
+
+const Project_Qualifiers =
+  [...new Set (Named_In ('PROJECT_QUALIFIER_LIST', 'PROJECT_')
+                 .flatMap ((Qualifier) => Qualifier.split ('_')))];
+
+const Defined_Text = (Constant) =>
+  ((Match) =>
+     (Match === null ? Refused (`${Compiler_Source} no longer defines ${Constant}`)
+                     : JSON.parse (Match[1])))
+    (new RegExp (`^#define ${Constant}\\s+("[^"]*")`, 'm').exec (Source));
+
+const Binding_Spellings =
+  ((Bindings) =>
+     new Map ([...Bindings.matchAll (/^package ([A-Za-z]\w*) is/gm)]
+                .map (([, Name]) => [Name.toUpperCase (), Name])))
+    (fs.readFileSync (path.join (path.dirname (Compiler_Source),
+                                 Defined_Text ('APIS_RUNTIME_LIBRARY_FILE_NAME')),
+                      'utf8'));
+
+const Bindings =
+  Rows_Of ('API_LIBRARY_ROOT_LIST')
+    .map (({ Arguments }) => Literal_Of (Arguments[0]))
+    .map ((Root) => `\`${Binding_Spellings.get (Root) ?? Mixed_Case (Root)}\``);
+
+const Library_Text = (File) => {
+  try {
+    return fs.readFileSync (path.join (path.dirname (Compiler_Source), File), 'utf8');
+  } catch {
+    return Refused (`${File} is not beside ${Compiler_Source}`);
+  }
+};
+
+const Library_Texts =
+  Rows_Of ('RUNTIME_LIBRARY_LIST')
+    .map (({ Arguments }) => Library_Text (Defined_Text (Arguments[1][0])));
+
+const Library_Unit =
+  /^(?:private\s+)?(?:generic\s+)?(?:package|procedure|function)\s+(?!body\b)([A-Za-z][\w.]*)/gm;
+
+const Library_Renaming =
+  /^(?:generic\s+)?package\s+([A-Za-z][\w.]*)\s+renames\s+([A-Za-z][\w.]*)\s*;/gm;
+
+const Declared_Units =
+  Library_Texts.flatMap ((Text) => [...Text.matchAll (Library_Unit)].map (([, Name]) => Name));
+
+const Renamed_Parents =
+  new Map (Library_Texts.flatMap ((Text) =>
+    [...Text.matchAll (Library_Renaming)].map (([, Name, Renamed]) =>
+      [Renamed.replace (/^Standard\./i, '').toUpperCase (), Name])));
+
+const Parents_Of = (Name) =>
+  Name.split ('.').map ((Part, At, Parts) => Parts.slice (0, Parts.length - At).join ('.'));
+
+const Spelled_Unit = (Name) =>
+  ((Parent) =>
+     (Parent === undefined
+        ? Name
+        : Renamed_Parents.get (Parent.toUpperCase ()) + Name.slice (Parent.length)))
+    (Parents_Of (Name).find ((Parent) => Renamed_Parents.has (Parent.toUpperCase ())));
+
+const Root_Of = (Name) => Name.split ('.')[0].toUpperCase ();
+
+const Roots_In = (List) => Rows_Of (List).map (({ Arguments }) => Literal_Of (Arguments[0]));
+
+const Api_Roots = Roots_In ('API_LIBRARY_ROOT_LIST');
+
+const Later_Roots = Roots_In ('LATER_ROOT_UNIT_LIST');
+
+const Later_Units =
+  [...new Map (Declared_Units
+                 .filter ((Name) => !Api_Roots.includes (Root_Of (Name)))
+                 .map (Spelled_Unit)
+                 .filter ((Name) => Name.includes ('.') && Later_Roots.includes (Root_Of (Name)))
+                 .map ((Name) => [Name.toUpperCase (), Name])).values ()]
+    .sort ((Left, Right) => Left.toUpperCase () < Right.toUpperCase () ? -1 : 1);
+
+if (Later_Units.length === 0)
+  Refused (`the library files beside ${Compiler_Source} declare no child of ` +
+           Later_Roots.join (', '));
+
+const Units_Listed = (Units) => Units.map ((Unit) => `- \`${Unit}\``).join ('\n');
+
+const Unprovided_Children =
+  Rows_Of ('UNPROVIDED_CHILDREN_LIST').map (({ Arguments }) =>
+    `- \`${Literal_Of (Arguments[0])}\`: ${Literal_Of (Arguments[1])}`);
+
+const Numbered_Heading = /^#{2,6}\s+((?:[0-9]+|[A-F])(?:\.[0-9]+)*)\.?\s/gm;
+
+const Extension_Callout = /^> \*\*Extension — ([^*]+)\*\*/gm;
+
+const Extensions_In = (Manual) =>
+  ((Headings) =>
+     [...Manual.matchAll (Extension_Callout)].map ((Callout) => ({
+       Clause: Headings.filter (({ index }) => index < Callout.index).pop ()?.[1] ?? '',
+       Title: Callout[1].replace (/\s*\n>\s*/g, ' ')
+                        .replace (/\s*\([^()]*-ada83[^()]*\)\.?\s*$/, '')
+                        .replace (/\.$/, ''),
+     })))
+    ([...Manual.matchAll (Numbered_Heading)]);
+
+const Extensions_Listed = () => {
+  try {
+    return Extensions_In (Read_Text ('turboada-manual.md'))
+      .map (({ Clause, Title }) => `- ${Title} (${Clause})`)
+      .join ('\n');
+  } catch {
+    return '- every construct an Extension callout of the manual describes';
+  }
+};
+
+const Manifest = Read_Json ('package.json');
+
+const Version_Field = (Field) =>
+  (Source.match (new RegExp (`^#define TURBOADA_VERSION_${Field}\\s+(\\d+)`, 'm'))
+   ?? Refused (`turboada.h defines no TURBOADA_VERSION_${Field}`))[1];
+
+const Compiler_Version = `${Version_Field ('MAJOR')}.${Version_Field ('MINOR')}.0`;
+
+const Facts = {
+  'name': Manifest.name,
+  'display name': Manifest.displayName,
+  'publisher': Manifest.publisher,
+  'version': Compiler_Version,
+  'description': Manifest.description,
+  'keywords': Manifest.keywords.join (','),
+  'categories': Manifest.categories.join (','),
+  'engine': Manifest.engines.vscode,
+  'reserved words': Reserved_Words.map (Lower_Case),
+  'aspect marks': Aspects.map (Mixed_Case),
+  'attributes': Named_In ('ATTRIBUTE_KIND_LIST').map (Mixed_Case),
+  'pragmas': Pragmas.map (Mixed_Case),
+  'warning switches': Warning_Switches,
+  'checks': Named_In ('SUPPRESSIBLE_CHECK_LIST').map ((Check) => `${Check.toLowerCase ()}_check`),
+  'project reserved words': Project_Reserved_Words.map (Lower_Case),
+  'project qualifiers': Project_Qualifiers.map (Lower_Case),
+  'project builtins': Named_In ('PROJECT_GPR_BUILTIN_LIST', 'GPR_BUILTIN_').map (Lower_Case),
+  'later units': Units_Listed (Later_Units),
+  'unprovided children': Unprovided_Children.join ('\n'),
+  'extensions': Extensions_Listed (),
+  'bindings': `${Bindings.slice (0, -1).join (', ')} and ${Bindings[Bindings.length - 1]}`,
+};
+
+const Fact_Named = (Name) =>
+  Facts[Name] ?? Refused (`no fact is named {{${Name}}}`);
+
+const Spelled_Fact = (Name) =>
+  ((Fact) => (Array.isArray (Fact) ? Fact.join ('|') : String (Fact)))
+    (Fact_Named (Name));
+
+const Slot = /\{\{([a-z ]+)\}\}/g;
+
+const Slot_Formats = {
+  '.json': (Text) =>
+    Text.replace (/"\{\{([a-z ]+)\}\}"/g, (Whole, Name) => JSON.stringify (Fact_Named (Name)))
+        .replace (Slot, (Whole, Name) => JSON.stringify (Spelled_Fact (Name)).slice (1, -1)),
+  '.md': (Text) => Text.replace (Slot, (Whole, Name) => Spelled_Fact (Name)),
+  '.vsixmanifest': (Text) =>
+    Text.replace (Slot, (Whole, Name) =>
+      Spelled_Fact (Name).replace (/&/g, '&amp;').replace (/</g, '&lt;')
+                         .replace (/>/g, '&gt;')),
+};
+
+const Parts_Under = (Folder) =>
+  fs.readdirSync (Folder, { withFileTypes: true }).flatMap ((Entry) =>
+    Entry.isDirectory () ? Parts_Under (path.join (Folder, Entry.name))
+                         : [path.join (Folder, Entry.name)]);
+
+[...Parts_Under (Root), path.join (Root, '..', 'extension.vsixmanifest')]
+  .filter ((Part) => Slot_Formats[path.extname (Part)] !== undefined &&
+                     fs.existsSync (Part) &&
+                     path.basename (Part) !== 'turboada-manual.md')
+  .forEach ((Part) =>
+    ((Before) =>
+       ((After) => { if (After !== Before) fs.writeFileSync (Part, After); })
+         (Slot_Formats[path.extname (Part)] (Before)))
+      (fs.readFileSync (Part, 'utf8')));
+
+const Painted = Read_Json ('package.json');
+const Snippets = Read_Json ('snippets.json');
 
 const Cell = (Text) =>
   String (Text).replace (/\|/g, '\\|').replace (/\s*\r?\n\s*/g, ' ');
@@ -5262,23 +5837,25 @@ const Table = (Head, Rows) =>
    ...Rows.map ((Row) => `| ${Row.map (Cell).join (' | ')} |`)].join ('\n');
 
 const Keys_For = (Command) =>
-  (Manifest.contributes.keybindings ?? [])
+  (Painted.contributes.keybindings ?? [])
     .filter ((Bound) => Bound.command === Command)
     .map (({ key, mac }) =>
       (mac === undefined ? `\`${key}\`` : `\`${key}\` / \`${mac}\``))
     .join (', ');
 
 const Shown_Default = (Given) =>
-  Given === undefined || Given === '' ? '' : `\`${JSON.stringify (Given)}\``;
+  Given === undefined || Given === '' ||
+  (typeof Given === 'object' && Object.keys (Given).length === 0 && !Array.isArray (Given))
+    ? '' : `\`${JSON.stringify (Given)}\``;
 
 const Tables = {
   commands: Table (['Command', 'Keys', 'Identifier'],
-    Manifest.contributes.commands.map ((Command) =>
+    Painted.contributes.commands.map ((Command) =>
       [`${Command.category}: ${Command.title}`,
        Keys_For (Command.command),
        `\`${Command.command}\``])),
   settings: Table (['Setting', 'Default', 'What it does'],
-    Object.entries (Manifest.contributes.configuration.properties)
+    Object.entries (Painted.contributes.configuration.properties)
       .map (([Name, About]) =>
         [`\`${Name}\``,
          Shown_Default (About.default),
@@ -5300,22 +5877,147 @@ Object.entries (Tables).forEach (([Name, Body]) => {
   Readme = Readme.replace (Marked, `$1\n${Body}\n$2`);
 });
 
-if (Missing.length > 0) {
-  console.error (`README.md lost its generated markers: ${Missing.join (', ')}`);
-  process.exit (1);
-}
+if (Missing.length > 0)
+  Refused (`README.md lost its generated markers: ${Missing.join (', ')}`);
 
 fs.writeFileSync (Readme_Path, Readme);
-console.log ('README tables regenerated from the manifest');
+console.log (`the compiler's tables and the manifest folded into ${Root}`);
 </script>
 
 <script id="CHANGELOG.md" type="text/markdown">
 # Changelog
 
-Every user-visible change, newest first. The version is the extension's
-own; the compiler versions independently and answers `--version`.
+Every user-visible change, newest first. The version is the compiler's:
+the extension is packed with the version `ta --version` answers
+(`TURBOADA_VERSION_MAJOR` and `_MINOR` of `turboada.h`, with a patch number
+of 0), so this extension is {{version}}. The entries below 1.7.0 carry the
+numbers the extension had while it counted its own versions.
 
-## Unreleased
+## 1.7.0
+
+The extension takes the compiler's version: one number names the compiler,
+its release and this extension.
+
+The chat instructions list the predefined units from where the compiler
+keeps them now, the runtime library files that ship beside it, read by the
+compiler's own rule for finding a unit there; a child of a renamed unit is
+listed under the name programs write (`Ada.Calendar.Time_Zones`). The
+units the compiler refuses are the parents it has a word about, in its own
+words. The per-unit notes are gone with the table that held them.
+
+## 1.3.0
+
+The three language modes, and the language the compiler has grown into:
+
+- `turboada.languageMode` chooses the language by the names the manual
+  gives its three modes: **default** (every construct the manual
+  describes, with the relaxations its section 1.1.2 lists), **original**
+  (`-ada83`, ANSI/MIL-STD-1815A alone) and **strict** (`-ada22`, ISO/IEC
+  8652:2023 held as written). Until now the only choice was the default
+  or `-ada83`. The mode reaches the language server, Build and Check,
+  project builds, the compile check behind Format and Suggest A Fix, and
+  the build a debug session starts from.
+- `turboada.languageExtensions` is deprecated. Off, it still selects the
+  original mode wherever `turboada.languageMode` is not set, so a
+  workspace that turned it off keeps building as before.
+- The compiler now has tagged types, and the extension says so
+  everywhere it used to say the opposite: the description, the README,
+  the walkthrough, the manual search tool and the chat instructions,
+  which told assistants never to write `tagged`, `'Class`, `abstract` or
+  `interface`. The instructions now describe what is there (type
+  extensions, class-wide types and dispatching, abstract types,
+  interfaces, task and protected types behind interfaces, contracts and
+  invariants, controlled types on `Ada.Finalization`, storage pools) and
+  what is not (the distributed systems and high integrity annexes,
+  `Ada.Execution_Time`, a requeue or a timed, conditional or selective
+  entry call through an interface).
+- New snippets: a tagged type and a type extension, an interface and a
+  type that implements it, an overriding primitive, a class-wide
+  operation, an abstract type, class-wide contracts, a type invariant, a
+  generic with a formal derived type and one with a formal package, a
+  protected type and a task type behind an interface, and a controlled
+  type with all three operations (`controlled` now derives from
+  `Ada.Finalization.Controlled` and marks its operations `overriding`).
+
+Diagnostics:
+
+- A note the compiler attaches to an error or a warning of a project
+  file (`note:` lines after it) is shown as that diagnostic's related
+  information, with its own place, instead of as a separate entry in the
+  Problems panel.
+- A message the compiler reports twice at one place in one run is shown
+  once, in a source file and in a project file.
+- Completion offers check names in `pragma Unsuppress` as it does in
+  `pragma Suppress`, keeps offering aspects after `Pre'Class` or
+  `Post'Class`, and no longer offers them after the `with` of a record
+  extension (`new Parent with`) or of an extension aggregate.
+
+## 1.2.0
+
+The language as the compiler knows it today, read from the compiler
+itself:
+
+- Packing the extension folds the compiler's own tables into it: the
+  grammar's reserved words, aspect marks and pragmas, the attributes,
+  aspects, pragmas and check names completion offers, and the `.gpr`
+  grammar's reserved words, qualifiers and built-in functions. A word the
+  compiler gains reaches the editor with the next build of the extension,
+  and nothing is copied by hand. A pragma the compiler does not know, and
+  would ignore, is no longer coloured as one.
+- The chat instructions, and the dialect the Format and Suggest Fix
+  prompts name, list every construct the manual describes in an Extension
+  callout, with its clause, and every predefined unit the compiler has or
+  lacks, with what each one leaves out. They no longer say that
+  `Ada.Strings`, `Ada.Characters` or `Ada.Containers` are missing.
+- The grammar highlights declare, case and raise expressions, delta and
+  `[ ]` aggregates, iterated component associations, `@`, `requeue`,
+  `delay until`, `limited with` and `private with`, `Static_Predicate`,
+  `Dynamic_Predicate` and every other aspect, user-defined literal
+  aspects, and aspect specifications that begin a line. Predefined names
+  take their colour from the compiler's semantic tokens, now on for Ada
+  files under every theme, instead of from a list in the grammar.
+- The language configuration's case-insensitive patterns were written in
+  a form the editor rejects, so indentation as you type never worked:
+  they now use the editor's own flags, `[ ]` pairs like `( )`, and the
+  extension's own reindenter and `turboada.formatOnType` are gone.
+- New snippets: case, declare and raise expressions, delta and iterated
+  aggregates, modular and access-to-subprogram types, null procedures,
+  extended returns, child packages, subunits, `requeue`, `delay until`,
+  the asynchronous select, user-defined literals and
+  `pragma Dynamic_Library`.
+- The `.vsix` manifest takes its version, description, tags and engine
+  from `package.json`.
+
+The compiler's own options and machines:
+
+- The download fetches the release archive built for this computer,
+  `bin-<target>-<machine>.zip` from the latest release, or from a release
+  packed before archives named their machine, `bin-<target>.zip` when that
+  archive carried this machine; otherwise it says that the latest release
+  has no package for this machine. It no longer asks for files from the
+  repository that no build publishes any more, and it unpacks the
+  compiler, its runtimes and the libraries beside it.
+- Choose Compiler builds the compiler from a workspace that holds its
+  source, with `make ta MACHINE=<this machine>` or `make.bat build windows
+  <machine>`, and the extension finds a compiler in `bin-<target>-<machine>/`
+  as well as `bin-<target>/`.
+- New settings reach every build: `turboada.target` (`--target`, any
+  triple the compiler knows), `turboada.freestanding`,
+  `turboada.optimization`, `turboada.debugInformation` (`-g` or `-ggdb`),
+  `turboada.suppressedChecks` (`--suppress`), `turboada.ignoreAssertions`
+  and `turboada.warnings` (`-W` and `-Wno-` for each class), the checks and
+  warning classes listed from the compiler's own tables.
+- **Debug Main in Terminal** builds a main with debug information and runs
+  it under `ta --debug`. A debug configuration can attach to a running
+  process and give the program an environment.
+- Build, Build Main and Plan above a main act on that main's file. Check
+  File writes its IR to a scratch file, not to the terminal. The language
+  server hears of saves as saves and of Ada files changed on disk, so
+  answers about other units follow a checkout. Every setting's default
+  lives in the manifest alone.
+- `turboada.languageExtensions` calls its off position by the compiler's
+  name for it, strict mode, and every link names the repository by its
+  new name, `AdaDoom3/TurboAda`.
 
 Project files of both formats, everywhere the extension reads them:
 
@@ -5489,105 +6191,98 @@ Standing alone:
 <script id="turboada.instructions.md" type="text/markdown">
 ---
 name: TurboAda
-description: The dialect of Ada these files are written in, what it lacks, and where to look it up.
+description: The dialect of Ada these files are written in, its three modes, what it lacks, and where to look it up.
 ---
 
-These files are Ada 83 (ANSI/MIL-STD-1815A) as the `ta` compiler takes it,
-and by default the compiler also admits a set of later constructs. Write
-them wherever they make the code clearer:
+These files are Ada as the `ta` compiler takes it: Ada 83 (ANSI/MIL-STD-1815A)
+and, by default, the later constructs its manual describes in an Extension
+callout, up to Ada 2022 (ISO/IEC 8652:2023), each listed here with the clause
+to read it in:
 
-- protected types and objects, entries and barriers, task discriminants, and
-  a timed or conditional call to a protected entry
-  (`select Obj.E; or delay 0.1; end select;`);
-- controlled types (`Ada.Finalization`), without tagged types;
-- child units, public and private, and a context-clause `use` that stands
-  for its `with`;
-- general and anonymous access types, `aliased`, `'Access`, access
-  discriminants, `not null`, and access-to-subprogram types;
-- modular types;
-- if, case and quantified expressions, expression functions and null
-  procedures;
-- the `Pre`, `Post` and `Predicate` aspects, and `pragma Assert`; `Pre` and
-  `Post` on an entry too, `Pre` evaluated where the call is made, before it
-  is queued, and `Post` where the accept statement or entry body completes;
-- user-defined literals, indexing and iteration (`String_Literal`,
-  `Constant_Indexing`, `Variable_Indexing`, `Iterable`);
-- `for ... of` loops, `continue`, `raise ... with`, and `Ada.Exceptions`;
-- private extensions (`is new P with private`), `requeue` out of an entry
-  body or an accept statement to an entry of any task or protected object,
-  or to one member of a family, with or without `with abort`, and `delay
-  until`;
-- streams (`'Read`, `'Write`, `Stream_Size`, `Ada.Streams.Stream_IO`);
-- `Atomic` and `Volatile`, and defaults for generic formals; `Atomic` may
-  name a protected type, whose action is indivisible already;
-- `Interfaces`, `Interfaces.C` and `Interfaces.C.Strings`, and
-  `pragma Dynamic_Library ("libz.so.1", "zlib1.dll", ...)` in a package, which
-  binds its imports at their first use from those libraries instead of at
-  link time; the units `SDL`, `OpenAL`, `Vulkan`, `OpenGL`, `DirectX`, `Zlib`,
-  `Opus` and `Metal` are such bindings, with the C names kept
-  (`SDL_Init`, `vkCreateInstance`, `glDrawArrays`).
+{{extensions}}
 
-Never write what the compiler does not have:
+Write those constructs wherever they make the code clearer. Tagged types are
+part of the language here: type extensions and private extensions,
+class-wide types and dispatching, abstract types and subprograms, interfaces
+and progenitors, `Ada.Tags` and the dispatching constructor, extension
+aggregates, overriding indicators, prefixed calls, task and protected types
+that implement interfaces, contracts (`Pre`, `Post`, their `'Class` forms,
+`'Old`, `'Result`, type invariants, subtype predicates), controlled types
+derived from `Ada.Finalization`, and storage pools.
 
-- tagged types, or anything that dispatches: no `tagged`, `'Class`,
-  `abstract`, `interface`, `synchronized` or extension aggregate;
-- `Ada.Containers`, `Ada.Strings`, `Ada.Characters.Handling`,
-  `Ada.Numerics` or `Ada.Real_Time`, none of which exists here.
+Never write what the compiler does not have: anything of the distributed
+systems annex (`pragma Remote_Call_Interface`, `Shared_Passive`,
+`Remote_Types`) or of the high integrity annex (`pragma Normalize_Scalars`,
+`Reviewable`, `Inspection_Point`); `Ada.Execution_Time`,
+`Ada.Synchronous_Barriers`, dispatching domains and `pragma CPU`; a requeue,
+or a timed, conditional or selective entry call, through an interface; a
+class-wide object that holds a protected object; the aspect or attribute
+`External_Tag`; the conventions `Fortran` and `COBOL`.
 
-The predefined packages are `Standard`, `System`, `Text_IO` with its
-`Integer_IO`, `Modular_IO`, `Float_IO`, `Fixed_IO` and `Enumeration_IO`,
-`Sequential_IO`, `Direct_IO`, `IO_Exceptions`, `Calendar`, `Low_Level_IO`,
-`Machine_Code`, `Unchecked_Conversion` and `Unchecked_Deallocation`, also
-reachable under their `Ada.` names, beside `Ada.Finalization`, `Ada.Streams`,
-`Ada.Exceptions`, `Ada.Assertions` and `Ada.Command_Line`, with `Interfaces`,
-`Interfaces.C` and `Interfaces.C.Strings`, and the API units `SDL`, `OpenAL`,
-`Vulkan`, `OpenGL`, `DirectX`, `Zlib`, `Opus` and `Metal`.
+The default mode relaxes some legality rules of the standard, which the
+manual lists in 1.1.2: a use clause that names a package no with clause
+mentions, `use all Package`, a derived tagged type with no extension part,
+`X'Tag` of a specific object, a prefixed call on an untagged object, a body
+that does not freeze, and the others in that table. If the project is built
+with `-ada22` (the setting `turboada.languageMode` at strict), use none of
+them.
 
-If the project is built with `-ada83` (the setting `turboada.languageExtensions`
-off), none of the later constructs belongs in these files: write Ada 83 as
-the 1983 standard defines it.
+The predefined units are the Ada 83 ones, `Standard`, `System`, `Text_IO`
+with its `Integer_IO`, `Modular_IO`, `Float_IO`, `Fixed_IO` and
+`Enumeration_IO`, `Sequential_IO`, `Direct_IO`, `IO_Exceptions`, `Calendar`,
+`Low_Level_IO`, `Machine_Code`, `Unchecked_Conversion` and
+`Unchecked_Deallocation`, also reachable under their `Ada.` names, then
+`Interfaces`, and these later ones, each a unit of the library files that
+ship beside the compiler:
+
+{{later units}}
+
+A child of a predefined unit that is not in that list does not exist here.
+The compiler refuses it by name, and of these parents it says more:
+
+{{unprovided children}}
+
+A package can bind its imports at run time with
+`pragma Dynamic_Library ("libz.so.1", "zlib1.dll", ...)`, and the units
+{{bindings}} are such bindings, with the C names kept (`SDL_Init`,
+`vkCreateInstance`, `glDrawArrays`).
+
+If the project is built with `-ada83` (the setting `turboada.languageMode` at
+original, or the deprecated `turboada.languageExtensions` off), none of the
+later constructs belongs in these files: write Ada 83 as the 1983 standard
+defines it.
 
 When legality is in question at all, read the manual with the
-`search_turboada_manual` tool (`#turboadaManual`) instead of recalling modern Ada.
-Every construct admitted beyond 1983 is described in an Extension callout in
-the clause it extends.
+`search_turboada_manual` tool (`#turboadaManual`) instead of recalling a later
+Ada: ask for the clause named above, or for the words in question.
 </script>
 
 <script id="language-configuration.json" type="application/json">
 {
   "comments": { "lineComment": "--" },
-  "brackets": [["(", ")"]],
+  "brackets": [["(", ")"], ["[", "]"]],
+  "colorizedBracketPairs": [["(", ")"], ["[", "]"]],
   "autoClosingPairs": [
     { "open": "(", "close": ")", "notIn": ["string", "comment"] },
+    { "open": "[", "close": "]", "notIn": ["string", "comment"] },
     { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
   ],
-  "autoCloseBefore": ";:.,=}) \n\t",
-  "surroundingPairs": [["(", ")"], ["\"", "\""]],
+  "autoCloseBefore": ";:.,=)] \n\t",
+  "surroundingPairs": [["(", ")"], ["[", "]"], ["\"", "\""]],
   "wordPattern": "[A-Za-z][A-Za-z0-9_]*",
-  "folding": {
-    "offSide": false,
-    "markers": {
-      "start": "(?i)^\\s*(?:.*\\b(?:is|then|loop|record|declare|select|begin)\\s*|.*\\bbegin\\b.*)$",
-      "end": "(?i)^\\s*end\\b"
-    }
-  },
   "onEnterRules": [
     {
       "beforeText": "^\\s*--.*$",
       "action": { "indent": "none", "appendText": "-- " }
     },
     {
-      "beforeText": "(?i)^\\s*.*\\b(is|then|loop|record|declare|select|begin|else|do)\\s*$",
-      "action": { "indent": "indent" }
-    },
-    {
-      "beforeText": "(?i)^\\s*end\\b.*;\\s*$",
+      "beforeText": { "pattern": "^\\s*end\\b.*;\\s*$", "flags": "i" },
       "action": { "indent": "none" }
     }
   ],
   "indentationRules": {
-    "increaseIndentPattern": "(?i)^\\s*(.*\\b(is|then|loop|begin|record|declare|select|do|else)\\s*|.*\\b(procedure|function|package|task)\\b[^;]*)$",
-    "decreaseIndentPattern": "(?i)^\\s*\\b(end|elsif|else|exception|when|begin|private)\\b"
+    "increaseIndentPattern": { "pattern": "^\\s*(?:.*\\b(?:is|then|loop|begin|record|declare|select|do|else|private|generic|exception)|.*=>|or|.*\\b(?:procedure|function|package|task|protected|entry)\\b[^;]*)\\s*(?:--.*)?$", "flags": "i" },
+    "decreaseIndentPattern": { "pattern": "^\\s*(?:(?:end|elsif|else|exception|when|begin|private)\\b|or\\b(?=\\s*$|\\s+(?:accept|delay|terminate|when)\\b))", "flags": "i" }
   }
 }
 </script>
@@ -5603,8 +6298,8 @@ the clause it extends.
   "surroundingPairs": [["(", ")"], ["\"", "\""]],
   "wordPattern": "[A-Za-z][A-Za-z0-9_]*",
   "indentationRules": {
-    "increaseIndentPattern": "(?i)^\\s*(.*\\bis\\s*|.*\\b(case|when)\\b[^;]*)$",
-    "decreaseIndentPattern": "(?i)^\\s*\\b(end|when)\\b"
+    "increaseIndentPattern": { "pattern": "^\\s*(?:.*\\bis|.*=>|.*\\bcase\\b[^;]*)\\s*(?:--.*)?$", "flags": "i" },
+    "decreaseIndentPattern": { "pattern": "^\\s*(?:end|when)\\b", "flags": "i" }
   }
 }
 </script>
@@ -5949,7 +6644,7 @@ the clause it extends.
   "pragma": {
     "prefix": "pragma",
     "body": [
-      "pragma ${1|Inline,Pack,Priority,Suppress,Elaborate,Optimize,Assert|} (${2:Name});$0"
+      "pragma ${1|Inline,Pack,Suppress,Import,Export,Convention,Unreferenced,Atomic,Volatile,Elaborate_All,Assert|} (${2:Name});$0"
     ],
     "description": "A pragma"
   },
@@ -6029,13 +6724,326 @@ the clause it extends.
   "controlled type": {
     "prefix": "controlled",
     "body": [
-      "type ${1:Session}_State is new Ada.Finalization.Limited_Controlled with record",
+      "type ${1:Handle} is new Ada.Finalization.Controlled with record",
       "    ${2:Count} : Natural := 0;",
       "  end record;",
-      "procedure Finalize (${3:Item} : in out ${1:Session}_State);$0"
+      "overriding procedure Initialize (${3:Item} : in out ${1:Handle});",
+      "overriding procedure Adjust     (${3:Item} : in out ${1:Handle});",
+      "overriding procedure Finalize   (${3:Item} : in out ${1:Handle});$0"
     ],
-    "description": "A controlled type and its finalization"
+    "description": "A controlled type with its Initialize, Adjust and Finalize"
+  },
+  "case expression": {
+    "prefix": "caseexpr",
+    "body": [
+      "(case ${1:Item} is when ${2:Choice} => ${3:1}, when others => ${4:0})$0"
+    ],
+    "description": "A case expression"
+  },
+  "declare expression": {
+    "prefix": "declareexpr",
+    "body": [
+      "(declare ${1:Name} : constant ${2:Integer} := ${3:0}; begin ${4:Name})$0"
+    ],
+    "description": "A declare expression"
+  },
+  "raise expression": {
+    "prefix": "raiseexpr",
+    "body": [
+      "raise ${1:Constraint_Error} with \"${2:message}\"$0"
+    ],
+    "description": "A raise expression or statement with a message"
+  },
+  "delta aggregate": {
+    "prefix": "delta",
+    "body": [
+      "(${1:Item} with delta ${2:Field} => ${3:Value})$0"
+    ],
+    "description": "A copy of a record or array with some components changed"
+  },
+  "iterated aggregate": {
+    "prefix": "iterated",
+    "body": [
+      "[for ${1:I} in ${2:1..10} => ${3:I * I}]$0"
+    ],
+    "description": "An array aggregate built by an iterated component association"
+  },
+  "modular type": {
+    "prefix": "mod",
+    "body": [
+      "type Int_${1:8}_Unsigned is mod ${2:2 ** 8};$0"
+    ],
+    "description": "A modular type"
+  },
+  "access to subprogram": {
+    "prefix": "accessproc",
+    "body": [
+      "type ${1:Callback} is access procedure (${2:Item} : ${3:Integer});$0"
+    ],
+    "description": "An access-to-subprogram type"
+  },
+  "null procedure": {
+    "prefix": "nullproc",
+    "body": [
+      "procedure ${1:Name} (${2:Item} : ${3:Integer}) is null;$0"
+    ],
+    "description": "A null procedure"
+  },
+  "extended return": {
+    "prefix": "extreturn",
+    "body": [
+      "return ${1:Result} : ${2:Integer} do",
+      "  $0",
+      "end return;"
+    ],
+    "description": "An extended return statement"
+  },
+  "child package": {
+    "prefix": "child",
+    "body": [
+      "package ${1:Parent}.${2:Child} is",
+      "  $0",
+      "end;"
+    ],
+    "description": "A child package specification"
+  },
+  "subunit": {
+    "prefix": "separate",
+    "body": [
+      "separate (${1:Parent})",
+      "procedure ${2:Name} is",
+      "  begin",
+      "    $0",
+      "  end;"
+    ],
+    "description": "A subunit and the body it completes"
+  },
+  "requeue": {
+    "prefix": "requeue",
+    "body": [
+      "requeue ${1:Entry_Name}${2: with abort};$0"
+    ],
+    "description": "A requeue to another entry"
+  },
+  "delay until": {
+    "prefix": "delayuntil",
+    "body": [
+      "delay until ${1:Next_Time};$0"
+    ],
+    "description": "A delay until a time"
+  },
+  "asynchronous select": {
+    "prefix": "selectabort",
+    "body": [
+      "select",
+      "  ${1:Trigger.Wait};",
+      "then abort",
+      "  $0",
+      "end select;"
+    ],
+    "description": "An asynchronous select whose abortable part stops when the trigger completes"
+  },
+  "user-defined literal": {
+    "prefix": "literal",
+    "body": [
+      "type ${1:Big} is private with Integer_Literal => ${2:To_Big};$0"
+    ],
+    "description": "A private type that takes integer literals"
+  },
+  "dynamic library": {
+    "prefix": "dynamiclibrary",
+    "body": [
+      "pragma Dynamic_Library (\"${1:libz.so.1}\", \"${2:zlib1.dll}\", \"${3:libz.dylib}\");$0"
+    ],
+    "description": "A package whose imports bind at their first call from the named libraries"
+  },
+  "tagged type": {
+    "prefix": "tagged",
+    "body": [
+      "type ${1:Shape} is tagged record",
+      "    ${2:X} : ${3:Integer} := ${4:0};",
+      "  end record;",
+      "function ${5:Area} (${6:Item} : ${1:Shape}) return ${7:Integer};$0"
+    ],
+    "description": "A tagged record type and a primitive function"
+  },
+  "type extension": {
+    "prefix": "extension",
+    "body": [
+      "type ${1:Circle} is new ${2:Shape} with record",
+      "    ${3:Radius} : ${4:Natural} := ${5:1};",
+      "  end record;",
+      "overriding function ${6:Area} (${7:Item} : ${1:Circle}) return ${8:Integer};$0"
+    ],
+    "description": "A type extension that overrides an inherited function"
+  },
+  "private extension": {
+    "prefix": "privateextension",
+    "body": [
+      "type ${1:Report} is new ${2:Document} with private;$0"
+    ],
+    "description": "A private extension, to be completed in the private part"
+  },
+  "abstract type": {
+    "prefix": "abstract",
+    "body": [
+      "type ${1:Alert} is abstract tagged record",
+      "    ${2:Level} : ${3:Natural} := ${4:0};",
+      "  end record;",
+      "procedure ${5:Handle} (${6:Item} : in out ${1:Alert}) is abstract;$0"
+    ],
+    "description": "An abstract tagged type and an abstract primitive procedure"
+  },
+  "interface type": {
+    "prefix": "interface",
+    "body": [
+      "type ${1:Printable} is ${2|interface,limited interface,synchronized interface,task interface,protected interface|};",
+      "function ${3:Image} (${4:Item} : ${1:Printable}) return String is abstract;$0"
+    ],
+    "description": "An interface type and an abstract primitive function"
+  },
+  "type with progenitors": {
+    "prefix": "implements",
+    "body": [
+      "type ${1:Label} is new ${2:Printable} with record",
+      "    ${3:Text} : ${4:Character} := ${5:' '};",
+      "  end record;",
+      "overriding function ${6:Image} (${7:Item} : ${1:Label}) return String;$0"
+    ],
+    "description": "A type that implements an interface"
+  },
+  "overriding primitive": {
+    "prefix": "overriding",
+    "body": [
+      "overriding procedure ${1:Draw} (${2:Item} : ${3|in,in out|} ${4:Circle});$0"
+    ],
+    "description": "An overriding primitive procedure"
+  },
+  "class-wide operation": {
+    "prefix": "classwide",
+    "body": [
+      "procedure ${1:Process} (${2:Item} : in out ${3:Shape}'Class) is",
+      "  begin",
+      "    ${4:Draw} (${2:Item});$0",
+      "  end;"
+    ],
+    "description": "A class-wide procedure whose call of a primitive dispatches"
+  },
+  "class-wide contract": {
+    "prefix": "preclass",
+    "body": [
+      "procedure ${1:Fill} (${2:Item} : in out ${3:Meter}; ${4:By} : Positive)",
+      "  with Pre'Class  => ${5:By <= 1_000},",
+      "       Post'Class => ${6:True};$0"
+    ],
+    "description": "A primitive procedure with class-wide pre- and postconditions"
+  },
+  "type invariant": {
+    "prefix": "invariant",
+    "body": [
+      "type ${1:Span} is private",
+      "  with Type_Invariant => ${2:Valid} (${1:Span});",
+      "function ${2:Valid} (${3:Item} : ${1:Span}) return Boolean;$0"
+    ],
+    "description": "A private type with a type invariant"
+  },
+  "generic with a formal derived type": {
+    "prefix": "genericderived",
+    "body": [
+      "generic",
+      "    type ${1:Kind} (<>) is new ${2:Shape} with private;",
+      "  package ${3:Name} is",
+      "    function ${4:Describe} (${5:Item} : ${1:Kind}) return String;$0",
+      "  end;"
+    ],
+    "description": "A generic package with a formal derived type that takes a class-wide actual"
+  },
+  "generic with a formal package": {
+    "prefix": "genericpackage",
+    "body": [
+      "generic",
+      "    with package ${1:Elements} is new ${2:Signature} (<>);",
+      "  package ${3:Name} is",
+      "    $0",
+      "  end;"
+    ],
+    "description": "A generic package with a formal package"
+  },
+  "protected type behind an interface": {
+    "prefix": "protectedinterface",
+    "body": [
+      "type ${1:Sink} is synchronized interface;",
+      "procedure ${2:Put} (${3:S} : in out ${1:Sink}; ${4:Value} : Integer) is abstract",
+      "  with Synchronization => By_Protected_Procedure;",
+      "",
+      "protected type ${5:Counter} is new ${1:Sink} with",
+      "    overriding procedure ${2:Put} (${4:Value} : Integer);",
+      "  private",
+      "    ${6:Sum} : Integer := 0;",
+      "  end;",
+      "",
+      "protected body ${5:Counter} is",
+      "  procedure ${2:Put} (${4:Value} : Integer) is begin ${6:Sum} := ${6:Sum} + ${4:Value}; end;",
+      "end;$0"
+    ],
+    "description": "A protected type that implements a synchronized interface"
+  },
+  "task type behind an interface": {
+    "prefix": "taskinterface",
+    "body": [
+      "type ${1:Stopper} is task interface;",
+      "procedure ${2:Stop} (${3:T} : in out ${1:Stopper}) is abstract;",
+      "",
+      "task type ${4:Worker} is new ${1:Stopper} with",
+      "    overriding entry ${2:Stop};",
+      "  end;",
+      "",
+      "task body ${4:Worker} is",
+      "  begin",
+      "    accept ${2:Stop};$0",
+      "  end;"
+    ],
+    "description": "A task type that implements a task interface"
+  },
+  "extension aggregate": {
+    "prefix": "extensionaggregate",
+    "body": [
+      "(${1:Shape} with ${2:Radius} => ${3:1})$0"
+    ],
+    "description": "An extension aggregate"
+  },
+  "parallel loop": {
+    "prefix": "parallelloop",
+    "body": [
+      "parallel (${1:Chunk} in ${2:Chunk_Number})",
+      "for ${3:I} in ${4:Items'Range} loop",
+      "  $0",
+      "end loop;"
+    ],
+    "description": "A parallel loop with a chunk parameter"
+  },
+  "parallel block": {
+    "prefix": "parallelblock",
+    "body": [
+      "parallel do",
+      "  ${1:Left};",
+      "and",
+      "  ${2:Right};",
+      "end do;$0"
+    ],
+    "description": "A parallel block statement"
   }
+}
+</script>
+
+<script id="turboada-vocabulary.json" type="application/json">
+{
+  "attributes": "{{attributes}}",
+  "aspect marks": "{{aspect marks}}",
+  "pragmas": "{{pragmas}}",
+  "checks": "{{checks}}",
+  "project reserved words": "{{project reserved words}}",
+  "project qualifiers": "{{project qualifiers}}"
 }
 </script>
 
@@ -6055,15 +7063,15 @@ the clause it extends.
     { "include": "#label" },
     { "include": "#declaration" },
     { "include": "#closing" },
+    { "include": "#contextual" },
     { "include": "#quantified" },
     { "include": "#loop_parameter" },
     { "include": "#choice" },
     { "include": "#association" },
     { "include": "#attribute" },
-    { "include": "#predefined" },
-    { "include": "#literal" },
     { "include": "#keyword" },
     { "include": "#parameter" },
+    { "include": "#target_name" },
     { "include": "#operator" },
     { "include": "#punctuation" }
   ],
@@ -6088,9 +7096,8 @@ the clause it extends.
       ]
     },
     "character": {
-      "comment": "A tick opens a character literal only when the tick before it cannot close a prefix: after an identifier character or ')' the tick is an attribute or qualified-expression mark, so T'A'FIRST and CHARACTER'('A') both read correctly.",
       "name": "string.quoted.single.ada",
-      "match": "(?<![A-Za-z0-9_)])'.'"
+      "match": "(?<![A-Za-z0-9_)\\]])'.'"
     },
     "number": {
       "patterns": [
@@ -6105,9 +7112,11 @@ the clause it extends.
       ]
     },
     "context": {
-      "begin": "(?i)(?:^|(?<=;))\\s*\\b(with|use)\\b(?=\\s+(?!(?:function|procedure|package|record|private|null|at|type|all|pre|post|predicate|inline|pack|atomic|volatile|atomic_components|volatile_components|implicit_dereference|constant_indexing|variable_indexing|convention|import|export|external_name|suppress|unreferenced|pure|preelaborate|priority|size|storage_size|small|alignment|stream_size|integer_literal|real_literal|string_literal|address|default_iterator|iterator_element|iterable)\\b)[A-Za-z][A-Za-z0-9_.]*\\s*(?:[,;]|$))",
+      "begin": "(?i)(?:^|(?<=;))\\s*(?:\\b(limited|private)\\s+)?(?:\\b(private)\\s+)?\\b(with|use)\\b(?=\\s+(?!(?:{{aspect marks}})\\b(?!\\s*\\.))[A-Za-z][A-Za-z0-9_.]*\\s*(?:[,;]|$))",
       "beginCaptures": {
-        "1": { "name": "keyword.other.ada" }
+        "1": { "name": "keyword.other.ada" },
+        "2": { "name": "keyword.other.ada" },
+        "3": { "name": "keyword.other.ada" }
       },
       "end": ";",
       "endCaptures": {
@@ -6115,31 +7124,44 @@ the clause it extends.
       },
       "patterns": [
         { "include": "#comment" },
+        { "include": "#keyword" },
         {
           "name": "entity.name.namespace.ada",
           "match": "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*"
         },
-        { "name": "punctuation.separator.ada", "match": "," },
-        { "include": "#number" },
-        { "include": "#operator" }
+        { "name": "punctuation.separator.ada", "match": "," }
       ]
     },
     "pragma": {
+      "match": "(?i)\\b(pragma)\\s+(?:({{pragmas}})\\b)?",
+      "captures": {
+        "1": { "name": "keyword.other.pragma.ada" },
+        "2": { "name": "support.function.pragma.ada" }
+      }
+    },
+    "aspect": {
+      "begin": "(?i)\\b(with)\\s+(?=(?:{{aspect marks}})\\b(?!\\s*\\.)|[A-Za-z][A-Za-z0-9_]*\\s*(?:'\\s*class\\s*)?=>)",
+      "beginCaptures": {
+        "1": { "name": "keyword.other.ada" }
+      },
+      "end": "(?i)(?=\\bis\\b|;)",
       "patterns": [
         {
-          "match": "(?i)\\b(pragma)\\s+(assert|atomic|atomic_components|controlled|convention|dynamic_library|dynamic_library_resolver|elaborate|elaborate_all|export|import|inline|interface|list|memory_size|optimize|pack|page|preelaborate|priority|profile|pure|restrictions|shared|storage_unit|suppress|system_name|unreferenced|volatile|volatile_components)\\b",
-          "captures": {
-            "1": { "name": "keyword.other.pragma.ada" },
-            "2": { "name": "support.function.pragma.ada" }
-          }
+          "name": "entity.other.attribute-name.aspect.ada",
+          "match": "(?i)\\b(?:{{aspect marks}})\\b(?=\\s*(?:'\\s*class\\s*)?(?:=>|,|;|$|\\bis\\b))"
         },
-        {
-          "match": "(?i)\\b(pragma)\\s+([A-Za-z][A-Za-z0-9_]*)",
-          "captures": {
-            "1": { "name": "keyword.other.pragma.ada" },
-            "2": { "name": "entity.name.tag.ada" }
-          }
-        }
+        { "include": "#comment" },
+        { "include": "#string" },
+        { "include": "#character" },
+        { "include": "#number" },
+        { "include": "#quantified" },
+        { "include": "#loop_parameter" },
+        { "include": "#attribute" },
+        { "include": "#association" },
+        { "include": "#keyword" },
+        { "include": "#target_name" },
+        { "include": "#operator" },
+        { "include": "#punctuation" }
       ]
     },
     "label": {
@@ -6153,7 +7175,7 @@ the clause it extends.
           }
         },
         {
-          "match": "(?i)^\\s*([A-Za-z][A-Za-z0-9_]*)\\s*(:)\\s*(?=(?:for\\b|while\\b|loop\\b|declare\\b|begin\\b|$))",
+          "match": "(?i)^\\s*([A-Za-z][A-Za-z0-9_]*)\\s*(:)\\s*(?=(?:for|while|loop|declare|begin)\\b|$)",
           "captures": {
             "1": { "name": "entity.name.label.ada" },
             "2": { "name": "punctuation.separator.ada" }
@@ -6164,14 +7186,14 @@ the clause it extends.
     "declaration": {
       "patterns": [
         {
-          "match": "(?i)\\b(procedure|function|entry)\\s+(\"[^\"]+\"|[A-Za-z][A-Za-z0-9_]*)",
+          "match": "(?i)\\b(procedure|function|entry)\\s+(\"[^\"]+\"|[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*)",
           "captures": {
             "1": { "name": "keyword.other.ada" },
             "2": { "name": "entity.name.function.ada" }
           }
         },
         {
-          "match": "(?i)\\b(package)\\s+(body\\s+)?([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*)",
+          "match": "(?i)\\b(package)\\s+(?:(body)\\s+)?([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*)",
           "captures": {
             "1": { "name": "keyword.other.ada" },
             "2": { "name": "keyword.other.ada" },
@@ -6179,7 +7201,7 @@ the clause it extends.
           }
         },
         {
-          "match": "(?i)\\b(task|protected)\\s+(body\\s+|type\\s+)?([A-Za-z][A-Za-z0-9_]*)",
+          "match": "(?i)\\b(task|protected)\\s+(?:(body|type)\\s+)?([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "keyword.other.ada" },
             "2": { "name": "keyword.other.ada" },
@@ -6212,7 +7234,7 @@ the clause it extends.
           "match": "(?i)\\b(raise)\\s+([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*)",
           "captures": {
             "1": { "name": "keyword.other.ada" },
-            "2": { "name": "entity.name.type.ada" }
+            "2": { "name": "entity.name.type.exception.ada" }
           }
         },
         {
@@ -6243,13 +7265,41 @@ the clause it extends.
           }
         },
         {
-          "match": "(?i)\\b(end)\\s+(?!(?:if|case|loop|record|select)\\b)(\"[^\"]+\"|[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*)",
+          "match": "(?i)\\b(end)\\s+(?!(?:if|case|loop|record|select|return)\\b)(\"[^\"]+\"|[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*)",
           "captures": {
             "1": { "name": "keyword.other.ada" },
             "2": { "name": "entity.name.section.ada" }
           }
         }
       ]
+    },
+    "contextual": {
+      "patterns": [
+        {
+          "match": "(?i)\\b(delay)\\s+(until)\\b",
+          "captures": {
+            "1": { "name": "keyword.other.ada" },
+            "2": { "name": "keyword.other.ada" }
+          }
+        },
+        {
+          "match": "(?i)(?:^|(?<=;))\\s*(requeue)\\b(?=\\s+[A-Za-z])",
+          "captures": {
+            "1": { "name": "keyword.other.ada" }
+          }
+        },
+        {
+          "name": "keyword.other.ada",
+          "match": "(?i)\\bcontinue\\b(?=\\s*(?:;|when\\b))"
+        }
+      ]
+    },
+    "quantified": {
+      "match": "(?i)\\b(for)\\s+(all|some)\\b",
+      "captures": {
+        "1": { "name": "keyword.other.ada" },
+        "2": { "name": "keyword.other.ada" }
+      }
     },
     "loop_parameter": {
       "match": "(?i)\\b(for)\\s+([A-Za-z][A-Za-z0-9_]*)\\s+(in|of)\\b\\s*(reverse\\b)?",
@@ -6260,19 +7310,12 @@ the clause it extends.
         "4": { "name": "keyword.other.ada" }
       }
     },
-    "association": {
-      "match": "(?i)\\b(?!others\\b)([A-Za-z][A-Za-z0-9_]*)\\s*(=>)",
-      "captures": {
-        "1": { "name": "variable.parameter.ada" },
-        "2": { "name": "keyword.operator.ada" }
-      }
-    },
     "choice": {
       "begin": "(?i)\\b(when)\\b",
       "beginCaptures": {
         "1": { "name": "keyword.other.ada" }
       },
-      "end": "(=>)|(;)",
+      "end": "(?i)(=>)|(;)|(?=\\bis\\b)",
       "endCaptures": {
         "1": { "name": "keyword.operator.ada" },
         "2": { "name": "punctuation.terminator.ada" }
@@ -6282,13 +7325,19 @@ the clause it extends.
         { "include": "#string" },
         { "include": "#character" },
         { "include": "#number" },
-        { "include": "#literal" },
-        { "include": "#predefined" },
+        { "include": "#quantified" },
         { "include": "#attribute" },
         { "include": "#keyword" },
         { "include": "#operator" },
         { "include": "#punctuation" }
       ]
+    },
+    "association": {
+      "match": "(?i)\\b(?!others\\b)([A-Za-z][A-Za-z0-9_]*)\\s*(=>)",
+      "captures": {
+        "1": { "name": "variable.parameter.ada" },
+        "2": { "name": "keyword.operator.ada" }
+      }
     },
     "attribute": {
       "match": "(')\\s*([A-Za-z][A-Za-z0-9_]*)",
@@ -6297,32 +7346,7 @@ the clause it extends.
         "2": { "name": "entity.other.attribute-name.ada" }
       }
     },
-    "predefined": {
-      "patterns": [
-        {
-          "name": "support.type.ada",
-          "match": "(?i)\\b(Integer|Natural|Positive|Float|Boolean|Character|String|Duration|Short_Integer|Long_Integer|Short_Float|Long_Float|Short_Short_Integer|Long_Long_Integer|Universal_Integer|Universal_Real|File_Type|File_Mode|Address|Priority|Controlled|Limited_Controlled|Root_Stream_Type|Stream_Element|Stream_Element_Array|Stream_Element_Offset|Stream_Element_Count|Exception_Occurrence)\\b"
-        },
-        {
-          "name": "support.class.ada",
-          "match": "(?i)\\b(Standard|ASCII|System|Calendar|Text_IO|Sequential_IO|Direct_IO|IO_Exceptions|Low_Level_IO|Machine_Code|Unchecked_Conversion|Unchecked_Deallocation|Integer_IO|Modular_IO|Float_IO|Fixed_IO|Enumeration_IO|Ada|Finalization|Streams|Stream_IO|Exceptions|Assertions|Command_Line|Integer_Text_IO|Float_Text_IO)\\b"
-        }
-      ]
-    },
-    "literal": {
-      "patterns": [
-        {
-          "name": "constant.language.boolean.ada",
-          "match": "(?i)\\b(True|False)\\b"
-        },
-        {
-          "name": "support.class.exception.ada",
-          "match": "(?i)\\b(Constraint_Error|Numeric_Error|Program_Error|Storage_Error|Tasking_Error|Status_Error|Mode_Error|Name_Error|Use_Error|Device_Error|End_Error|Data_Error|Layout_Error|Time_Error|Assertion_Error)\\b"
-        }
-      ]
-    },
     "keyword": {
-      "comment": "Ada 83's 63 reserved words and the three the extensions reserve take one scope, so every construct's bracket words match under any theme: procedure/is/begin/exception/end one color, accept/do/end one color, if/then/end if one color. Only null stands apart, because it is a value, and its Dark+ color happens to coincide.",
       "patterns": [
         {
           "name": "constant.language.null.ada",
@@ -6330,22 +7354,25 @@ the clause it extends.
         },
         {
           "name": "keyword.other.ada",
-          "match": "(?i)\\b(abort|abs|accept|access|aliased|all|and|array|at|begin|body|case|constant|declare|delay|delta|digits|do|else|elsif|end|entry|exception|exit|for|function|generic|goto|if|in|is|limited|loop|mod|new|not|of|or|others|out|overriding|package|pragma|private|procedure|protected|raise|range|record|rem|renames|return|reverse|select|separate|subtype|task|terminate|then|type|use|when|while|with|xor)\\b"
+          "match": "(?i)^\\s*\\bparallel\\b(?=\\s*(?:\\(|for\\b|do\\b))"
         },
         {
           "name": "keyword.other.ada",
-          "match": "(?i)\\bcontinue\\b(?=\\s*(?:;|when\\b))"
+          "match": "(?i)\\b(?:{{reserved words}})\\b"
         }
       ]
     },
     "parameter": {
-      "comment": "A mode is declarative, not a membership test, so 'in out' takes the declarative scope as one piece rather than splitting into operator-in and other-out. The colon must not be the head of ':=', or an assignment's target reads as a declaration and the delimiter splits in two.",
       "match": "(?i)\\b([A-Za-z][A-Za-z0-9_]*)\\s*(:)(?!=)\\s*((?:in\\s+out|in|out)\\b)?",
       "captures": {
         "1": { "name": "variable.parameter.ada" },
         "2": { "name": "punctuation.separator.ada" },
         "3": { "name": "keyword.other.ada" }
       }
+    },
+    "target_name": {
+      "name": "variable.language.target-name.ada",
+      "match": "@"
     },
     "operator": {
       "name": "keyword.operator.ada",
@@ -6356,40 +7383,9 @@ the clause it extends.
         { "name": "punctuation.terminator.ada", "match": ";" },
         { "name": "punctuation.separator.ada", "match": "[,:.]" },
         { "name": "punctuation.section.parens.ada", "match": "[()]" },
+        { "name": "punctuation.section.brackets.ada", "match": "[\\[\\]]" },
         { "name": "punctuation.definition.attribute.ada", "match": "'" }
       ]
-    },
-    "aspect": {
-      "begin": "(?i)\\b(with)\\s+(?=(?:pre|post|predicate|inline|pack|atomic|volatile|atomic_components|volatile_components|implicit_dereference|constant_indexing|variable_indexing|convention|import|export|external_name|suppress|unreferenced|pure|preelaborate|priority|size|storage_size|small|alignment|stream_size|integer_literal|real_literal|string_literal|address|default_iterator|iterator_element|iterable)\\b)",
-      "beginCaptures": {
-        "1": { "name": "keyword.other.ada" }
-      },
-      "end": "(?i)(?=\\bis\\b|;)",
-      "patterns": [
-        {
-          "name": "entity.other.attribute-name.aspect.ada",
-          "match": "(?i)\\b(?:pre|post|predicate|inline|pack|atomic|volatile|atomic_components|volatile_components|implicit_dereference|constant_indexing|variable_indexing|convention|import|export|external_name|suppress|unreferenced|pure|preelaborate|priority|size|storage_size|small|alignment|stream_size|integer_literal|real_literal|string_literal|address|default_iterator|iterator_element|iterable)\\b(?=\\s*(?:=>|,|;|$|\\bis\\b))"
-        },
-        { "include": "#comment" },
-        { "include": "#string" },
-        { "include": "#character" },
-        { "include": "#number" },
-        { "include": "#quantified" },
-        { "include": "#attribute" },
-        { "include": "#predefined" },
-        { "include": "#literal" },
-        { "include": "#association" },
-        { "include": "#keyword" },
-        { "include": "#operator" },
-        { "include": "#punctuation" }
-      ]
-    },
-    "quantified": {
-      "match": "(?i)\\b(for)\\s+(all|some)\\b",
-      "captures": {
-        "1": { "name": "keyword.other.ada" },
-        "2": { "name": "keyword.other.ada" }
-      }
     }
   }
 }
@@ -6400,7 +7396,6 @@ the clause it extends.
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "GNAT Project",
   "scopeName": "source.gpr",
-  "comment": "A .gpr is lexically an Ada subset, so the reserved words take the same partition as source.ada: case/when steer, everything else declares. The qualifiers and 'project' itself are contextual keywords, matched only where the grammar of a project file puts them.",
   "patterns": [
     { "include": "#comment" },
     { "include": "#string" },
@@ -6426,9 +7421,8 @@ the clause it extends.
       "match": "\"(?:[^\"]|\"\")*\""
     },
     "qualifier": {
-      "comment": "abstract/aggregate/library/standard/configuration are keywords only where a qualifier can stand, immediately before 'project'; anywhere else the same spelling is a name.",
       "name": "keyword.other.gpr",
-      "match": "(?i)\\b(abstract|aggregate|configuration|library|standard)(?=\\s+(?:library\\s+)?project\\b)"
+      "match": "(?i)\\b(?:{{project qualifiers}})(?=\\s+(?:(?:{{project qualifiers}})\\s+)*project\\b)"
     },
     "declaration": {
       "patterns": [
@@ -6471,7 +7465,7 @@ the clause it extends.
     },
     "builtin": {
       "name": "support.function.gpr",
-      "match": "(?i)\\b(external_as_list|external)\\b"
+      "match": "(?i)\\b(?:{{project builtins}})\\b(?=\\s*\\()"
     },
     "attribute": {
       "match": "(')\\s*([A-Za-z][A-Za-z0-9_]*)",
@@ -6488,7 +7482,7 @@ the clause it extends.
         },
         {
           "name": "keyword.other.gpr",
-          "match": "(?i)\\b(all|at|case|end|extends|for|is|limited|others|package|project|renames|type|use|when|with)\\b"
+          "match": "(?i)\\b(?:{{project reserved words}})\\b"
         }
       ]
     },
@@ -6543,7 +7537,6 @@ the clause it extends.
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "Green Hills Project",
   "scopeName": "source.gpj",
-  "comment": "A .gpj is read a line at a time, and each rule here claims exactly the lines the compiler's reader claims: the #!gbuild header, '#' comments, '-' options, 'macro' and key=value directives, and a [Tag] standing alone or after an entry. An entry's file name is left unscoped, so nothing can mis-color a path.",
   "patterns": [
     { "include": "#header" },
     { "include": "#comment" },
@@ -6558,7 +7551,6 @@ the clause it extends.
       "match": "^#!gbuild\\b.*$"
     },
     "comment": {
-      "comment": "Only a '#' first on its line comments; one inside an option or a path is part of it.",
       "name": "comment.line.number-sign.gpj",
       "match": "^\\s*(#).*$",
       "captures": {
@@ -6581,7 +7573,6 @@ the clause it extends.
       }
     },
     "setting": {
-      "comment": "A first word carrying '=' is a directive, primaryTarget=... being the common one; the reader warns about the unknown ones but reads them all.",
       "match": "^\\s*([A-Za-z_][A-Za-z0-9_]*)(=)",
       "captures": {
         "1": { "name": "variable.other.key.gpj" },
@@ -6702,14 +7693,14 @@ the clause it extends.
     xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011"
     xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Language="en-US" Id="turboada" Version="1.1.0" Publisher="turboada" />
-    <DisplayName>TurboAda</DisplayName>
-    <Description xml:space="preserve">An Ada compiler and a place to work in it. Native code through LLVM, and every answer in the editor comes from the compiler itself: diagnostics, navigation, rename, completion, signature help, builds, projects with their scenario variables, and a debugger that speaks Ada.</Description>
-    <Tags>ada,turboada,mil-std-1815a</Tags>
-    <Categories>Programming Languages,Linters,Debuggers</Categories>
+    <Identity Language="en-US" Id="{{name}}" Version="{{version}}" Publisher="{{publisher}}" />
+    <DisplayName>{{display name}}</DisplayName>
+    <Description xml:space="preserve">{{description}}</Description>
+    <Tags>{{keywords}}</Tags>
+    <Categories>{{categories}}</Categories>
     <GalleryFlags>Public</GalleryFlags>
     <Properties>
-      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.95.0" />
+      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{{engine}}" />
       <Property Id="Microsoft.VisualStudio.Code.ExtensionDependencies" Value="" />
     </Properties>
   </Metadata>

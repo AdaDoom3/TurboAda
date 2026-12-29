@@ -1,9 +1,14 @@
-# Build output.  Every make script writes what it builds into bin-<target>/;
-# the release workflow zips those folders itself. bin-dll.zip is tracked:
-# it vendors the DLLs ada83.exe loads at run time, and nothing else.
+# Build output.  Every make script writes what it builds into bin-<target>/,
+# or bin-<target>-<machine>/ for a machine other than the target's default,
+# and stages each package in builds/ beside its archive.
 /bin-linux/
 /bin-macos/
+/bin-freebsd/
 /bin-windows/
+/bin-linux-*/
+/bin-macos-*/
+/bin-freebsd-*/
+/bin-windows-*/
 
 # Scratch space the make scripts share for slices, resource objects and the
 # unpacked extension.
@@ -37,23 +42,15 @@
 /zig/
 /zig.zip
 
-# The test corpus, unpacked from tests.zip through a scratch directory.
-# acats/ is checksum-stamped and re-unpacked whenever the archive changes;
-# the other suites are unpacked only when absent.  All of them live in
-# tests.zip, so none belong in the tree.
+# The conformance corpora, the one thing tests.zip holds: test.sh unpacks
+# them, through a scratch directory, and unpacks each again whenever the
+# archive's checksum no longer matches the stamp it left in the directory.
 /acats/
-/extensions/
-/project/
-/acats-bonus/
-/debug/
-/repro/
-/testing/
-/fuzz/
-/gameplay/
+/acats42/
+/acats42-machine-dependent/
+/acats42-other-compilers/
 /.tests-unpack.*/
-
-# The game's assets, unpacked from their zip by the game scenario.
-/turboada-example-game-assets/
+/.acats-unpack.*/
 
 # What a test run produces: one directory per run, results and logs together.
 # acats_logs/ is where runs kept their logs before that.
@@ -82,3 +79,7 @@ acats-bonus/acats42/
 
 # craft keeps every copy's logs, pids, pictures and simulation tables here.
 /.craft/
+
+/turboada-example-game-assets/cache/
+/turboada-example-game-assets/demos/
+.claude/settings.local.json

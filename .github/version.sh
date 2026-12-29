@@ -2,14 +2,14 @@
 
 set -euo pipefail
 
-source_file="$(dirname "$0")/../turboada.c"
+source_file="$(dirname "$0")/../turboada.h"
 
 read_version_field() {
   local field_name="$1" value
   value=$(sed -n "s/^#define TURBOADA_VERSION_${field_name}[[:space:]]\{1,\}\([0-9]\{1,\}\).*/\1/p" \
           "$source_file" | head -1)
   if [[ -z $value ]]; then
-    echo "error: TURBOADA_VERSION_${field_name} not found in turboada.c" >&2
+    echo "error: TURBOADA_VERSION_${field_name} not found in turboada.h" >&2
     exit 1
   fi
   printf '%s' "$value"

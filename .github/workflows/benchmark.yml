@@ -1,17 +1,10 @@
+# The benchmark is switched off for now: it runs only when started by hand
+# (Actions, Benchmark, Run workflow), on no push, and gates nothing.
+# To switch it back on, uncomment the push line below.
 name: Benchmark
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - turboada.c
-      - turboada-runtime.ada
-      - turboada-runtime-legacy.ada
-      - turboada-runtime-apis.ada
-      - makefile
-      - make.bat
-      - test.sh
-      - testing/lib.sh
+  # push: { branches: [main], paths: [turboada.c, turboada.h, turboada-runtime.ada, turboada-runtime-legacy.ada, test.sh, bench/baseline.tsv] }
   workflow_dispatch:
 
 permissions:
@@ -27,33 +20,53 @@ concurrency:
 
 jobs:
   bench:
-    name: benchmark (linux)
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    name: benchmark (linux, started by hand)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      TSV_DIR: bench-results
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/toolchain
         with:
           platform: linux
 
+      - name: GNAT to compare against, valgrind to count instructions
+        run: |
+          bash .github/actions/toolchain/attempt sudo apt-get install -y --no-install-recommends gnat valgrind
+          gnatmake --version | head -1
+          valgrind --version
+
       - run: make ta
 
-      - name: run benchmark
-        env:
-          FORCE: '1'
-          TSV_DIR: bench-results
+      - name: repeatable counts against bench/baseline.tsv
         run: |
           mkdir -p bench-results
-          bash test.sh bench all 2>&1 | tee bench-results/bench.txt
+          bash test.sh bench counts 2>&1 | tee bench-results/counts.txt
+          exit "${PIPESTATUS[0]}"
+
+      - name: wall-clock modes and the GNAT comparison (the load guard is on)
+        if: ${{ !cancelled() }}
+        run: |
+          for mode in stages codegen memory; do
+            bash test.sh bench "$mode" 2>&1 | tee -a bench-results/timed.txt
+            [[ ${PIPESTATUS[0]} -eq 0 ]] || failed=1
+          done
+          exit "${failed:-0}"
+
+      - name: summary
+        if: ${{ !cancelled() }}
+        run: |
           {
             echo '### Benchmark'
             echo '```'
-            sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' bench-results/bench.txt
+            cat bench-results/counts.txt bench-results/timed.txt 2>/dev/null
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
         with:
           name: bench-results
           path: bench-results

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#  attempt COMMAND...: runs a network install up to three times, waiting
+#  longer after each failure; the third failure fails the step.
+set -u
+attempts=3
+for ((attempt = 1; ; attempt++)); do
+  "$@" && exit 0
+  if ((attempt == attempts)); then
+    echo "::error::$* failed $attempts times"
+    exit 1
+  fi
+  echo "::warning::$* failed on attempt $attempt of $attempts; trying again in $((attempt * 30)) seconds"
+  sleep $((attempt * 30))
+done
