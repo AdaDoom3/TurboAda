@@ -36515,7 +36515,8 @@ void Resolve_Declaration_List (Node *region, Node_List *list) {
 
 void Elaborate_Package_Specification (Symbol *package, Node *specification,
                                       Package_Elaboration how) {
-  Package_Part saved_part = Semantics->package_part;
+  Package_Part saved_part    = Semantics->package_part;
+  int          errors_before = Error_Count;
   Resolve_Package_Part (specification, true);
   if (package and how.export_between_parts) {
     Populate_Package_Exports (package, specification);
@@ -36524,6 +36525,7 @@ void Elaborate_Package_Specification (Symbol *package, Node *specification,
   }
   if (how.private_part) Resolve_Package_Part (specification, false);
   Semantics->package_part = saved_part;
+  if (Error_Count != errors_before) specification->package_specification.was_rejected = true;
   if (how.mark_package_level) {
     Mark_Package_Level_Objects (&specification->package_specification.visible_declarations);
     Mark_Package_Level_Objects (&specification->package_specification.private_declarations);
@@ -49933,6 +49935,8 @@ void Check_Bodies_Are_Declared (Node_List *declared_in, Node *specification, Nod
     Node *unit = Get_Declared_Unit (item);
     Slice name = Get_Unit_Name (unit);
     if (name.length == 0) continue;
+    if (unit->kind == NK_PACKAGE_SPECIFICATION and unit->package_specification.was_rejected)
+      continue;
     Reject_At (closing, "a body is required for %s '%.*s'", Spell_Program_Unit (item),
                (int) name.length, name.data);
     Report_Note (unit->location, "the %s '%.*s' is declared here", Spell_Program_Unit (item),
@@ -54593,7 +54597,7 @@ Representation Pick_Descriptor_Representation () {
 void Output_Reserve (Output_Buffer *buffer, size_t extra) {
   size_t wanted = Checked_Sum (buffer->length, Checked_Sum (extra, 1));
   if (wanted <= buffer->capacity) return;
-  buffer->capacity = Grown_Capacity (buffer->capacity, wanted, 4096, SIZE_MAX);
+  buffer->capacity = Grown_Capacity (buffer->capacity, wanted, 4096, PTRDIFF_MAX);
   buffer->text     = Allocated (realloc (buffer->text, buffer->capacity));
 }
 
@@ -54799,11 +54803,6 @@ void Emit_String_Const (const char *format, ...) {
   va_end (arguments);
   cg->module.string_const_size += length;
   cg->module.string_const_buffer[cg->module.string_const_size] = '\0';
-}
-
-void Emit_String_Const_Symbol_Name (Symbol *symbol) {
-  Slice name = Get_Emitted_Name (symbol);
-  Emit_String_Const ("%.*s", (int) name.length, name.data);
 }
 
 Register_Spelling Register_Spelling_Of (u32 reg) {
@@ -55639,11 +55638,19 @@ void Debug_Declare_Variable (Symbol *symbol, u32 argument) {
   if (Debug_Current_Scope () == cg->debug.scope_id)
     Vector_Push (cg->debug.retained, variable);
   Debug_Variable_Remember (symbol, variable);
+  if (not argument and not descriptor
+      and (Is_Dynamic_Size (symbol->type) or Is_Class_Wide (symbol->type)
+           or Object_Is_Held_Off_The_Stack (symbol))) {
+    u32 cell = Emit_Frame_Slot ("alloca ptr  ; where the debugger finds %s\n", name);
+    Emit ("  store ptr %s, ptr %s\n", storage, REG (cell));
+    storage    = Arena_Format ("%s", REG (cell));
+    expression = expression[0] ? Arena_Format ("DW_OP_deref, %s", expression) : "DW_OP_deref";
+  }
   cg->debug.force_location = true;
   Emit_Impl (__func__, __LINE__,
-             "  call void @llvm.dbg.declare(metadata ptr %s, "
-             "metadata !%u, metadata !DIExpression(%s))\n", storage, variable,
-             expression);
+             "  call void %s(metadata ptr %s, "
+             "metadata !%u, metadata !DIExpression(%s))\n", Global ("llvm.dbg.declare"), storage,
+             variable, expression);
 }
 
 void Debug_Declare_Entry_Formals (Node_List *parameters) {
@@ -55797,7 +55804,7 @@ void Function_Body_Begin () {
 void Function_Header_Attributes () {
   Output_Buffer *out = cg->ir.output;
   if (cg->function.has_landing_pad)
-    Output_Format (out, " personality ptr %s", Target_Unwind_Model ()->personality);
+    Output_Format (out, " personality ptr %s", Global (Target_Unwind_Model ()->personality));
   else if (not cg->function.emits_unwinding_call)
     Output_Format (out, " nounwind uwtable");
   if (cg->debug.info and cg->debug.scope_id)
@@ -55972,12 +55979,14 @@ void Note_Line_Start (const char *text, size_t length) {
   }
 }
 
-void Definition_Open () {
+void Definition_Open (const char *name, Linkage linkage) {
   Emitted.definition_open = true;
+  Item_Open (Slice_Of_Text (name), Linkages[linkage].facts, "");
 }
 
 void Definition_Close () {
   Emitted.definition_open = false;
+  Item_Close ();
   if (cg->debug.info) Debug_Subprogram_Close ();
 }
 
@@ -55999,11 +56008,11 @@ void Note_Dynamic_Alloca () {
   if (cg->ir.output == &cg->function.body) cg->probe.body_dynamic_alloca_count++;
 }
 
-void Note_Self_Call (Symbol *target) {
+void Note_Self_Call (Symbol *target, size_t callee_at) {
   if (cg->ir.output != &cg->function.body or not cg->function.current_function) return;
   if (not Slices_Equal (Get_Emitted_Name (target),
                         Get_Emitted_Name (cg->function.current_function))) return;
-  Emitted.self_call_pending = true;
+  Emitted.self_call_at = callee_at + 1;
 }
 
 void Operands_Begin () {
@@ -56129,11 +56138,9 @@ u32 Emit_Call_Impl (Call_Form form, Call_Nature nature,
     Emit_Impl (source_function, source_line, "  %s = %s ", REG (result), opcode);
   else
     Emit_Impl (source_function, source_line, "  %s ", opcode);
-  if (Emitted.self_call_pending) {
-    Emitted.self_call_pending = false;
-    Vector_Push (Emitted.self_calls,
-                 cg->ir.output->length + (size_t) (strchr (rendered, '@') - rendered));
-  }
+  if (Emitted.self_call_at)
+    Vector_Push (Emitted.self_calls, cg->ir.output->length + Emitted.self_call_at - 1);
+  Emitted.self_call_at = 0;
   Emit_Impl (source_function, source_line, "%s\n", rendered);
 
   if (spells_an_invoke) {
@@ -56197,7 +56204,7 @@ Type_State_Copy *Open_Type_State_Copy (Representation representation, Type_State
   u32 slot = Emit_Frame_Slot ("getelementptr i8, ptr %%__type_state, i64 %u"
                               "  ; this activation's %s\n", offset, name);
   Frame_Slot_Begin ();
-  u32 entry = Emit_Result ("load %s, ptr @%s\n", Spell_Type (representation.type), name);
+  u32 entry = Emit_Result ("load %s, ptr %s\n", Spell_Type (representation.type), Global (name));
   Emit_Store (representation, entry, slot);
   Frame_Slot_End ();
   Vector_Push (*block, ((Type_State_Copy){ .key  = key, .offset = offset,
@@ -56232,8 +56239,8 @@ u32 Emit_Type_State_Load (Representation representation, Type_State_Key key) {
   u32 address = Emit_Type_State_Address (key);
   return address
     ? Emit_Load (representation, address).reg
-    : Emit_Result ("load %s, ptr @%s\n", Spell_Type (representation.type),
-                   TYPE_STATE_NAME (key));
+    : Emit_Result ("load %s, ptr %s\n", Spell_Type (representation.type),
+                   Global (TYPE_STATE_NAME (key)));
 }
 
 void Emit_Type_State_Hold (Representation representation, u32 value, Type_State_Key key) {
@@ -56244,8 +56251,8 @@ void Emit_Type_State_Hold (Representation representation, u32 value, Type_State_
 }
 
 void Emit_Type_State_Store (Representation representation, u32 value, Type_State_Key key) {
-  Emit ("  store %s %s, ptr @%s\n", Spell_Type (representation.type), REG (value),
-        TYPE_STATE_NAME (key));
+  Emit ("  store %s %s, ptr %s\n", Spell_Type (representation.type), REG (value),
+        Global (TYPE_STATE_NAME (key)));
   Emit_Type_State_Hold (representation, value, key);
 }
 
@@ -56299,9 +56306,9 @@ u32 Emit_Declared_Object_Storage (u32 byte_size, Type *type, const char *what) {
   u32 off_stack_label = Emit_Label (), on_stack_label = Emit_Label (), settled = Emit_Label ();
   Emit_Branch_Weighted (large, off_stack_label, on_stack_label, BRANCH_COLD_WHEN_TRUE);
   Emit_Label_Here (off_stack_label);
-  u32 taken = Emit_Raising_Result ("ptr @__ada_sec_stack_alloc(iPTR %s)"
+  u32 taken = Emit_Raising_Result ("ptr %s(iPTR %s)"
                                    "  ; %s, too large to trust to the stack",
-                                   REG (byte_size), what);
+                                   Global ("__ada_sec_stack_alloc"), REG (byte_size), what);
   Emit ("  store ptr %s, ptr %s\n", REG (taken), REG (slot));
   Emit_Branch_If_Needed (settled);
   Emit_Label_Here (on_stack_label);
@@ -56544,7 +56551,7 @@ void Emit_Branch_Weighted (I1 condition, u32 when_true, u32 when_false,
 I1 Emit_Byte_Compare (Operand left_address, Operand right_address,
                       Operand byte_count) {
   u32 answer = Emit_Call_Result (
-      "" C_INT_TYPE " @memcmp (ptr %s, ptr %s, %s %s)",
+      "" C_INT_TYPE " %s (ptr %s, ptr %s, %s %s)", Global ("memcmp"),
       OPERAND_TEXT (left_address), OPERAND_TEXT (right_address),
       OPERAND_TYPED (byte_count));
   return Emit_Compare (TK_EQ, Make_Register_Operand (answer, C_INT_REPRESENTATION),
@@ -57063,8 +57070,7 @@ void Emit_Local_Reference (Symbol *symbol) {
 }
 
 void Emit_Global_Reference (Symbol *symbol) {
-  Emit ("@");
-  Emit_Symbol_Name (symbol);
+  Emit ("%s", Global_Of_Symbol (symbol, ""));
 }
 
 u32 Emit_Symbol_Address (Symbol *symbol) {
@@ -57238,7 +57244,11 @@ void Emit_Symbol_Reference (Symbol *symbol) {
     Emit ("%s", Spell_Shared_Passive_Storage (symbol, passive));
     return;
   }
-  Emit (Is_Global (symbol) ? "@" : "%%");
+  if (Is_Global (symbol)) {
+    Emit_Global_Reference (symbol);
+    return;
+  }
+  Emit ("%%");
   Emit_Symbol_Name (symbol);
 }
 
@@ -57256,14 +57266,17 @@ void Emit_Exception_Identity_Global (const char *mangled, Symbol *exception) {
   }
   for (size_t k = 0; k < length; k++) upper[k] = (char) toupper ((unsigned char) upper[k]);
   upper[length] = '\0';
-  Emit ("@__exc.%s = linkonce_odr constant [%u x i8] c\"%s\\00\"\n",
-        mangled, (unsigned) (length + 1), upper);
+  const char *named = Arena_Format ("__exc.%s", mangled);
+  Item_Open (Slice_Of_Text (named), RUNTIME_KIND_OBJECT, "");
+  Emit ("@%s = linkonce_odr constant [%u x i8] c\"%s\\00\"\n", named, (unsigned) (length + 1),
+        upper);
+  Item_Close ();
 }
 
 void Emit_Exception_Reference (Symbol *exception) {
   Symbol     *denoted = Get_Denoted_Exception (exception);
   const char *spelled = Spell_Symbol (denoted);
-  Emit ("@__exc.%s", spelled);
+  Emit ("%s", Global (Arena_Format ("__exc.%s", spelled)));
   Note_Exception_Identity (spelled, denoted);
 }
 
@@ -57295,15 +57308,9 @@ const char *Spell_Storage (Symbol *symbol) {
       Append_Separate_Callee (symbol);
   }
   if (uplevel) Ensure_Frame_Alias (symbol);
-  const char *prefix = uplevel ? "%__frame."
-                     : Is_Global (symbol) ? "@" : "%";
-  Slice       name   = Get_Emitted_Name (symbol);
-  size_t      length = strlen (prefix);
-  char       *text   = Arena_Allocate (length + name.length + 1);
-  memcpy (text, prefix, length);
-  memcpy (text + length, name.data, name.length);
-  text[length + name.length] = '\0';
-  return text;
+  if (not uplevel and Is_Global (symbol)) return Global_Of_Symbol (symbol, "");
+  Slice name = Get_Emitted_Name (symbol);
+  return Arena_Format ("%s%.*s", uplevel ? "%__frame." : "%", (int) name.length, name.data);
 }
 
 void Emit_Symbol_Storage (Symbol *symbol) {
@@ -57314,10 +57321,10 @@ bool Emit_Bind_Accept_Formal_To_Frame (Symbol *symbol) {
   if (not symbol or not symbol->frame_offset_assigned or
       cg->function.current_nesting_level == 0)
     return false;
-  Emit_Local_Reference (symbol);
-  Emit (" = getelementptr i8, ptr %%__frame_base, i64 %lld"
-        "  ; accept formal frame slot (uplevel-readable)\n",
-        (long long) Frame_Offset_Of (symbol));
+  Emit_Local_Frame_Slot (symbol,
+                         " = getelementptr i8, ptr %%__frame_base, i64 %lld"
+                         "  ; accept formal frame slot (uplevel-readable)\n",
+                         (long long) Frame_Offset_Of (symbol));
   return true;
 }
 
@@ -57437,9 +57444,7 @@ void Emit_Instance_Global_Definition (Symbol *symbol, Type *fallback_type,
   if (Symbol_Emission_Of (symbol)->extern_emitted) return;
   Symbol_Emission_Of (symbol)->extern_emitted = true;
   Instance_Cell cell = Instance_Cell_Of (symbol, fallback_type);
-  Emit_String_Const ("@");
-  Emit_String_Const_Symbol_Name (symbol);
-  Emit_String_Const (" = linkonce_odr %sglobal %s %s",
+  Emit_String_Object (Spell_Symbol (symbol), RUNTIME_KIND_OBJECT, " = linkonce_odr %sglobal %s %s",
                      symbol->is_thread_local ? "thread_local(initialexec) "
                                              : "",
                      cell.type, cell.zero);
@@ -57611,7 +57616,8 @@ void Emit_Raise_Exception (const char *exception_name, const char *comment) {
 }
 
 void Emit_Raise_Exception_Here (const char *exception_name, const char *comment) {
-  u32 identity = Emit_Result ("ptrtoint ptr @__exc.%s to " RUNTIME_WORD_TYPE "\n", exception_name);
+  u32 identity = Emit_Result ("ptrtoint ptr %s to " RUNTIME_WORD_TYPE "\n",
+                              Global (Arena_Format ("__exc.%s", exception_name)));
   Emit_Raise_Identity (identity, comment);
 }
 
@@ -57782,12 +57788,13 @@ bool Emit_Collection_Record_Reference (Type *access_type, const char **name) {
   Symbol *named   = root->defining_symbol;
   Slice   mangled = Symbol_Mangle_Name (named);
   if (not mangled.length) return false;
-  *name = Arena_Format ("@__ada_pool.%.*s", (int) mangled.length, mangled.data);
+  const char *pool = Arena_Format ("__ada_pool.%.*s", (int) mangled.length, mangled.data);
+  *name            = Global (pool);
   if (not Symbol_Emission_Of (named)->collection_record_defined) {
     Symbol_Emission_Of (named)->collection_record_defined = true;
-    Emit_String_Const ("%s = linkonce_odr global " POOL_STORAGE_TYPE
-                       " %s  ; collection of %.*s\n",
-                       *name,
+    Emit_String_Object (pool, RUNTIME_KIND_OBJECT,
+                        " = linkonce_odr global " POOL_STORAGE_TYPE
+                        " %s  ; collection of %.*s\n",
                        Collection_Size_Is_Stated (access_type)
                          ? POOL_RESERVATION_STATED
                          : POOL_RESERVATION_DEFAULT,
@@ -57800,8 +57807,8 @@ void Emit_Collection_Budget_Debit (Type *access_type, u32 size) {
   u32 budget = Emit_Collection_Budget_Address (access_type);
   if (not budget) return;
   u32 granted = Emit_Helper_Result (
-    "i1 @__ada_budget_debit (ptr %s, iPTR %s)"
-    "  ; collection remaining", REG (budget), REG (size));
+    "i1 %s (ptr %s, iPTR %s)"
+    "  ; collection remaining", Global ("__ada_budget_debit"), REG (budget), REG (size));
   Emit_Check_With_Raise_Named (granted, false, "storage_error",
                                "collection exhausted");
 }
@@ -57809,9 +57816,9 @@ void Emit_Collection_Budget_Debit (Type *access_type, u32 size) {
 void Emit_Collection_Budget_Credit (Type *access_type, u32 size) {
   u32 budget = Emit_Collection_Budget_Address (access_type);
   if (not budget) return;
-  Emit_Helper_Void ("void @__ada_budget_credit (ptr %s, iPTR %s)"
-                    "  ; deallocation returns storage", REG (budget),
-                    REG (size));
+  Emit_Helper_Void ("void %s (ptr %s, iPTR %s)"
+                    "  ; deallocation returns storage", Global ("__ada_budget_credit"),
+                    REG (budget), REG (size));
 }
 
 void Emit_Storage_Error_If_Oversized_Static (u64 bytes) {
@@ -57833,7 +57840,7 @@ void Emit_Stack_Probe_Guard (const char *size_operand, bool measured) {
 
   Emit_Name_Next ("stack.now");
   u32 stack = Emit_Helper_Result (
-    "ptr @llvm.stacksave.p0()  ; where the stack is now");
+    "ptr %s()  ; where the stack is now", Global ("llvm.stacksave.p0"));
   Emit_Name_Next ("stack.now.addr");
   u32 reached = Emit_Result (
     "ptrtoint ptr %s to i64\n", REG (stack));
@@ -57846,13 +57853,13 @@ void Emit_Stack_Probe_Guard (const char *size_operand, bool measured) {
   }
   Emit_Name_Next ("stack.floor");
   u32 floor = Emit_Result (
-    "load i64, ptr @__stack_floor  ; and where it may not\n");
+    "load i64, ptr %s  ; and where it may not\n", Global ("__stack_floor"));
   Emit_Name_Next ("stack.fits");
   I1 fits = Emit_Icmp ("ugt", Make_Integer_Representation (64, false), reached, floor);
 
   Emit_Branch_Weighted (fits, ok_label, slow_label, BRANCH_COLD_WHEN_FALSE);
   Emit_Label_Here (slow_label);
-  Emit_Raising_Void ("void @__ada_stack_check(iPTR %s)  ; storage exhaustion check",
+  Emit_Raising_Void ("void %s(iPTR %s)  ; storage exhaustion check", Global ("__ada_stack_check"),
                      size_operand);
   Emit_Label_Here (ok_label);
   cg->function.block_terminated = false;
@@ -57894,10 +57901,12 @@ Value Emit_Overflow_Checked_Operation (u32 left, u32 right, const char *opcode,
     return Wrap_As (computed, result_type);
   }
 
-  u32 pair = Emit_Helper_Result ("{%s, i1} @llvm.%s.with.overflow.%s(%s %s, %s %s)",
+  u32 pair = Emit_Helper_Result ("{%s, i1} %s(%s %s, %s %s)",
                                  Spell_Type (operand_representation.type),
-                                 wrapping->intrinsic[operand_representation.is_unsigned],
-                                 Spell_Type (operand_representation.type),
+                                 Global (Arena_Format (
+                                           "llvm.%s.with.overflow.%s",
+                                           wrapping->intrinsic[operand_representation.is_unsigned],
+                                           Spell_Type (operand_representation.type))),
                                  Spell_Type (operand_representation.type), REG (left),
                                  Spell_Type (operand_representation.type), REG (right));
 
@@ -59045,8 +59054,8 @@ Descriptor_Block Emit_Descriptor_Block (Array_Copy_Storage_Kind storage,
   block.bounds = storage == ARRAY_COPY_IN_THE_FRAME_KIND
     ? Emit_Object_Storage (bytes, "bounds and elements, in the frame")
     : storage == ARRAY_COPY_ON_HEAP_KIND
-      ? Emit_Call_Result ("ptr @malloc (iPTR %s)", REG (bytes))
-      : Emit_Raising_Result ("ptr @__ada_sec_stack_alloc(iPTR %s)", REG (bytes));
+      ? Emit_Call_Result ("ptr %s (iPTR %s)", Global ("malloc"), REG (bytes))
+      : Emit_Raising_Result ("ptr %s(iPTR %s)", Global ("__ada_sec_stack_alloc"), REG (bytes));
   Emit_Name_Next ("a.data");
   block.data = Emit_Static_Offset (block.bounds, head);
   return block;
@@ -59129,10 +59138,8 @@ Representation Preevaluated_Slot_Representation (Representation representation) 
 
 u32 Reserve_Discriminant_Value_Global (Representation representation) {
   u32 global_id = ++cg->module.runtime_type_counter;
-  Emit_String_Const ("@%s = internal global %s zeroinitializer\n",
-                     TYPE_STATE_NAME (Type_State (TYPE_STATE_PREEVALUATED,
-                                                  global_id, 0)),
-                     Spell_Type (Preevaluated_Slot_Representation (representation).type));
+  Emit_State_Word (Type_State (TYPE_STATE_PREEVALUATED, global_id, 0),
+                   Spell_Type (Preevaluated_Slot_Representation (representation).type));
   return global_id;
 }
 
@@ -59157,9 +59164,9 @@ u32 Emit_Load_Preevaluated_Global (u32 global_id, Representation want) {
 
 void Emit_Memory_Operation (const char *intrinsic, u32 destination, u32 source, u32 size_reg,
                             bool is_volatile) {
-  Emit_Helper_Void ("void @llvm.%s.p0.p0.%s(ptr %s, ptr %s, %s %s, i1 %s)",
-                    intrinsic, Spell_Size_Type (), REG (destination), REG (source),
-                    Spell_Size_Type (), REG (size_reg),
+  Emit_Helper_Void ("void %s(ptr %s, ptr %s, %s %s, i1 %s)",
+                    Global (Arena_Format ("llvm.%s.p0.p0.%s", intrinsic, Spell_Size_Type ())),
+                    REG (destination), REG (source), Spell_Size_Type (), REG (size_reg),
                     is_volatile ? "true" : "false");
 }
 
@@ -59168,10 +59175,11 @@ void Emit_Memcpy (u32 destination, u32 source, u32 size_reg) {
 }
 
 void Emit_Memcpy_Bytes (u32 destination, u32 source, u64 bytes, const char *comment) {
-  Emit_Helper_Void ("void @llvm.memcpy.p0.p0.%s(ptr %s, ptr %s, %s %llu,"
-                    " i1 false)%s%s", Spell_Size_Type (), REG (destination), REG (source),
-                    Spell_Size_Type (), (unsigned long long) bytes, comment ? "  ; " : "",
-                    comment ? comment : "");
+  Emit_Helper_Void ("void %s(ptr %s, ptr %s, %s %llu,"
+                    " i1 false)%s%s",
+                    Global (Arena_Format ("llvm.memcpy.p0.p0.%s", Spell_Size_Type ())),
+                    REG (destination), REG (source), Spell_Size_Type (),
+                    (unsigned long long) bytes, comment ? "  ; " : "", comment ? comment : "");
 }
 
 void Emit_Memmove (u32 destination, u32 source, u32 size_reg) {
@@ -59179,21 +59187,23 @@ void Emit_Memmove (u32 destination, u32 source, u32 size_reg) {
 }
 
 void Emit_Byte_Move (u32 destination, u32 source, u64 bytes, const char *comment) {
-  Emit_Helper_Void ("void @llvm.memmove.p0.p0.%s(ptr %s, ptr %s, "
-                    "%s %llu, i1 false)  ; %s", Spell_Size_Type (),
-                    REG (destination), REG (source), Spell_Size_Type (), (unsigned long long) bytes,
-                    comment);
+  Emit_Helper_Void ("void %s(ptr %s, ptr %s, "
+                    "%s %llu, i1 false)  ; %s",
+                    Global (Arena_Format ("llvm.memmove.p0.p0.%s", Spell_Size_Type ())),
+                    REG (destination), REG (source), Spell_Size_Type (),
+                    (unsigned long long) bytes, comment);
 }
 
 void Emit_Memcpy_To_Symbol_Sized (Symbol *destination, u32 source,
                                   const char *size_operand, const char *comment) {
   u32 into = Emit_Symbol_Address (destination);
   Emit_Helper_Void (
-    "void @llvm.memcpy.p0.p0.%s(ptr %s, ptr %s, %s %s, i1 %s)%s%s",
-     Spell_Size_Type (), REG (into), REG (source), Spell_Size_Type (), size_operand,
-     Move_Is_Plain (Object_Shared_Access (destination), SHARED_ACCESS_PLAIN,
+    "void %s(ptr %s, ptr %s, %s %s, i1 %s)%s%s",
+                    Global (Arena_Format ("llvm.memcpy.p0.p0.%s", Spell_Size_Type ())), REG (into),
+                    REG (source), Spell_Size_Type (), size_operand,
+                    Move_Is_Plain (Object_Shared_Access (destination), SHARED_ACCESS_PLAIN,
                       destination->type) ? "false" : "true",
-     comment ? "  ; " : "", comment ? comment : "");
+                    comment ? "  ; " : "", comment ? comment : "");
 }
 
 void Emit_Memcpy_To_Symbol (Symbol *destination, u32 source, i64 bytes, const char *comment) {
@@ -59378,7 +59388,7 @@ u32 Emit_Bounds_Storage (Bounds_Storage_Kind where, Representation bound_represe
                             dimension_count * 2, Spell_Type (bound_representation.type),
                             dimension_count);
   }
-  return Emit_Raising_Result ("ptr @__ada_allocate (iPTR %u)  ; bounds for %u dims",
+  return Emit_Raising_Result ("ptr %s (iPTR %u)  ; bounds for %u dims", Global ("__ada_allocate"),
                               Measure_Bounds_Bytes (bound_representation, dimension_count),
                               dimension_count);
 }
@@ -59428,14 +59438,15 @@ bool Spell_Static_Bounds_Constant (const i128 *low, const i128 *high,
 
   u32         id       = cg->ir.bounds_const_id++;
   const char *spelling = Spell_Type (bound_representation.type);
-  Emit_String_Const ("@.bnd%u = private unnamed_addr constant [%u x %s] [",
-                     id, dimension_count * 2, spelling);
+  const char *named    = Arena_Format (".bnd%u", id);
+  Emit_String_Object (named, RUNTIME_KIND_OBJECT, " = private unnamed_addr constant [%u x %s] [",
+                      dimension_count * 2, spelling);
   for (u32 i = 0; i < dimension_count; i++)
     Emit_String_Const ("%s%s %s, %s %s", i ? ", " : "",
                        spelling, I128_Decimal (low[i]),
                        spelling, I128_Decimal (high[i]));
   Emit_String_Const ("]  ; static bounds for %u dims\n", dimension_count);
-  snprintf (operand, operand_size, "@.bnd%u", id);
+  snprintf (operand, operand_size, "%s", Global (named));
   return true;
 }
 
@@ -59843,7 +59854,7 @@ void Emit_Fat_Pointer_Insertvalue_Named (const char *prefix, const char *data_ex
   const char *bounds_struct = Spell_Bounds_Type (bound_representation);
 
   Emit_Stemmed (prefix,
-                "  %%$_bnd = call ptr @__ada_sec_stack_alloc(iPTR %u)\n",
+                "  %%$_bnd = call ptr %s(iPTR %u)\n", Global ("__ada_sec_stack_alloc"),
                 Measure_Bounds_Bytes (bound_representation, 1));
 
   Emit_Stemmed (prefix,
@@ -60629,7 +60640,8 @@ Bound_Temps Emit_Bounds (Type *type, u32 dimension) {
 
 void Emit_Exception_Handler_Setup (Exception_Setup *setup) {
   u32 master_slot = Emit_Alloca_Store (POINTER_REPRESENTATION,
-                                       Emit_Helper_Result ("ptr @__ada_master_current()"));
+                                       Emit_Helper_Result ("ptr %s()",
+                                                           Global ("__ada_master_current")));
 
   setup->normal_label  = Emit_Label ();
   setup->handler_label = Emit_Label ();
@@ -60640,7 +60652,7 @@ void Emit_Exception_Handler_Setup (Exception_Setup *setup) {
   cg->function.block_terminated = true;
 
   Emit_Label_Here (unwind_label);
-  Emit_Helper_Void ("void @__ada_master_unwind(ptr %s)",
+  Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_master_unwind"),
                     REG (Emit_Result ("load ptr, ptr %s\n", REG (master_slot))));
   Emit ("  br label %%L%u\n", setup->handler_label);
   cg->function.block_terminated = true;
@@ -60681,7 +60693,7 @@ void Emit_Landing_Pad (u32 continuation) {
     cg->function.block_terminated = true;
     Emit_Label_Here (caught);
     u32 pad = Emit_Result ("catchpad within %s [ptr null]\n", REG (dispatch));
-    Emit_Result ("call ptr @llvm.wasm.get.exception(token %s)\n", REG (pad));
+    Emit_Result ("call ptr %s(token %s)\n", Global ("llvm.wasm.get.exception"), REG (pad));
     Emit ("  catchret from %s to label %%L%u\n", REG (pad), continuation);
   } else {
     Emit_Result (cg->debug.info
@@ -60699,14 +60711,14 @@ void Emit_Raise_Identity (u32 identity, const char *comment) {
   if (cg->function.open_region and cg->ir.output == &cg->function.body) {
     u32 as_pointer = Emit_Result ("inttoptr " RUNTIME_WORD_TYPE " %s to ptr\n",
                                   REG (identity));
-    Emit ("  store ptr %s, ptr @__current_exception  ; %s\n",
-          REG (as_pointer), comment);
-    u32 pending = Emit_Result ("load ptr, ptr @__pending_detail\n");
-    Emit ("  store ptr %s, ptr @__reported_detail\n", REG (pending));
-    Emit ("  store ptr null, ptr @__pending_detail\n");
+    Emit ("  store ptr %s, ptr %s  ; %s\n", REG (as_pointer), Global ("__current_exception"),
+          comment);
+    u32 pending = Emit_Result ("load ptr, ptr %s\n", Global ("__pending_detail"));
+    Emit ("  store ptr %s, ptr %s\n", REG (pending), Global ("__reported_detail"));
+    Emit ("  store ptr null, ptr %s\n", Global ("__pending_detail"));
     Emit ("  br label %%L%u\n", cg->function.open_region->raise_label);
   } else {
-    Emit_Raising_Void ("void @__ada_raise(i64 %s)  ; %s", REG (identity), comment);
+    Emit_Raising_Void ("void %s(i64 %s)  ; %s", Global ("__ada_raise"), REG (identity), comment);
     Emit ("  unreachable\n");
   }
   cg->function.block_terminated = true;
@@ -60719,8 +60731,8 @@ void Emit_Pending_Message_Text (const char *message) {
   codes[length] = 0;
   u32 text = Emit_String_Literal_Data (cg->ir.string_id++, length + 1, codes,
                                        Make_Integer_Representation (8, false));
-  Emit ("  store ptr %s, ptr @__pending_detail  ; the next raise's message\n",
-        REG (text));
+  Emit ("  store ptr %s, ptr %s  ; the next raise's message\n", REG (text),
+        Global ("__pending_detail"));
 }
 
 void Emit_Pending_Message_Value (Node *message) {
@@ -60732,7 +60744,7 @@ void Emit_Pending_Message_Of (Node *message, Value text) {
               ? text.reg
               : Normalize_To_Fat_Pointer (message, text, message->type,
                                           Pick_Bound_Representation (message->type));
-  Emit_Helper_Void ("void @__ada_pend_message(" FAT_PTR_TYPE " %s)",
+  Emit_Helper_Void ("void %s(" FAT_PTR_TYPE " %s)", Global ("__ada_pend_message"),
                     REG (fat_pointer));
 }
 
@@ -60753,8 +60765,9 @@ u32 Emit_Handled_Occurrence () {
 }
 
 void Emit_Capture_Occurrence (u32 occurrence) {
-  Emit_Helper_Void ("void @__ada_occurrence_capture(ptr %s)"
-                    "  ; the occurrence this handler handles", REG (occurrence));
+  Emit_Helper_Void ("void %s(ptr %s)"
+                    "  ; the occurrence this handler handles", Global ("__ada_occurrence_capture"),
+                    REG (occurrence));
 }
 
 bool Handler_Raises_Again (Node *handler) {
@@ -60772,19 +60785,19 @@ void Emit_Reraise () {
     Emit ("  br label %%L%u  ; reraise into the enclosing frame\n",
           cg->function.open_region->raise_label);
   } else {
-    Emit_Raising_Void ("void @__ada_reraise()");
+    Emit_Raising_Void ("void %s()", Global ("__ada_reraise"));
     Emit ("  unreachable\n");
   }
   cg->function.block_terminated = true;
 }
 
 u32 Emit_Current_Exception_Id () {
-  u32 exception_id = Emit_Helper_Result ("i64 @__ada_current_exception()");
+  u32 exception_id = Emit_Helper_Result ("i64 %s()", Global ("__ada_current_exception"));
   return exception_id;
 }
 
 I1 Emit_Is_The_Abort (u32 exception_id) {
-  u32 abort_id = Emit_Result ("ptrtoint ptr @__exc.abort to " RUNTIME_WORD_TYPE "\n");
+  u32 abort_id = Emit_Result ("ptrtoint ptr %s to " RUNTIME_WORD_TYPE "\n", Global ("__exc.abort"));
   return Emit_Icmp ("eq", Make_Integer_Representation (64, false), exception_id, abort_id);
 }
 
@@ -60961,7 +60974,7 @@ bool Emit_Level_Word_Slot (Symbol *symbol, const char *comment) {
                 symbol->frame_offset_assigned and
                 Symbol_Needs_Activation_Record_Slot (symbol);
   symbol->has_runtime_accessibility_level = true;
-  if (not framed) Frame_Slot_Begin ();
+  Frame_Slot_Begin ();
   Emit ("  ");
   Emit_Level_Slot_Reference (symbol);
   if (framed)
@@ -61249,8 +61262,9 @@ Value Emit_Convert_Ext (u32 source, Representation source_representation,
           REG (int_temp));
 
   } else if (source_is_float and not target_is_pointer) {
-    u32 rounded = Emit_Helper_Result ("%s @__ada_round_%s(%s %s)", Spell_Type (source_type),
-                                      source_type.bits == 32 ? "f32" : "f64",
+    u32 rounded = Emit_Helper_Result ("%s %s(%s %s)", Spell_Type (source_type),
+                                      Global (source_type.bits == 32 ? "__ada_round_f32"
+                                              : "__ada_round_f64"),
                                       Spell_Type (source_type), REG (source));
     Emit ("  %s = %s %s %s to %s\n", REG (result),
           is_unsigned or (target_is_int and target_representation.is_unsigned) ? "fptoui"
@@ -61599,8 +61613,10 @@ void Emit_Float_Finite_Check (u32 reg, Representation float_representation,
                               const char *comment) {
   const char *type_name = Spell_Type (float_representation.type);
   u32 magnitude = Emit_Helper_Result (
-    "%s @llvm.fabs.%s(%s %s)",
-    type_name, float_representation.type.bits == 32 ? "f32" : "f64", type_name, REG (reg));
+    "%s %s(%s %s)", type_name,
+                                      Global (float_representation.type.bits == 32 ? "llvm.fabs.f32"
+                                              : "llvm.fabs.f64"),
+                                      type_name, REG (reg));
   I1 infinite = { Emit_Result (
     "fcmp oeq %s %s, 0x7FF0000000000000\n", type_name, REG (magnitude)) };
   Emit_Raise_Constraint_Error_When (infinite, comment);
@@ -61667,8 +61683,8 @@ void Emit_Elaboration_Flag_Global_Named (Slice mangled) {
   if (not Name_Index_Insert (&cg->elaboration.flag_names,
                              Arena_Duplicate_Slice (mangled), 0))
     return;
-  Emit_String_Const ("@%.*s.elab = linkonce_odr global i1 false\n",
-                     (int)mangled.length, mangled.data);
+  Emit_String_Object (Arena_Format ("%.*s.elab", (int) mangled.length, mangled.data),
+                      RUNTIME_KIND_OBJECT, " = linkonce_odr global i1 false\n");
 }
 
 void Emit_Elaboration_Flag_Global (Symbol *symbol) {
@@ -61681,8 +61697,8 @@ u32 Emit_Elaboration_Flag_Load (Symbol *callee) {
   if (not callee or not Elaboration_Flag_Is_Kept (callee)) return 0;
   Slice mangled = Symbol_Mangle_Name (callee);
   Emit_Elaboration_Flag_Global (callee);
-  return Emit_Result ("load i1, ptr @%.*s.elab  ; access-before-elaboration flag of %.*s\n",
-                      (int)mangled.length, mangled.data, (int)callee->name.length,
+  return Emit_Result ("load i1, ptr %s  ; access-before-elaboration flag of %.*s\n",
+                      Elaboration_Flag_Of (mangled), (int) callee->name.length,
                       callee->name.data);
 }
 
@@ -62120,8 +62136,10 @@ Value Emit_Positional_Literal_Bounds (u32            data_pointer,
     high_register = Emit_Temp ();
     if (component_count == 0) {
       u32 pair = Emit_Helper_Result (
-        "{%s, i1} @llvm.ssub.with.overflow.%s(%s %s, %s 1)",
-        bound_text, bound_text, bound_text, REG (low_register), bound_text);
+        "{%s, i1} %s(%s %s, %s 1)", bound_text,
+                                     Global (Arena_Format ("llvm.ssub.with.overflow.%s",
+                                                           bound_text)),
+                                     bound_text, REG (low_register), bound_text);
       Emit ("  %s = extractvalue {%s, i1} %s, 0\n",
             REG (high_register), bound_text, REG (pair));
       Emit_Raise_Constraint_Error_When (Emit_I1_Result ("extractvalue {%s, i1} %s, 1\n", bound_text,
@@ -63010,13 +63028,10 @@ void Ensure_Runtime_Type_Globals (Type *type) {
   if (not needs) return;
   u32 id = ++cg->module.runtime_type_counter;
   Get_Definitions (type)->runtime_descriptor = id;
-  Emit_String_Const ("@%s = internal global " RUNTIME_WORD_TYPE " 0\n",
-                     TYPE_STATE_NAME (Type_State (TYPE_STATE_SIZE, id, 0)));
+  Emit_State_Word (Type_State (TYPE_STATE_SIZE, id, 0), RUNTIME_WORD_TYPE);
   for (u32 i = 0; i < type->array.index_count; i++) {
-    Emit_String_Const ("@%s = internal global " RUNTIME_WORD_TYPE " 0\n",
-                       TYPE_STATE_NAME (Type_State (TYPE_STATE_LOW, id, i)));
-    Emit_String_Const ("@%s = internal global " RUNTIME_WORD_TYPE " 0\n",
-                       TYPE_STATE_NAME (Type_State (TYPE_STATE_HIGH, id, i)));
+    Emit_State_Word (Type_State (TYPE_STATE_LOW, id, i), RUNTIME_WORD_TYPE);
+    Emit_State_Word (Type_State (TYPE_STATE_HIGH, id, i), RUNTIME_WORD_TYPE);
   }
 }
 
@@ -63082,10 +63097,9 @@ u32 Emit_Reciprocal_Division (u32 dividend, i128 divisor) {
   u32 shift      = Count_Leading_Zeros_64 ((u64) divisor);
   u64 normal     = (u64) divisor << shift;
   u64 reciprocal = (u64) (~(u128) 0 / normal - ((u128) 1 << Width_64));
-  return Emit_Helper_Result (SUPPORT_WHOLE_PAIR_WIDE " @" SUPPORT_CORE_WIDE
-                             "_divide_invariant(i128 %s, i64 %lld, i64 %lld, i64 %u)",
-                             REG (dividend), (long long) divisor, (long long) (i64) reciprocal,
-                             shift);
+  return Emit_Helper_Result (SUPPORT_WHOLE_PAIR_WIDE " %s(i128 %s, i64 %lld, i64 %lld, i64 %u)",
+                             Global (SUPPORT_CORE_WIDE "_divide_invariant"), REG (dividend),
+                             (long long) divisor, (long long) (i64) reciprocal, shift);
 }
 
 Value Emit_Exact_Quotient (Value dividend, Value divisor, Quotient_Rounding rounding) {
@@ -63096,8 +63110,8 @@ Value Emit_Exact_Quotient (Value dividend, Value divisor, Quotient_Rounding roun
   if (Register_Literal (divisor.reg, &literal) and literal == 1) return dividend;
   u32   pair     = Divides_By_Reciprocal (wide, divisor.reg, &literal)
                    ? Emit_Reciprocal_Division (dividend.reg, literal)
-                   : by_word ? Emit_Helper_Result (SUPPORT_WHOLE_PAIR_WIDE " @" SUPPORT_CORE_WIDE
-                                                   "_divide_by_word(i128 %s, i64 %s)",
+                   : by_word ? Emit_Helper_Result (SUPPORT_WHOLE_PAIR_WIDE " %s(i128 %s, i64 %s)",
+                                                   Global (SUPPORT_CORE_WIDE "_divide_by_word"),
                                                    REG (dividend.reg), REG (divisor.reg))
                    : NO_REGISTER;
   divisor = Emit_Coerce (divisor, wide);
@@ -63115,9 +63129,11 @@ Value Emit_Exact_Quotient (Value dividend, Value divisor, Quotient_Rounding roun
     step = Emit_Convert (Emit_Icmp_Const ("sgt", wide, remainder.reg, 0).reg, TRUTH_REPRESENTATION,
                          wide).reg;
   else {
-    u32 reach     = Emit_Helper_Result ("%s @llvm.abs.%s(%s %s, i1 false)", wide_name, wide_name,
+    u32 reach     = Emit_Helper_Result ("%s %s(%s %s, i1 false)", wide_name,
+                                        Global (Arena_Format ("llvm.abs.%s", wide_name)),
                                         wide_name, REG (remainder.reg));
-    u32 span      = Emit_Helper_Result ("%s @llvm.abs.%s(%s %s, i1 false)", wide_name, wide_name,
+    u32 span      = Emit_Helper_Result ("%s %s(%s %s, i1 false)", wide_name,
+                                        Global (Arena_Format ("llvm.abs.%s", wide_name)),
                                         wide_name, REG (divisor.reg));
     u32 short_of  = Emit_Result ("sub %s %s, %s\n", wide_name, REG (span), REG (reach));
     I1  halfway   = Emit_I1_Result ("icmp uge %s %s, %s\n", wide_name, REG (reach), REG (short_of));
@@ -63190,7 +63206,7 @@ Value Convert_Double_To_Integer_Representation (u32               value,
                                                 const char       *outside_message) {
   const char *callee      = Real_Rounding_Callees[rounding];
   u32         rounded     = callee
-    ? Emit_Helper_Result ("double @%s(double %s)", callee, REG (value)) : value;
+    ? Emit_Helper_Result ("double %s(double %s)", Global (callee), REG (value)) : value;
   u32         bits        = destination_representation.type.bits > 0
                             ? destination_representation.type.bits : 64;
   bool        is_unsigned = destination_representation.is_unsigned;
@@ -63723,8 +63739,8 @@ I1 Lower_Composite_Equality (Node *node) {
                                                     : NULL;
   if (left_type->equality_function_name and not inferred.reg and not declared) {
     Llvm_Type argument_representation = To_Representation (left_type).type;
-    return (I1){ Emit_Call_Result ("i1 @%s(%s %s, %s %s)",
-                                   left_type->equality_function_name,
+    return (I1){ Emit_Call_Result ("i1 %s(%s %s, %s %s)",
+                                   Global (left_type->equality_function_name),
                                    Spell_Type (argument_representation), REG (left_pointer),
                                    Spell_Type (argument_representation), REG (right_pointer)) };
   }
@@ -63829,7 +63845,7 @@ u32 Emit_Array_Order (Type *array_type, const u32 data[2],
                  Make_Register_Operand (length[1], size_representation),
                  "the elements both arrays hold").reg;
   u32            prefix              = Elements_Order_As_Bytes (array_type)
-    ? Emit_Call_Result (C_INT_TYPE " @memcmp (ptr %s, ptr %s, iPTR %s)",
+    ? Emit_Call_Result (C_INT_TYPE " %s (ptr %s, ptr %s, iPTR %s)", Global ("memcmp"),
                         REG (data[0]), REG (data[1]), REG (shared))
     : Emit_Element_Run_Order (array_type, data, shared);
   I1             lengths_same        = Emit_Icmp ("eq", size_representation, length[0], length[1]);
@@ -64604,17 +64620,19 @@ Value Lower_Exponentiation (Node *node, u32 left, u32 right,
     if (Target_Has_Extended_Float ()) {
       u32 exponent = Emit_Convert (right, right_representation,
                                    Make_Integer_Representation (64, false)).reg;
-      result       = Emit_Helper_Result ("%s @__ada_power_%s(%s %s, i64 %s)",
+      result       = Emit_Helper_Result ("%s %s(%s %s, i64 %s)",
                                          Spell_Type (base_representation.type),
-                                         base_representation.type.bits == 32 ? "f32" : "f64",
+                                         Global (base_representation.type.bits == 32
+                                                   ? "__ada_power_f32" : "__ada_power_f64"),
                                          Spell_Type (base_representation.type), REG (left),
                                          REG (exponent));
     } else {
       u32 exponent = Emit_Convert_To_Float (Wrap (right, right_representation), NULL,
                                             base_representation).reg;
-      result       = Emit_Helper_Result ("%s @llvm.pow.%s(%s %s, %s %s)",
+      result       = Emit_Helper_Result ("%s %s(%s %s, %s %s)",
                                          Spell_Type (base_representation.type),
-                                         base_representation.type.bits == 32 ? "f32" : "f64",
+                                         Global (base_representation.type.bits == 32
+                                                   ? "llvm.pow.f32" : "llvm.pow.f64"),
                                          Spell_Type (base_representation.type), REG (left),
                                          Spell_Type (base_representation.type), REG (exponent));
     }
@@ -64651,17 +64669,17 @@ Value Lower_Exponentiation (Node *node, u32 left, u32 right,
   if (is_unsigned and not Modulus_Is_Power_Of_Two (result_type) and
       Modulus_Of (result_type) <= UINT64_MAX) {
     u32 modulus = Emit_Int_Const ((i128) Modulus_Of (result_type), pow_representation).reg;
-    result = Emit_Helper_Result ("%s @__ada_modular_pow_mod(%s %s, %s %s, %s %s)",
+    result = Emit_Helper_Result ("%s %s(%s %s, %s %s, %s %s)",
                                  Spell_Type (pow_representation.type),
+                                 Global ("__ada_modular_pow_mod"),
                                  Spell_Type (pow_representation.type), REG (left),
                                  Spell_Type (pow_representation.type), REG (right),
                                  Spell_Type (pow_representation.type), REG (modulus));
   } else {
     result = Emit_Call (CALL_FORM_RESULT,
                         wraps ? CALL_OF_A_QUIET_HELPER : CALL_OF_A_RAISING_HELPER,
-                        "%s @%s(%s %s, %s %s)",
-                        Spell_Type (pow_representation.type), pow_function,
-                        Spell_Type (pow_representation.type), REG (left),
+                        "%s %s(%s %s, %s %s)", Spell_Type (pow_representation.type),
+                        Global (pow_function), Spell_Type (pow_representation.type), REG (left),
                         Spell_Type (pow_representation.type), REG (right));
     if (is_unsigned) result = Emit_Modular_Wrap (result, pow_representation, result_type);
   }
@@ -65352,8 +65370,9 @@ void Emit_Deferred_Abort_Check () {
   char        buffer[REG_MAX];
   const char *self         = in_body
     ? "%__self_tcb"
-    : Spell_Register (Emit_Result ("load ptr, ptr @__self_task\n"), buffer);
-  I1          aborted      = Emit_I1_Result ("call i1 @__ada_abort_takes_effect(ptr %s)\n", self);
+    : Spell_Register (Emit_Result ("load ptr, ptr %s\n", Global ("__self_task")), buffer);
+  I1          aborted      = Emit_I1_Result ("call i1 %s(ptr %s)\n",
+                                             Global ("__ada_abort_takes_effect"), self);
   Emit_Branch_Weighted (aborted, leave, continuation, BRANCH_COLD_WHEN_TRUE);
   if (not in_body) {
     Emit_Label_Here (leave);
@@ -65386,8 +65405,9 @@ u32 Emit_Delay_Nanoseconds (Node *delay) {
                      Rational_Multiply (Get_Base_Small (delay_type),
                                         Rational_From_Int (NANOSECONDS_PER_SECOND)),
                      QUOTIENT_ROUNDS_UP, Make_Integer_Representation (64, false)).reg
-    : Emit_Helper_Result ("i64 @llvm.fptosi.sat.i64.f64(double %s)",
-                          REG (Emit_Helper_Result ("double @llvm.ceil.f64(double %s)",
+    : Emit_Helper_Result ("i64 %s(double %s)", Global ("llvm.fptosi.sat.i64.f64"),
+                          REG (Emit_Helper_Result ("double %s(double %s)",
+                                                   Global ("llvm.ceil.f64"),
                                                    REG (Emit_Result ("fmul double %s, %d.0\n",
                                                                      REG (duration),
                                                                      NANOSECONDS_PER_SECOND)))));
@@ -65396,7 +65416,8 @@ u32 Emit_Delay_Nanoseconds (Node *delay) {
 u32 Emit_Delay_Deadline (Node *delay) {
   const Delay_Time_Base *base        = Delay_Time_Base_Of (delay);
   u32                    nanoseconds = Emit_Delay_Nanoseconds (delay);
-  return base->deadline ? Emit_Helper_Result ("i64 @%s(i64 %s)", base->deadline, REG (nanoseconds))
+  return base->deadline ? Emit_Helper_Result ("i64 %s(i64 %s)", Global (base->deadline),
+                                              REG (nanoseconds))
                         : nanoseconds;
 }
 
@@ -66628,11 +66649,17 @@ u32 Emit_Handed_Over_Word (const char *cell) {
 void Emit_Returned_Coextensions (Node *returned) {
   Type *result = cg->function.current_function->return_type;
   if (not Record_Owns_A_Coextension (result, 0)) return;
-  Node *bare  = Peel_Qualifications (Unwrap_Association (returned));
-  u32   bit   = 0;
-  u64   owned = Coextension_Mask_For (result, returned, &bit);
-  u32   given = bare and Is_A_Function_Call (bare)
-                  ? Emission_Of (bare)->coextension_owned_reg : 0;
+  Node   *bare   = Peel_Qualifications (Unwrap_Association (returned));
+  Symbol *object = Returned_Object_Name (bare);
+  if (object and object->is_return_object) {
+    result   = object->type;
+    returned = Declared_Initial_Value (object->declaration);
+    bare     = Peel_Qualifications (returned);
+  }
+  u32 bit   = 0;
+  u64 owned = Coextension_Mask_For (result, returned, &bit);
+  u32 given = bare and Is_A_Function_Call (bare)
+                ? Emission_Of (bare)->coextension_owned_reg : 0;
   if (not owned and not given) return;
   u32 word = Emit_Handed_Over_Word ("%__level_result");
   if (owned)
@@ -67717,14 +67744,16 @@ Protected_Action_Kind Classify_Protected_Action (const Symbol *operation) {
 }
 
 void Emit_Protected_Acquire (const Protected_Call *call) {
-  Emit_Raising_Void ("void @__ada_prot_%s(ptr %s)",
-                     Protected_Action_Routines[call->action].acquire,
+  Emit_Raising_Void ("void %s(ptr %s)",
+                     Global (Arena_Format ("__ada_prot_%s",
+                                           Protected_Action_Routines[call->action].acquire)),
                      REG (call->object));
 }
 
 void Emit_Protected_Release (const Protected_Call *call) {
-  Emit_Helper_Void ("void @__ada_prot_%s(ptr %s)",
-                    Protected_Action_Routines[call->action].release,
+  Emit_Helper_Void ("void %s(ptr %s)",
+                    Global (Arena_Format ("__ada_prot_%s",
+                                          Protected_Action_Routines[call->action].release)),
                     REG (call->object));
 }
 
@@ -67884,8 +67913,8 @@ u32 Emit_Asynchronous_Select (Node *select, u32 trigger_kind, u32 target,
   u32 abortable = Emit_Label ();
   Emit_Share_Collections_With (NULL, true);
   u32 at_once   =
-    Emit_Raising_Result ("i8 @__ada_select_start(ptr %s, i8 %u, ptr %s, i64 %s, ptr %s, i64 %s)",
-                         REG (record), trigger_kind,
+    Emit_Raising_Result ("i8 %s(ptr %s, i8 %u, ptr %s, i64 %s, ptr %s, i64 %s)",
+                         Global ("__ada_select_start"), REG (record), trigger_kind,
                          target          ? REG (target)          : "null",
                          index           ? REG (index)           : "0",
                          parameter_block ? REG (parameter_block) : "null",
@@ -67901,8 +67930,7 @@ u32 Emit_Asynchronous_Select (Node *select, u32 trigger_kind, u32 target,
   cg->tasking.abortable_depth--;
   Emit_Exception_Region_Leave (&guard);
   if (not cg->function.block_terminated) {
-    u32 left = Emit_Raising_Result ("i8 @__ada_select_leave(ptr %s)",
-                                    REG (record));
+    u32 left = Emit_Raising_Result ("i8 %s(ptr %s)", Global ("__ada_select_leave"), REG (record));
     Emit ("  store i8 %s, ptr %s\n", REG (left), REG (verdict));
     Emit ("  br label %%L%u\n", done);
     cg->function.block_terminated = true;
@@ -67912,7 +67940,7 @@ u32 Emit_Asynchronous_Select (Node *select, u32 trigger_kind, u32 target,
   Settled_Mark guarded = Mark_Settled_Objects ();
   Forget_Settled_Objects ();
   u32 exception = Emit_Current_Exception_Id ();
-  u32 left      = Emit_Raising_Result ("i8 @__ada_select_leave(ptr %s)",
+  u32 left      = Emit_Raising_Result ("i8 %s(ptr %s)", Global ("__ada_select_leave"),
                                        REG (record));
   Emit ("  store i8 %s, ptr %s\n", REG (left), REG (verdict));
   I1  aborting  = Emit_Is_The_Abort (exception);
@@ -67941,9 +67969,9 @@ void Emit_Entry_Call_Issue (u32 trigger_kind, u32 target, u32 index,
   cg->tasking.wait               = (Entry_Call_Wait){ 0 };
   cg->tasking.entry_call_outcome = wait.abortable
     ? Emit_Asynchronous_Select (wait.abortable, trigger_kind, target, index, parameter_block, 0)
-    : Emit_Raising_Result ("i8 @__ada_%s(ptr %s, i64 %s, ptr %s, i64 %s)", routine,
-                           REG (target), REG (index), REG (parameter_block),
-                           REG (Emit_Entry_Call_Deadline (wait)));
+    : Emit_Raising_Result ("i8 %s(ptr %s, i64 %s, ptr %s, i64 %s)",
+                           Global (Arena_Format ("__ada_%s", routine)), REG (target), REG (index),
+                           REG (parameter_block), REG (Emit_Entry_Call_Deadline (wait)));
   Emit_Deferred_Abort_Check ();
 }
 
@@ -68019,7 +68047,7 @@ Value Lower_Entry_Call (Node *node, Symbol *symbol,
   if (slot_count == 0) slot_count = 1;
   Actual_Binding *binding = Allocate_Actual_Bindings (slot_count);
 
-  u32 saved_stack     = Emit_Helper_Result ("ptr @llvm.stacksave.p0()");
+  u32 saved_stack     = Emit_Helper_Result ("ptr %s()", Global ("llvm.stacksave.p0"));
   u32 parameter_block = layout.words > 0
     ? Emit_Frame_Slot ("alloca [%u x i64]  ; entry call parameters\n",
                        layout.words)
@@ -68192,14 +68220,14 @@ Value Lower_Entry_Call (Node *node, Symbol *symbol,
                            Emit_Entry_Index (symbol, family_index_temp),
                            parameter_block);
     Emit_Entry_Call_Copy_Backs (&layout, binding, slot_count, parameter_block);
-    Emit_Helper_Void ("void @llvm.stackrestore.p0(ptr %s)", REG (saved_stack));
+    Emit_Helper_Void ("void %s(ptr %s)", Global ("llvm.stackrestore.p0"), REG (saved_stack));
     return NO_VALUE;
   }
   Emit_Entry_Call_Issue (ASYNCHRONOUS_TRIGGER_TASK_ENTRY, task_pointer,
                          Emit_Entry_Index (symbol,
                                            family_index_temp), parameter_block);
   Emit_Entry_Call_Copy_Backs (&layout, binding, slot_count, parameter_block);
-  Emit_Helper_Void ("void @llvm.stackrestore.p0(ptr %s)", REG (saved_stack));
+  Emit_Helper_Void ("void %s(ptr %s)", Global ("llvm.stackrestore.p0"), REG (saved_stack));
   return NO_VALUE;
 }
 
@@ -68282,6 +68310,40 @@ Type *View_Freed_Through (Type *access_type) {
          ? Class_Wide_Of (designated) : designated;
 }
 
+void Emit_Deallocated_Object_Told (Type *designated, u32 data) {
+  if (Distribution.partitions.count and designated and Is_Tagged (designated)
+      and Is_Limited (designated))
+    Emit_Raising_Void ("void %s(iPTR %s)", Global ("__ada_hook_object_deallocated"),
+                       REG (Emit_Result ("ptrtoint ptr %s to iPTR  ; no key names it now\n",
+                                         REG (data))));
+}
+
+u32 Emit_Task_Reclaimed (u32 object) {
+  u32 task_control_block = Emit_Result ("load ptr, ptr %s  ; the task deallocated\n",
+                                        REG (object));
+  return Emit_Helper_Result ("i8 %s(ptr %s)", Global ("__ada_task_reclaim"),
+                             REG (task_control_block));
+}
+
+u32 Emit_Deallocated_Tasks_Reclaimed (Type *designated, u32 data, u32 fat_value) {
+  if (not designated or Is_Class_Wide (designated) or not Has_Task_Component (designated))
+    return 0;
+  if (Is_Task (designated))
+    return Emit_Open_Skip_If (Emit_Icmp_Const ("eq", Make_Integer_Representation (8, false),
+                                               Emit_Task_Reclaimed (data), 0).reg);
+  if (fat_value and Is_Array_Like (designated) and designated->array.index_count > 0)
+    Emit_Task_Element_Loop (designated->array.element_type, data,
+                            Emit_Fat_Total_Elements (fat_value,
+                                                     Pick_Bound_Representation (designated),
+                                                     designated->array.index_count,
+                                                     Pick_Size_Representation ()),
+                            (u32) Measure_Element_Storage (designated), COMPONENT_TASK_RECLAIM, 0,
+                            "ptr null");
+  else
+    Emit_Component_Task_Operation (designated, data, COMPONENT_TASK_RECLAIM, 0, "ptr null");
+  return 0;
+}
+
 Value Lower_Unchecked_Deallocation (Node *node) {
   Node *actual      = Unwrap_Association (node->apply.arguments.items[0]);
   Type *access_type = actual->type;
@@ -68299,6 +68361,7 @@ Value Lower_Unchecked_Deallocation (Node *node) {
     data = Emit_Result ("load ptr, ptr %s\n", REG (slot));
   }
   u32 skip_free = Emit_Open_Null_Skip (data);
+  Emit_Deallocated_Object_Told (designated, data);
 
   bool collected = Collection_Head_Of (access_type) != NULL;
   u32  payload   = fat ? Emit_Value_Payload (access_type, fat_value) : data;
@@ -68310,51 +68373,51 @@ Value Lower_Unchecked_Deallocation (Node *node) {
     block = Emit_Collection_Node_Unlink (access_type, payload);
   }
 
-  if (not Is_Task (designated)) {
-    u32 size;
-    if (fat and designated and Is_Array_Like (designated) and
-        designated->array.index_count > 0) {
-      size = Emit_Result ("add iPTR %s, %u  ; and the bounds before them\n",
-                          REG (Emit_Array_Byte_Size (designated,
-                                                     fat_value).reg),
-                          Allocated_Bounds_Bytes (access_type));
-    } else if (Is_Class_Wide (designated) or
-               (designated and Is_Record (designated) and
-                not Has_Static_Size (designated) and
-                not Object_Size_Is_Strided (designated))) {
-      size = Emit_Extend_To_Size (
-        Emit_Record_Copy_Extent (designated, data),
-        Pick_Size_Representation ()).reg;
-    } else {
-      u32 static_size = designated and Size_Of (designated)
-                               ? Size_Of (designated) : 8;
-      size = Emit_Result ("add iPTR 0, %u  ; designated size\n",
-                          static_size);
-    }
-    if (collected)
-      size = Emit_Result ("add iPTR %s, %u  ; collection node\n",
-                          REG (size),
-                          Collection_Header_Bytes (access_type)
-                            + Subpool_Node_Bytes (access_type));
-    Emit_Collection_Budget_Credit (access_type, size);
-    const char             *pool    = NULL;
-    Collection_Storage_Kind storage = Classify_Collection_Storage (access_type);
-    if (storage == COLLECTION_STORAGE_USER_POOL)
-      Emit_Storage_Pool_Call (access_type, STORAGE_POOL_DEALLOCATE, block, size);
-    else if (storage == COLLECTION_STORAGE_PLAIN_HEAP or
-             not Emit_Collection_Record_Reference (access_type, &pool))
-      Emit_Helper_Void ("void @__ada_deallocate (ptr %s, iPTR %s)",
-                        REG (block), REG (size));
-    else if (storage == COLLECTION_STORAGE_COUNTED_HEAP)
-      Emit_Helper_Void ("void @__ada_collection_free (ptr %s, ptr %s, iPTR %s)",
-                        pool, REG (block), REG (size));
-    else
-      Emit_Call (CALL_FORM_VOID,
-                 Pool_Detects_Double_Free () ? CALL_OF_A_RAISING_HELPER
-                                             : CALL_OF_A_QUIET_HELPER,
-                 "void @__ada_pool_free (ptr %s, ptr %s, iPTR %s)",
-                 pool, REG (block), REG (size));
+  u32 skip_kept = Emit_Deallocated_Tasks_Reclaimed (designated, data, fat_value);
+  u32 size;
+  if (fat and designated and Is_Array_Like (designated) and
+      designated->array.index_count > 0) {
+    size = Emit_Result ("add iPTR %s, %u  ; and the bounds before them\n",
+                        REG (Emit_Array_Byte_Size (designated,
+                                                   fat_value).reg),
+                        Allocated_Bounds_Bytes (access_type));
+  } else if (Is_Class_Wide (designated) or
+             (designated and Is_Record (designated) and
+              not Has_Static_Size (designated) and
+              not Object_Size_Is_Strided (designated))) {
+    size = Emit_Extend_To_Size (
+      Emit_Record_Copy_Extent (designated, data),
+      Pick_Size_Representation ()).reg;
+  } else {
+    u32 static_size = designated and Size_Of (designated)
+                             ? Size_Of (designated) : 8;
+    size = Emit_Result ("add iPTR 0, %u  ; designated size\n",
+                        static_size);
   }
+  if (collected)
+    size = Emit_Result ("add iPTR %s, %u  ; collection node\n",
+                        REG (size),
+                        Collection_Header_Bytes (access_type)
+                          + Subpool_Node_Bytes (access_type));
+  Emit_Collection_Budget_Credit (access_type, size);
+  const char             *pool    = NULL;
+  Collection_Storage_Kind storage = Classify_Collection_Storage (access_type);
+  if (storage == COLLECTION_STORAGE_USER_POOL)
+    Emit_Storage_Pool_Call (access_type, STORAGE_POOL_DEALLOCATE, block, size);
+  else if (storage == COLLECTION_STORAGE_PLAIN_HEAP or
+           not Emit_Collection_Record_Reference (access_type, &pool))
+    Emit_Helper_Void ("void %s (ptr %s, iPTR %s)", Global ("__ada_deallocate"), REG (block),
+                      REG (size));
+  else if (storage == COLLECTION_STORAGE_COUNTED_HEAP)
+    Emit_Helper_Void ("void %s (ptr %s, ptr %s, iPTR %s)", Global ("__ada_collection_free"),
+                      pool, REG (block), REG (size));
+  else
+    Emit_Call (CALL_FORM_VOID,
+               Pool_Detects_Double_Free () ? CALL_OF_A_RAISING_HELPER
+                                           : CALL_OF_A_QUIET_HELPER,
+               "void %s (ptr %s, ptr %s, iPTR %s)", Global ("__ada_pool_free"), pool,
+               REG (block), REG (size));
+  if (skip_kept) Emit_Close_Null_Skip (skip_kept);
   Emit_Close_Null_Skip (skip_free);
 
   Emit ("  store %s, ptr %s\n", Spell_Null_Access (access_type), REG (slot));
@@ -68533,9 +68596,10 @@ Value Lower_Unchecked_Conversion (Symbol *symbol, u32 source) {
                      REG (larger_byte_count), (unsigned long long) pad)
       : larger_byte_count;
     buffer = Emit_Object_Storage (allocated_bytes, "UNCHECKED_CONVERSION buffer (dyn)");
-    Emit_Helper_Void ("void @llvm.memset.p0.%s(ptr %s, i8 0, %s %s, i1 false)"
-                      "  ; zero UC padding", Spell_Size_Type (), REG (buffer), Spell_Size_Type (),
-                      REG (allocated_bytes));
+    Emit_Helper_Void ("void %s(ptr %s, i8 0, %s %s, i1 false)"
+                      "  ; zero UC padding",
+                      Global (Arena_Format ("llvm.memset.p0.%s", Spell_Size_Type ())),
+                      REG (buffer), Spell_Size_Type (), REG (allocated_bytes));
   } else {
     u32 buffer_size = source_size > target_size ? source_size : target_size;
     buffer_size += (u32) (target_type ? Measure_Pad (target_type) : 0);
@@ -68544,18 +68608,20 @@ Value Lower_Unchecked_Conversion (Symbol *symbol, u32 source) {
     buffer = Emit_Value_Slot (buffer_size, source_alignment > target_alignment ? source_alignment
                                            : target_alignment, "UNCHECKED_CONVERSION buffer");
     if (buffer_size > source_size)
-      Emit_Helper_Void ("void @llvm.memset.p0.%s(ptr %s, i8 0, %s %u, i1 false)"
-                        "  ; zero UC padding", Spell_Size_Type (), REG (buffer), Spell_Size_Type (),
-                        buffer_size);
+      Emit_Helper_Void ("void %s(ptr %s, i8 0, %s %u, i1 false)"
+                        "  ; zero UC padding",
+                        Global (Arena_Format ("llvm.memset.p0.%s", Spell_Size_Type ())),
+                        REG (buffer), Spell_Size_Type (), buffer_size);
   }
 
   if (source_composite) {
     u32 source_data = source;
     if (source_dynamic) source_data = Emit_Extract_Fat_Data (source);
     if (source_dynamic and source_bytes)
-      Emit_Helper_Void ("void @llvm.memcpy.p0.p0.%s(ptr %s, ptr %s,"
-                        " %s %s, i1 false)  ; UC src", Spell_Size_Type (), REG (buffer),
-                        REG (source_data), Spell_Size_Type (), REG (source_bytes));
+      Emit_Helper_Void ("void %s(ptr %s, ptr %s,"
+                        " %s %s, i1 false)  ; UC src",
+                        Global (Arena_Format ("llvm.memcpy.p0.p0.%s", Spell_Size_Type ())),
+                        REG (buffer), REG (source_data), Spell_Size_Type (), REG (source_bytes));
     else
       Emit_Memcpy_Bytes (buffer, source_data, source_size, "UC src");
     if (Is_Bit_Packed_Array (source_type)) {
@@ -69291,6 +69357,7 @@ Array_Bounds_Home Find_Array_Bounds_Home (Node *prefix, Type *prefix_type,
                        object->kind == SYMBOL_VARIABLE     or
                        object->kind == SYMBOL_CONSTANT     or
                        object->kind == SYMBOL_DISCRIMINANT or
+                       (object->kind == SYMBOL_COMPONENT and Get_Designated (prefix->type)) or
                        Is_Subprogram (object) };
 }
 
@@ -69482,7 +69549,7 @@ u32 Emit_Fixed_Mantissa_Runtime (Type *fixed_type, Rational small) {
   u32            mantissa                  = Emit_Fixed_Range_Mantissa (fixed_type, small);
   u32            less_one                  = Emit_Result ("sub i64 %s, 1\n", REG (mantissa));
   u32            leading_zeros             =
-    Emit_Helper_Result ("i64 @llvm.ctlz.i64(i64 %s, i1 false)", REG (less_one));
+    Emit_Helper_Result ("i64 %s(i64 %s, i1 false)", Global ("llvm.ctlz.i64"), REG (less_one));
   u32            bits                      = Emit_Result ("sub i64 64, %s\n", REG (leading_zeros));
   u32            width                     = Emit_Convert (bits, word_representation,
                                                            arithmetic_representation).reg;
@@ -69702,12 +69769,12 @@ Trimmed_String_Registers Emit_Trimmed_String_Argument (u32 string_register) {
     Emit_Fat_Pointer_Length (string_register, bound_representation,
                              arithmetic_representation).reg;
   u32            leading_count             =
-    Emit_Helper_Result ("%s @__ada_count_leading_spaces(ptr %s, %s %s)",
-                        Spell_Type (arithmetic_representation.type), REG (data_register),
+    Emit_Helper_Result ("%s %s(ptr %s, %s %s)", Spell_Type (arithmetic_representation.type),
+                        Global ("__ada_count_leading_spaces"), REG (data_register),
                         Spell_Type (arithmetic_representation.type), REG (raw_length));
   u32            trailing_count            =
-    Emit_Helper_Result ("%s @__ada_count_trailing_spaces(ptr %s, %s %s)",
-                        Spell_Type (arithmetic_representation.type), REG (data_register),
+    Emit_Helper_Result ("%s %s(ptr %s, %s %s)", Spell_Type (arithmetic_representation.type),
+                        Global ("__ada_count_trailing_spaces"), REG (data_register),
                         Spell_Type (arithmetic_representation.type), REG (raw_length));
   u32            trimmed_pointer           =
     Emit_Result ("getelementptr i8, ptr %s, %s %s\n", REG (data_register),
@@ -69847,9 +69914,9 @@ u32 Emit_Enumeration_Literal_Table (Type *literal_base) {
   for (u32 position = 0; position < count; position++) {
     Slice literal = literal_base->enumeration.literals[position];
     bool  exact   = literal.length >= 3 and literal.data[0] == '\'';
-    Emit_String_Const (
-      "@.enum_lit%u_%u = private unnamed_addr constant [%u x i8] c\"",
-      table_id, position, (unsigned) literal.length + 1);
+    Emit_String_Object (Arena_Format (".enum_lit%u_%u", table_id, position), RUNTIME_KIND_OBJECT,
+                        " = private unnamed_addr constant [%u x i8] c\"",
+                        (unsigned) literal.length + 1);
     for (u32 i = 0; i < literal.length; i++)
       Emit_String_Const ("%c", exact
         ? literal.data[i]
@@ -69857,12 +69924,13 @@ u32 Emit_Enumeration_Literal_Table (Type *literal_base) {
     Emit_String_Const ("\\00\"\n");
   }
 
-  Emit_String_Const (
-    "@.enum_lit%u = private unnamed_addr constant [%u x {ptr, %s}] [",
-    table_id, count, arithmetic_name);
+  Emit_String_Object (Arena_Format (".enum_lit%u", table_id), RUNTIME_KIND_OBJECT,
+                      " = private unnamed_addr constant [%u x {ptr, %s}] [", count,
+                      arithmetic_name);
   for (u32 position = 0; position < count; position++)
-    Emit_String_Const ("%s{ptr, %s} {ptr @.enum_lit%u_%u, %s %u}",
-                       position ? ", " : "", arithmetic_name, table_id, position, arithmetic_name,
+    Emit_String_Const ("%s{ptr, %s} {ptr %s, %s %u}", position ? ", " : "", arithmetic_name,
+                       Global (Arena_Format (".enum_lit%u_%u", table_id, position)),
+                       arithmetic_name,
                        (unsigned) literal_base->enumeration.literals[position].length);
   Emit_String_Const ("]\n");
 
@@ -70159,8 +70227,8 @@ Value Emit_Address_Attribute (Node *prefix, u32 result) {
     case ADDRESS_OF_LABEL_KIND:
       if (Symbol_Emission_Of (symbol)->llvm_label_id == 0)
         Symbol_Emission_Of (symbol)->llvm_label_id = cg->ir.label_id++;
-      Emit ("  %s = ptrtoint ptr blockaddress(@", REG (result));
-      Emit_Symbol_Name (cg->function.current_function);
+      Emit ("  %s = ptrtoint ptr blockaddress(%s", REG (result),
+            Global_Of_Symbol (cg->function.current_function, ""));
       Emit (", %%L%u) to " PTR_INT_TYPE "  ; '%.*s'ADDRESS\n",
             Symbol_Emission_Of (symbol)->llvm_label_id,
             (int) symbol->name.length, symbol->name.data);
@@ -70174,8 +70242,8 @@ Value Emit_Address_Attribute (Node *prefix, u32 result) {
               REG (result), REG (placed));
         break;
       }
-      Emit ("  %s = ptrtoint ptr @", REG (result));
-      Emit_Symbol_Name (Operation_Designated_By (symbol));
+      Emit ("  %s = ptrtoint ptr %s", REG (result),
+            Global_Of_Symbol (Operation_Designated_By (symbol), ""));
       Emit (" to " PTR_INT_TYPE "  ; '%.*s'ADDRESS (subprogram)\n",
             (int) symbol->name.length, symbol->name.data);
       break;
@@ -70183,8 +70251,8 @@ Value Emit_Address_Attribute (Node *prefix, u32 result) {
     case ADDRESS_OF_ENTITY_MARKER_KIND: {
       const char *what = symbol->kind == SYMBOL_TYPE ? "task type"
                                                      : "package/generic";
-      Emit ("  %s = ptrtoint ptr @__addr.", REG (result));
-      Emit_Symbol_Name (symbol);
+      Emit ("  %s = ptrtoint ptr %s", REG (result),
+            Global (Arena_Format ("__addr.%s", Spell_Symbol (symbol))));
       Emit (" to " PTR_INT_TYPE "  ; '%.*s'ADDRESS (%s)\n",
             (int) symbol->name.length, symbol->name.data, what);
       if (not symbol->needs_address_marker) {
@@ -70269,8 +70337,9 @@ Value Emit_Value_Attribute (Node *node, Type *prefix_type, u32 result) {
     Representation mantissa_representation = Make_Integer_Representation (64, false);
     Whole_Span     held                    = Representation_Whole_Span (fixed_representation);
     u32            mantissa                =
-      Emit_Raising_Result ("i64 @__ada_fixed_value(" FAT_PTR_TYPE " %s, %s, i1 %s)  ; 'VALUE",
-                           REG (image), Spell_Fixed_Scale (Get_Base_Small (prefix_type)),
+      Emit_Raising_Result ("i64 %s(" FAT_PTR_TYPE " %s, %s, i1 %s)  ; 'VALUE",
+                           Global ("__ada_fixed_value"), REG (image),
+                           Spell_Fixed_Scale (Get_Base_Small (prefix_type)),
                            Is_Decimal_Fixed_Point (prefix_type) ? "true" : "false");
     if (held.is_known and (held.low > INT64_MIN or held.high < INT64_MAX))
       Emit_Range_Check_With_Raise (mantissa, (i64) held.low, (i64) held.high,
@@ -70283,9 +70352,8 @@ Value Emit_Value_Attribute (Node *node, Type *prefix_type, u32 result) {
     case IMAGE_FAMILY_FLOATING_POINT_KIND: {
       Representation parsed_representation = Make_Float_Representation (Width_Double);
       result =
-        Emit_Raising_Result ("%s @__ada_float_value(" FAT_PTR_TYPE " %s)",
-                             Spell_Type (parsed_representation.type),
-                             REG (image));
+        Emit_Raising_Result ("%s %s(" FAT_PTR_TYPE " %s)", Spell_Type (parsed_representation.type),
+                             Global ("__ada_float_value"), REG (image));
       Representation result_representation = To_Representation (prefix_type);
       if (not Llvm_Is_Float (result_representation.type))
         return Wrap (result, parsed_representation);
@@ -70296,8 +70364,8 @@ Value Emit_Value_Attribute (Node *node, Type *prefix_type, u32 result) {
     case IMAGE_FAMILY_CHARACTER_KIND: {
       Representation code_representation = Make_Integer_Representation (Width_64, false);
       Whole_Span     values              = Get_Base_Range (prefix_type);
-      result = Emit_Raising_Result ("i64 @__ada_character_value(" FAT_PTR_TYPE " %s, i64 %u)",
-                                    REG (image), bytes);
+      result = Emit_Raising_Result ("i64 %s(" FAT_PTR_TYPE " %s, i64 %u)",
+                                    Global ("__ada_character_value"), REG (image), bytes);
       Emit_Raise_Constraint_Error_When (Emit_Icmp_Const ("slt", code_representation, result, 0),
                                         "VALUE no match");
       if (values.is_known)
@@ -70310,10 +70378,12 @@ Value Emit_Value_Attribute (Node *node, Type *prefix_type, u32 result) {
       Trimmed_String_Registers trimmed = Emit_Trimmed_String_Argument (image);
       u32                      table   = Emit_Enumeration_Literal_Table (family.base);
       u32 position = Emit_Raising_Result (
-        "%s @__ada_enum_value(ptr @.enum_lit%u, %s %u, ptr %s, %s %s)"
-        "  ; 'VALUE", arithmetic_name, table, arithmetic_name,
-        family.base->enumeration.literal_count,
-        REG (trimmed.pointer_register), arithmetic_name, REG (trimmed.length_register));
+        "%s %s(ptr %s, %s %u, ptr %s, %s %s)"
+        "  ; 'VALUE", arithmetic_name, Global ("__ada_enum_value"),
+                                          Global (Arena_Format (".enum_lit%u", table)),
+                                          arithmetic_name, family.base->enumeration.literal_count,
+                                          REG (trimmed.pointer_register), arithmetic_name,
+                                          REG (trimmed.length_register));
       Emit_Raise_Constraint_Error_When (
         Emit_Icmp_Const ("slt", arithmetic_representation, position, 0), "VALUE no match");
       return Emit_Coerce (Wrap (position, arithmetic_representation),
@@ -70325,9 +70395,9 @@ Value Emit_Value_Attribute (Node *node, Type *prefix_type, u32 result) {
         Pick_Modular_Flavor (To_Representation (family.base).type.bits);
       Representation wide = Numeric_Image_Representation (flavor);
       u128           top  = Modular_Top (family.base);
-      result = Emit_Raising_Result ("%s @__ada_%s_value(" FAT_PTR_TYPE " %s)",
-                                    Spell_Type (wide.type),
-                                    Numeric_Image_Noun (flavor),
+      result = Emit_Raising_Result ("%s %s(" FAT_PTR_TYPE " %s)", Spell_Type (wide.type),
+                                    Global (Arena_Format ("__ada_%s_value",
+                                                          Numeric_Image_Noun (flavor))),
                                     REG (image));
       if (top < Numeric_Image_Magnitude (flavor, false))
         Emit_Raise_Constraint_Error_When (Emit_Compare_Operands ("ugt", wide,
@@ -70343,9 +70413,8 @@ Value Emit_Value_Attribute (Node *node, Type *prefix_type, u32 result) {
       Representation wide      = Make_Integer_Representation (64, false);
       const char    *wide_name = Spell_Type (wide.type);
       result =
-        Emit_Raising_Result ("%s @__ada_integer_value(" FAT_PTR_TYPE " %s)",
-                             wide_name,
-                             REG (image));
+        Emit_Raising_Result ("%s %s(" FAT_PTR_TYPE " %s)", wide_name,
+                             Global ("__ada_integer_value"), REG (image));
       Representation result_representation = To_Representation (prefix_type);
       u32            result_bits           = result_representation.type.bits;
       bool           is_wide               = Llvm_Is_Int (result_representation.type)
@@ -70469,19 +70538,21 @@ Value Emit_Width_Attribute (Type *prefix_type, u32 bytes, u32 result) {
     Lower_Type_Bound (Bound_Of (prefix_type, BOUND_HIGH), bound_representation).reg;
   if (family.kind == IMAGE_FAMILY_ENUMERATION_KIND) {
     u32 table = Emit_Enumeration_Literal_Table (family.base);
-    result = Emit_Helper_Result ("%s @__ada_enum_width(ptr @.enum_lit%u, %s %u,"
-                                 " %s %s, %s %s)  ; 'WIDTH", arithmetic_name, table,
-                                 arithmetic_name, family.base->enumeration.literal_count,
-                                 arithmetic_name, REG (low_value), arithmetic_name,
-                                 REG (high_value));
+    result = Emit_Helper_Result ("%s %s(ptr %s, %s %u,"
+                                 " %s %s, %s %s)  ; 'WIDTH", arithmetic_name,
+                                 Global ("__ada_enum_width"),
+                                 Global (Arena_Format (".enum_lit%u", table)), arithmetic_name,
+                                 family.base->enumeration.literal_count, arithmetic_name,
+                                 REG (low_value), arithmetic_name, REG (high_value));
   } else if (family.kind == IMAGE_FAMILY_CHARACTER_KIND) {
-    result = Emit_Helper_Result ("%s @__ada_character_width(%s %s, %s %s, i64 %u)  ; 'WIDTH",
-                                 arithmetic_name, arithmetic_name, REG (low_value), arithmetic_name,
-                                 REG (high_value), bytes);
+    result = Emit_Helper_Result ("%s %s(%s %s, %s %s, i64 %u)  ; 'WIDTH", arithmetic_name,
+                                 Global ("__ada_character_width"), arithmetic_name,
+                                 REG (low_value), arithmetic_name, REG (high_value), bytes);
   } else {
-    u32 width = Emit_Helper_Result ("%s @__ada_%s_width(%s %s, %s %s)"
-                                    "  ; 'WIDTH", bound_name, runtime.noun, bound_name,
-                                    REG (low_value), bound_name, REG (high_value));
+    u32 width = Emit_Helper_Result ("%s %s(%s %s, %s %s)"
+                                    "  ; 'WIDTH", bound_name,
+                                    Global (Arena_Format ("__ada_%s_width", runtime.noun)),
+                                    bound_name, REG (low_value), bound_name, REG (high_value));
     return Emit_Convert (width, bound_representation, arithmetic_representation);
   }
   return Wrap (result, arithmetic_representation);
@@ -70505,9 +70576,9 @@ Value Lower_Subprogram_Access (Node *node, u32 code) {
                                | (guarded ? ACCESS_THUNK_ELABORATION : ACCESS_THUNK_NONE);
   Note_Separate_Boundary_Callee (designated);
   if (guarded) Emit_Elaboration_Flag_Global (designated);
-  Emit ("  %s = getelementptr i8, ptr @", REG (code));
+  Emit ("  %s = getelementptr i8, ptr ", REG (code));
   if (thunk) Emit_Access_Thunk_Reference (designated, thunk);
-  else       Emit_Symbol_Name (designated);
+  else       Emit_Global_Reference (designated);
   Emit (", i64 0  ; %s\n", Spell_Attribute (node->attribute.name));
   if (not fat) return Wrap (code, POINTER_REPRESENTATION);
   char        activation[REG_MAX] = { 0 };
@@ -70530,7 +70601,7 @@ void Emit_Access_Thunk_Name (Symbol *symbol, Access_Thunk_Kind kind) {
 void Emit_Access_Thunk_Reference (Symbol *symbol, Access_Thunk_Kind kind) {
   Symbol *routed = Calling_Stub_Routed (Unalias (symbol));
   Symbol *named  = routed ? routed : symbol;
-  Emit_Access_Thunk_Name (named, kind);
+  Emit ("%s", Global_Of_Symbol (named, Access_Thunks[kind].suffix));
   Symbol_Roster_Add (&cg->module.access_thunks[kind], named);
   Vector_Push (cg->module.required_names, Slice_Of_Text (Spell_Symbol (named)));
 }
@@ -70550,8 +70621,9 @@ I1 Emit_Representation_Is_Valid (Value bits, Type *subtype) {
     }
     const char *type_name = Spell_Type (float_representation.type);
     u32         magnitude =
-      Emit_Helper_Result ("%s @llvm.fabs.%s(%s %s)", type_name,
-                          float_representation.type.bits == 32 ? "f32" : "f64",
+      Emit_Helper_Result ("%s %s(%s %s)", type_name,
+                          Global (float_representation.type.bits == 32 ? "llvm.fabs.f32"
+                                  : "llvm.fabs.f64"),
                           type_name, REG (value.reg));
     return Emit_I1_Result ("fcmp olt %s %s, 0x7FF0000000000000  ; 'VALID: finite\n", type_name,
                            REG (magnitude));
@@ -70576,7 +70648,8 @@ Value Lower_Real_Image (Value argument, Type *real_type, Node_List layout) {
     : Emit_Int_Const (fixed ? 0 : 3, layout_representation).reg;
   if (not fixed)
     return Wrap (Emit_Raising_Result ("" FAT_PTR_TYPE
-                                      " @__ada_real_image(double %s, i32 %s, i32 %s)  ; 'IMAGE",
+                                      " %s(double %s, i32 %s, i32 %s)  ; 'IMAGE",
+                                      Global ("__ada_real_image"),
                                       REG (Emit_Convert (argument.reg, argument.representation,
                                                          Make_Float_Representation (64)).reg),
                                       REG (aft), REG (exponent)),
@@ -70587,15 +70660,15 @@ Value Lower_Real_Image (Value argument, Type *real_type, Node_List layout) {
   Rational    small    = Get_Base_Small (real_type);
   Fixed_Scale scale    = Measure_Fixed_Scale (small);
   if (scale.decimal == 0 and scale.multiplier == 1 and scale.divisor == 1)
-    return Wrap (Emit_Raising_Result ("" FAT_PTR_TYPE " @__ada_fixed_binary_image(i64 %s, i32 %s,"
+    return Wrap (Emit_Raising_Result ("" FAT_PTR_TYPE " %s(i64 %s, i32 %s,"
                                       " i32 %s, i64 %lld)  ; 'IMAGE",
-                                      REG (held), REG (aft), REG (exponent),
-                                      (long long) scale.binary),
+                                      Global ("__ada_fixed_binary_image"), REG (held), REG (aft),
+                                      REG (exponent), (long long) scale.binary),
                  FAT_POINTER_REPRESENTATION);
   return Wrap (Emit_Raising_Result ("" FAT_PTR_TYPE
-                                    " @__ada_fixed_image(i64 %s, i32 %s, i32 %s, %s)  ; 'IMAGE",
-                                    REG (held), REG (aft), REG (exponent),
-                                    Spell_Fixed_Scale (small)),
+                                    " %s(i64 %s, i32 %s, i32 %s, %s)  ; 'IMAGE",
+                                    Global ("__ada_fixed_image"), REG (held), REG (aft),
+                                    REG (exponent), Spell_Fixed_Scale (small)),
                FAT_POINTER_REPRESENTATION);
 }
 
@@ -70710,7 +70783,7 @@ Value Lower_Asm_Operand_Attribute (const Attribute_Context *context) {
 Value Lower_Identity_Attribute (const Attribute_Context *context) {
   if (context->node->type == Semantics->type_task_id) {
     u32 block = Emit_Task_Control_Block_For_Prefix (context->prefix);
-    return Wrap (Emit_Helper_Result ("ptr @__ada_task_identity(ptr %s)", REG (block)),
+    return Wrap (Emit_Helper_Result ("ptr %s(ptr %s)", Global ("__ada_task_identity"), REG (block)),
                  To_Representation (context->node->type));
   }
   Emit ("  %s = ptrtoint ptr ", REG (context->result));
@@ -71020,11 +71093,10 @@ Value Lower_Floating_Attribute (const Attribute_Context *context) {
                                                           computed).reg;
   if (lowering->kind == FLOATING_LOWERING_IDENTITY) return Wrap (value, representation);
   const char *second = Lower_Floating_Second (context, computed);
+  const char *width  = computed.type.bits == Width_Float ? ".f32" : ".f64";
   u32         result =
-    Emit_Helper_Result ("%s @%s%s%s(%s %s%s)  ; '%.*s",
-                        Spell_Type (returned.type), lowering->callee,
-                        own_width ? "." : "",
-                        own_width ? (computed.type.bits == Width_Float ? "f32" : "f64") : "",
+    Emit_Helper_Result ("%s %s(%s %s%s)  ; '%.*s", Spell_Type (returned.type),
+                        Global (Arena_Format ("%s%s", lowering->callee, own_width ? width : "")),
                         Spell_Type (computed.type), REG (value), second,
                         (int) context->name.length, context->name.data);
   return counts ? Wrap (result, returned)
@@ -71122,24 +71194,26 @@ Value Lower_Image_Attribute (const Attribute_Context *context) {
   u32                    operand             = Emit_Coerce (argument, runtime.representation).reg;
   if (family.kind == IMAGE_FAMILY_CHARACTER_KIND)
     return Wrap (Emit_Raising_Result ("" FAT_PTR_TYPE
-                                      " @__ada_character_image(%s %s, i64 %u)  ; 'IMAGE",
-                                      representation_name, REG (operand), bytes),
+                                      " %s(%s %s, i64 %u)  ; 'IMAGE",
+                                      Global ("__ada_character_image"), representation_name,
+                                      REG (operand), bytes),
                  FAT_POINTER_REPRESENTATION);
   u32 image = by_table
-    ? Emit_Raising_Result ("" FAT_PTR_TYPE
-                           " @__ada_%s_image(ptr @.enum_lit%u, %s %u, %s %s)  ; 'IMAGE",
-                           runtime.noun, table, representation_name,
-                           family.base->enumeration.literal_count, representation_name,
-                           REG (operand))
-    : Emit_Raising_Result ("" FAT_PTR_TYPE " @__ada_%s_image(%s %s)  ; 'IMAGE",
-                           runtime.noun, representation_name, REG (operand));
+    ? Emit_Raising_Result ("" FAT_PTR_TYPE " %s(ptr %s, %s %u, %s %s)  ; 'IMAGE",
+                           Global (Arena_Format ("__ada_%s_image", runtime.noun)),
+                           Global (Arena_Format (".enum_lit%u", table)),
+                           representation_name, family.base->enumeration.literal_count,
+                           representation_name, REG (operand))
+    : Emit_Raising_Result ("" FAT_PTR_TYPE " %s(%s %s)  ; 'IMAGE",
+                           Global (Arena_Format ("__ada_%s_image", runtime.noun)),
+                           representation_name, REG (operand));
   return Emit_String_Width (Wrap (image, FAT_POINTER_REPRESENTATION), 1, bytes);
 }
 
 Value Emit_String_Width (Value string, u32 from_bytes, u32 bytes) {
   if (from_bytes == bytes) return string;
-  return Wrap (Emit_Helper_Result ("" FAT_PTR_TYPE " @__ada_string_width(" FAT_PTR_TYPE
-                                   " %s, i64 %u, i64 %u)",
+  return Wrap (Emit_Helper_Result ("" FAT_PTR_TYPE " %s(" FAT_PTR_TYPE
+                                   " %s, i64 %u, i64 %u)", Global ("__ada_string_width"),
                                    REG (string.reg), from_bytes, bytes),
                FAT_POINTER_REPRESENTATION);
 }
@@ -71250,13 +71324,13 @@ Value Lower_Caller_Attribute (const Attribute_Context *context) {
   u32 caller = Emit_Result ("load ptr, ptr %s\n",
                             REG (Emit_Result (RENDEZVOUS_RECORD_FIELD ("%s", CALLER) "\n",
                                               REG (record))));
-  return Wrap (Emit_Helper_Result ("ptr @__ada_task_identity(ptr %s)", REG (caller)),
+  return Wrap (Emit_Helper_Result ("ptr %s(ptr %s)", Global ("__ada_task_identity"), REG (caller)),
                To_Representation (context->node->type));
 }
 
 Value Lower_Callable_Attribute (const Attribute_Context *context) {
   u32 task_control_block = Emit_Task_Control_Block_For_Prefix (context->prefix);
-  return Wrap (Emit_Helper_Result ("i8 @__ada_task_callable(ptr %s)",
+  return Wrap (Emit_Helper_Result ("i8 %s(ptr %s)", Global ("__ada_task_callable"),
                                    REG (task_control_block)),
                Make_Integer_Representation (8, false));
 }
@@ -71301,10 +71375,11 @@ Value Lower_Count_Attribute (const Attribute_Context *context) {
   u32            entry_index          = Emit_Entry_Index (entry_symbol, family_index);
   Representation queue_representation = Make_Integer_Representation (32, false);
   u32            count                = of_this_object
-    ? Emit_Helper_Result ("%s @__ada_prot_count(ptr %%__po, i64 %s)",
-                          Spell_Type (queue_representation.type), REG (entry_index))
-    : Emit_Helper_Result ("%s @__ada_entry_count(ptr %%__self_tcb, i64 %s)",
-                          Spell_Type (queue_representation.type), REG (entry_index));
+    ? Emit_Helper_Result ("%s %s(ptr %%__po, i64 %s)", Spell_Type (queue_representation.type),
+                          Global ("__ada_prot_count"), REG (entry_index))
+    : Emit_Helper_Result ("%s %s(ptr %%__self_tcb, i64 %s)",
+                          Spell_Type (queue_representation.type), Global ("__ada_entry_count"),
+                          REG (entry_index));
   return Emit_Convert (count, queue_representation, context->arithmetic_representation);
 }
 
@@ -74421,9 +74496,10 @@ u32 Aggregate_Store_At (Aggregate_Emission_Context *context, u32 value,
                                 context->runtime_element_size_representation,
                                 Pick_Size_Representation ()).reg;
     Emit_Element_Fits_Its_Stride_Check (context->element_type, value, length);
-    Emit_Helper_Void ("void @llvm.memcpy.p0.p0.%s("
-                      "ptr %s, ptr %s, %s %s, i1 false)", Spell_Size_Type (), REG (address),
-                      REG (value), Spell_Size_Type (), REG (length));
+    Emit_Helper_Void ("void %s("
+                      "ptr %s, ptr %s, %s %s, i1 false)",
+                      Global (Arena_Format ("llvm.memcpy.p0.p0.%s", Spell_Size_Type ())),
+                      REG (address), REG (value), Spell_Size_Type (), REG (length));
     return address;
 
   } else if (context->element_is_composite) {
@@ -74645,11 +74721,13 @@ bool Aggregate_Fill_From_Constant_Global (Aggregate_Emission_Context *context,
 
 void Emit_Static_Image_Copy (u32 destination, const char *image, i128 bytes) {
   u32 identifier = cg->ir.global_id++;
-  Emit_String_Const ("@__aggregate%u = private unnamed_addr constant %s\n", identifier, image);
-  Emit_Helper_Void ("void @llvm.memcpy.p0.p0.%s(ptr %s, ptr @__aggregate%u, %s %s, i1 false)"
+  Emit_String_Object (Arena_Format ("__aggregate%u", identifier), RUNTIME_KIND_OBJECT,
+                      " = private unnamed_addr constant %s\n", image);
+  Emit_Helper_Void ("void %s(ptr %s, ptr %s, %s %s, i1 false)"
                     "  ; the aggregate's components, as a constant",
-                    Spell_Size_Type (), REG (destination), identifier, Spell_Size_Type (),
-                    I128_Decimal (bytes));
+                    Global (Arena_Format ("llvm.memcpy.p0.p0.%s", Spell_Size_Type ())),
+                    REG (destination), Global (Arena_Format ("__aggregate%u", identifier)),
+                    Spell_Size_Type (), I128_Decimal (bytes));
 }
 
 bool Aggregate_Fill_Span_By_Memset (Aggregate_Emission_Context *context,
@@ -74673,10 +74751,10 @@ bool Aggregate_Fill_Span_By_Memset (Aggregate_Emission_Context *context,
       context->element_size, REG (context->base),
       (long long) first_flat, (long long) first_flat);
   }
-  Emit_Helper_Void ("void @llvm.memset.p0.%s(ptr %s, i8 %u, %s %lld, i1 false)"
+  Emit_Helper_Void ("void %s(ptr %s, i8 %u, %s %lld, i1 false)"
                     "  ; aggregate components %lld .. %lld",
-                    Spell_Size_Type (), REG (destination), (unsigned) fill_byte, Spell_Size_Type (),
-                    (long long) bytes,
+                    Global (Arena_Format ("llvm.memset.p0.%s", Spell_Size_Type ())),
+                    REG (destination), (unsigned) fill_byte, Spell_Size_Type (), (long long) bytes,
                     (long long) first_flat, (long long) last_flat);
 
   if (context->initialized)
@@ -74970,9 +75048,9 @@ void Aggregate_Store_Component (u32 value, Representation value_representation, 
   if (runtime_size and Is_Array_Like (component_type) and component_type->array.element_type and
       Is_Dynamic_Sized_Record (component_type->array.element_type)) {
     u32 data = is_fat ? Emit_Extract_Fat_Data (value) : value;
-    Emit_Helper_Void ("void @llvm.memcpy.p0.p0.%s(ptr %s, ptr %s, %s %s, i1 false)",
-                      Spell_Size_Type (), REG (destination), REG (data), Spell_Size_Type (),
-                      REG (runtime_size));
+    Emit_Helper_Void ("void %s(ptr %s, ptr %s, %s %s, i1 false)",
+                      Global (Arena_Format ("llvm.memcpy.p0.p0.%s", Spell_Size_Type ())),
+                      REG (destination), REG (data), Spell_Size_Type (), REG (runtime_size));
 
   } else if (component_type and is_fat
              and (Is_String (component_type) or Is_Array_Like (component_type))) {
@@ -74989,9 +75067,9 @@ void Aggregate_Store_Component (u32 value, Representation value_representation, 
         Emit_Fat_Pointer_For_Lvalue (value, source_expression->type).reg,
         Pick_Bound_Representation (component_type), component_type);
     if (runtime_size)
-      Emit_Helper_Void ("void @llvm.memcpy.p0.p0.%s(ptr %s, ptr %s, %s %s, i1 false)",
-                        Spell_Size_Type (), REG (destination), REG (value), Spell_Size_Type (),
-                        REG (runtime_size));
+      Emit_Helper_Void ("void %s(ptr %s, ptr %s, %s %s, i1 false)",
+                        Global (Arena_Format ("llvm.memcpy.p0.p0.%s", Spell_Size_Type ())),
+                        REG (destination), REG (value), Spell_Size_Type (), REG (runtime_size));
     else {
       u32 component_bytes = Size_Of (component_type);
       if (component_bytes == 0 and Is_Array_Like (component_type) and
@@ -75843,9 +75921,9 @@ u32 Aggregate_Dynamic_Storage (Node *node, const Aggregate_Emitted_Bounds *bound
     return Emit_Data_Past_The_Bounds (into->heap.access, block);
   }
   if (Emission_Of (node)->rides_the_secondary_stack and not context->multidim)
-    return Emit_Raising_Result ("ptr @__ada_sec_stack_alloc(iPTR %s)"
+    return Emit_Raising_Result ("ptr %s(iPTR %s)"
                                 "  ; an actual too large to trust to the stack",
-                                REG (byte_size));
+                                Global ("__ada_sec_stack_alloc"), REG (byte_size));
   return Emit_Object_Storage (byte_size, "dynamic array aggregate");
 }
 
@@ -75901,9 +75979,9 @@ void Aggregate_Setup_Static_Extent (const Aggregate_Shape      *shape,
     base = Take_Build_Target (&context->into);
   if (not base and context->outgrows_the_frame)
     base = Emit_Raising_Result (
-      "ptr @__ada_sec_stack_alloc(iPTR %s)"
-      "  ; an aggregate too large to trust to the stack",
-      I128_Decimal (Is_Bit_Packed_Array (aggregate_type)
+      "ptr %s(iPTR %s)"
+      "  ; an aggregate too large to trust to the stack", Global ("__ada_sec_stack_alloc"),
+                                I128_Decimal (Is_Bit_Packed_Array (aggregate_type)
                       ? Measure_Array_Bytes (aggregate_type, count, 0)
                     + Measure_Pad (aggregate_type)
                       : count * (i128) context->element_size));
@@ -76465,9 +76543,9 @@ u32 Emit_Record_Aggregate_Storage (Node *node, Type *aggregate_type, u32 ancesto
     return Take_Build_Target (into);
   if (cg->function.secondary_stack_marks.count > 0 and
       Aggregate_Outgrows_The_Frame (node))
-    return Emit_Raising_Result ("ptr @__ada_sec_stack_alloc(iPTR %u)"
+    return Emit_Raising_Result ("ptr %s(iPTR %u)"
                                 "  ; an aggregate too large to trust to the stack",
-                                record_size);
+                                Global ("__ada_sec_stack_alloc"), record_size);
   return Emit_Value_Slot (record_size, Type_Required_Alignment (aggregate_type),
                           "record aggregate");
 }
@@ -77300,14 +77378,13 @@ void Emit_Protected_Header_Initialization (Type *type, u32 base) {
     const char *table = Spell_Protected_Entry_Table (unit);
     if (Name_Index_Insert_Exact (&cg->module.emitted_extern_names,
                                  Slice_Of_Text (table), 0))
-      Emit_String_Const ("%s = external constant [%u x "
-                         PROTECTED_ENTRY_ROW_TYPE "]\n",
-                         table, unit->protected_entry_count);
+      Emit_String_Object (table + 1, RUNTIME_KIND_DECLARATION,
+                          " = external constant [%u x " PROTECTED_ENTRY_ROW_TYPE "]\n",
+                          unit->protected_entry_count);
   }
   u32 ceiling = Emit_Protected_Ceiling (type, base);
-  Emit_Helper_Void ("void @__ada_prot_init(ptr %s, %s, ptr %s, i32 %s)",
-                    REG (base), Spell_Static_Link (unit),
-                    Spell_Protected_Entry_Table (unit), REG (ceiling));
+  Emit_Helper_Void ("void %s(ptr %s, %s, ptr %s, i32 %s)", Global ("__ada_prot_init"), REG (base),
+                    Spell_Static_Link (unit), Spell_Protected_Entry_Table (unit), REG (ceiling));
 }
 
 u32 Emit_Protected_Ceiling (Type *type, u32 base) {
@@ -77348,7 +77425,8 @@ void Emit_Task_Priority (Type *task_type) {
                                         ? specification->symbol->type->aspects : NULL;
   if (not aspects or not aspects->priority_given_by) return;
   u32 priority = Emit_Given_Priority (aspects);
-  Emit_Helper_Void ("void @__ada_set_base_priority(ptr %%__self_tcb, i32 %s)", REG (priority));
+  Emit_Helper_Void ("void %s(ptr %%__self_tcb, i32 %s)", Global ("__ada_set_base_priority"),
+                    REG (priority));
 }
 
 void Emit_Interrupt_Handler_Elaboration (Type *type, u32 base) {
@@ -77362,14 +77440,14 @@ void Emit_Interrupt_Handler_Elaboration (Type *type, u32 base) {
     Note_Elaboration_Invocation (Find_Loaded_Library_Unit (S (INTERRUPT_SUPPORT_UNIT)));
     Note_Separate_Boundary_Callee (handler);
     u32 code = Emit_Temp ();
-    Emit ("  %s = ptrtoint ptr @", REG (code));
+    Emit ("  %s = ptrtoint ptr ", REG (code));
     Emit_Access_Thunk_Reference (handler, ACCESS_THUNK_LINK);
     Emit (" to iPTR  ; the interrupt handler %.*s\n", (int) handler->name.length,
           handler->name.data);
     u32 object = Emit_Result ("ptrtoint ptr %s to iPTR\n", REG (base));
     if (item->pragma_node.kind == PRAGMA_INTERRUPT_HANDLER) {
-      Emit_Raising_Void ("void @__ada_hook_interrupt_handler(iPTR %s, iPTR %s)", REG (code),
-                         REG (object));
+      Emit_Raising_Void ("void %s(iPTR %s, iPTR %s)", Global ("__ada_hook_interrupt_handler"),
+                         REG (code), REG (object));
       continue;
     }
     Node                 *interrupt = Unwrap_Association (item->pragma_node.arguments.items[1]);
@@ -77380,7 +77458,7 @@ void Emit_Interrupt_Handler_Elaboration (Type *type, u32 base) {
     u32 number = Emit_Coerce (Lower_Expression (interrupt),
                               Make_Integer_Representation (32, false)).reg;
     Release_Discriminant_Bindings (&named);
-    Emit_Raising_Void ("void @__ada_hook_interrupt_attach(iPTR %s, iPTR %s, i32 %s)",
+    Emit_Raising_Void ("void %s(iPTR %s, iPTR %s, i32 %s)", Global ("__ada_hook_interrupt_attach"),
                        REG (code), REG (object), REG (number));
   }
 }
@@ -77703,10 +77781,11 @@ void Emit_Controlled_Routine_Call (Type *routine, u32 base,
                                    Controlled_Operation_Kind operation) {
   Note_Controlled_Routine (routine, operation);
   Slice mangled = Symbol_Mangle_Name (routine->defining_symbol);
-  Emit_Call_Void ("void @%.*s.%s(ptr %s)",
-                  (int) mangled.length, mangled.data,
-                  Spell_Identifier (Controlled_Operation_Names[operation].data,
-                                    SPELLING_LOWER),
+  Emit_Call_Void ("void %s(ptr %s)",
+                  Global (Arena_Format ("%.*s.%s", (int) mangled.length, mangled.data,
+                                        Spell_Identifier (
+                                          Controlled_Operation_Names[operation].data,
+                                          SPELLING_LOWER))),
                   REG (base));
   cg->function.left_an_abort_deferral = true;
 }
@@ -77767,7 +77846,7 @@ void Emit_Controlled_Record_Walk (Type *type, u32 base,
   }
 
   if (finalizing and Protected_Object_Finalizes (type))
-    Emit_Helper_Void ("void @__ada_prot_finalize(ptr %s)", REG (base));
+    Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_prot_finalize"), REG (base));
   if (finalizing and own) Emit_Controlled_Operation_Call (own, base, operation);
 
   Variant_Selection held = Variant_Selection_Of (type, base, false);
@@ -78029,10 +78108,10 @@ bool Lower_Controlled_Routines () {
     Controlled_Routine routine =
       cg->module.controlled_routines.items[cg->module.controlled_routine_emitted];
     Slice mangled = Symbol_Mangle_Name (routine.type->defining_symbol);
-    Emit_Definition ("\ndefine linkonce_odr void @%.*s.%s(ptr %%0)",
-                     (int) mangled.length, mangled.data,
-                     Spell_Identifier (Controlled_Operation_Names[routine.operation].data,
-                                       SPELLING_LOWER));
+    const char *named = Arena_Format (
+      "%.*s.%s", (int) mangled.length, mangled.data,
+      Spell_Identifier (Controlled_Operation_Names[routine.operation].data, SPELLING_LOWER));
+    Emit_Definition (named, LINKAGE_SHARED, "\ndefine linkonce_odr void @%s(ptr %%0)", named);
     Routine_Body_Begin ();
     u32 base = Emit_Result ("getelementptr i8, ptr %%0, i64 0\n");
     Emit_Controlled_Walk (routine.type, base, routine.operation);
@@ -78291,7 +78370,7 @@ const char *Spell_Descriptor (Type *type) {
   Slice name = Tagged_Type_Name (type);
   if (Tag_Is_Left_Out (type)) Need_Tag_Of (type, TAG_NEED_READ_BY_THE_CODE, No_Location);
   Described_Type_Of (type)->is_named = true;
-  return Arena_Format ("@%.*s.descriptor", (int) name.length, name.data);
+  return Global (Arena_Format ("%.*s.descriptor", (int) name.length, name.data));
 }
 
 const char *Spell_Tag (Type *type) {
@@ -78363,10 +78442,10 @@ I1 Emit_Tag_Is_In_Class (u32 tag, Type *operand_type, Type *class_of) {
   Note_Tagged_Demand (operand_type, TAGGED_CAPABILITY_ANCESTRY);
   Note_Tagged_Demand (class_of, TAGGED_CAPABILITY_ANCESTRY);
   if (Is_Interface (class_of))
-    return (I1){ Emit_Helper_Result ("i1 @__ada_tag_implements(ptr %s, ptr %s)", REG (tag),
-                                     Spell_Tag (class_of)) };
-  return (I1){ Emit_Helper_Result ("i1 @__ada_tag_descends(ptr %s, ptr %s, iPTR %u)", REG (tag),
-                                   Spell_Tag (class_of), Tagged_Depth (class_of)) };
+    return (I1){ Emit_Helper_Result ("i1 %s(ptr %s, ptr %s)", Global ("__ada_tag_implements"),
+                                     REG (tag), Spell_Tag (class_of)) };
+  return (I1){ Emit_Helper_Result ("i1 %s(ptr %s, ptr %s, iPTR %u)", Global ("__ada_tag_descends"),
+                                   REG (tag), Spell_Tag (class_of), Tagged_Depth (class_of)) };
 }
 
 void Emit_Tag_Check (I1 passes, Type *type, const char *what) {
@@ -78400,8 +78479,9 @@ const char *Spell_Interface_Table (Type *type, Type *interface) {
     Vector_Push (cg->module.interface_tables, pair);
     Described_Type_Of (pair.type);
   }
-  return Arena_Format ("getelementptr (ptr, ptr @%.*s.%.*s.interface, i32 1)", (int) of.length,
-                       of.data, (int) named.length, named.data);
+  return Arena_Format ("getelementptr (ptr, ptr %s, i32 1)",
+                       Global (Arena_Format ("%.*s.%.*s.interface", (int) of.length, of.data,
+                                             (int) named.length, named.data)));
 }
 
 bool Interface_Slots_Are_A_Prefix (Type *interface, Type *of) {
@@ -78413,8 +78493,8 @@ bool Interface_Slots_Are_A_Prefix (Type *interface, Type *of) {
 u32 Emit_Interface_Table_Of (u32 tag, Type *source, Type *interface) {
   Note_Tagged_Demand (source, TAGGED_CAPABILITY_INTERFACE_TABLES);
   Note_Tagged_Demand (interface, TAGGED_CAPABILITY_INTERFACE_TABLES);
-  u32 table = Emit_Helper_Result ("ptr @__ada_tag_interface_table(ptr %s, ptr %s)", REG (tag),
-                                  Spell_Tag (interface));
+  u32 table = Emit_Helper_Result ("ptr %s(ptr %s, ptr %s)", Global ("__ada_tag_interface_table"),
+                                  REG (tag), Spell_Tag (interface));
   if (not Type_Descends_From (source, interface))
     Emit_Tag_Check (Emit_Icmp_Null_Pointer ("ne", table), interface,
                     "the object's type does not implement the interface");
@@ -78806,9 +78886,9 @@ void Lower_Interface_Object_Initializer (Symbol *symbol, Type *type, Node *initi
   u32   object = Emit_Extract_Fat_Data (held.reg);
   u32   bytes  = Emit_Class_Wide_Value_Bytes (type, held, Pick_Size_Representation ());
   u32   copy   = outlives_the_frame
-    ? Emit_Raising_Result ("ptr @__ada_allocate (iPTR %s)"
+    ? Emit_Raising_Result ("ptr %s (iPTR %s)"
                            "  ; an object behind an interface, outliving the elaboration",
-                           REG (bytes))
+                           Global ("__ada_allocate"), REG (bytes))
     : Emit_Declared_Object_Storage (bytes, type, "an object behind an interface");
   Emit_Memcpy (copy, object, bytes);
   Emit_Store_To_Symbol (symbol, FAT_POINTER_REPRESENTATION,
@@ -78945,16 +79025,17 @@ bool Primitive_Takes_An_Operand (const Symbol *primitive) {
 
 const char *Spell_Tag_In_Hand () {
   if (Name_Index_Insert_Exact (&cg->module.tagged_globals, S ("__ada_tag_in_hand"), 0))
-    Emit_String_Const ("@__ada_tag_in_hand = linkonce_odr thread_local(initialexec) global ptr "
-                       "null  ; the tag a call with no controlling operand was chosen by\n");
-  return "@__ada_tag_in_hand";
+    Emit_String_Object ("__ada_tag_in_hand", RUNTIME_KIND_OBJECT,
+                        " = linkonce_odr thread_local(initialexec) global ptr "
+                        "null  ; the tag a call with no controlling operand was chosen by\n");
+  return Global ("__ada_tag_in_hand");
 }
 
 Type_State_Key Word_State_Of (Type *type, Type_State_Kind kind) {
   Type_State_Key key = Type_State (kind, Described_Form_Of (type)->defining_symbol->unique_id, 0);
   if (Name_Index_Insert_Exact (&cg->module.tagged_globals,
                                Arena_Duplicate_Slice (Slice_Of_Text (TYPE_STATE_NAME (key))), 0))
-    Emit_String_Const ("@%s = internal global ptr null\n", TYPE_STATE_NAME (key));
+    Emit_State_Word (key, "ptr");
   return key;
 }
 
@@ -78978,15 +79059,15 @@ void Emit_Type_Frame_Word (Type *type) {
   char           buffer[REG_MAX];
   Type_State_Key key = Word_State_Of (type, TYPE_STATE_FRAME);
   Open_Type_State_Restore (type, TYPE_STATE_FRAME);
-  Emit ("  store ptr %s, ptr @%s  ; the frame the type's own routines read its defaults in\n",
+  Emit ("  store ptr %s, ptr %s  ; the frame the type's own routines read its defaults in\n",
         Emit_Frame_Link_To (Find_Enclosing_Subprogram (Described_Form_Of (type)->defining_symbol),
                             buffer),
-        TYPE_STATE_NAME (key));
+        Global (TYPE_STATE_NAME (key)));
 }
 
 const char *Spell_Module_Word (Type *type) {
   A_Module_Word_Is_Read = true;
-  return Arena_Format ("@%s", TYPE_STATE_NAME (Tag_State_Of (type)));
+  return Global (Arena_Format ("%s", TYPE_STATE_NAME (Tag_State_Of (type))));
 }
 
 u32 Emit_Tag_Of_Type (Type *type) {
@@ -79030,8 +79111,8 @@ void Emit_Ancestry_Of_The_Activation (Type *type, u32 tag) {
 void Open_Type_State_Restore (Type *type, Type_State_Kind kind) {
   Finalization_List *list = Innermost_Master_List ();
   if (not list) return;
-  u32 prior = Emit_Result ("load ptr, ptr @%s\n",
-                           TYPE_STATE_NAME (Word_State_Of (type, kind)));
+  u32 prior = Emit_Result ("load ptr, ptr %s\n",
+                           Global (TYPE_STATE_NAME (Word_State_Of (type, kind))));
   u32 slot  = Emit_Frame_Slot ("alloca ptr"
                                "  ; the word the enclosing activation left\n");
   Frame_Slot_Begin ();
@@ -79163,20 +79244,21 @@ bool Type_Has_A_Foreign_Shape (Type *type) {
 
 const char *Spell_Capability (Type *type, Tagged_Capability capability) {
   Slice name = Tagged_Type_Name (type);
-  return Arena_Format ("@%.*s.%s", (int) name.length, name.data,
-                       Tagged_Capabilities[capability].spelling);
+  return Global (Arena_Format ("%.*s.%s", (int) name.length, name.data,
+                       Tagged_Capabilities[capability].spelling));
 }
 
 const char *Spell_Capability_Routine (Type *type, const char *spelling) {
   Slice name = Tagged_Type_Name (type);
-  return Arena_Format ("@%.*s.%s", (int) name.length, name.data, spelling);
+  return Global (Arena_Format ("%.*s.%s", (int) name.length, name.data, spelling));
 }
 
 Activation_State Emit_Capability_Routine_Open (Type *type, const char *spelling,
                                                const char *result, const char *formals) {
   Activation_State saved = Save_Activation ();
-  Emit_Definition ("\ndefine linkonce_odr %s %s(%s)", result,
-                   Spell_Capability_Routine (type, spelling), formals);
+  const char *routine = Spell_Capability_Routine (type, spelling);
+  Emit_Definition (routine + 1, LINKAGE_SHARED, "\ndefine linkonce_odr %s %s(%s)", result,
+                   routine, formals);
   Routine_Body_Begin ();
   if (not Type_Defaults_Read_A_Frame (type)) return saved;
   Symbol *declared = Described_Form_Of (type)->defining_symbol;
@@ -79184,8 +79266,10 @@ Activation_State Emit_Capability_Routine_Open (Type *type, const char *spelling,
   cg->function.enclosing_function = Find_Enclosing_Subprogram (declared);
   cg->function.is_nested          = true;
   Emit_Parent_Frame_Aliases (cg->function.enclosing_function);
-  Emit ("  %%__parent_frame = load ptr, ptr @%s  ; the activation that last made the type\n",
-        TYPE_STATE_NAME (Word_State_Of (type, TYPE_STATE_FRAME)));
+  Output_Format (&cg->function.frame,
+                 "  %%__parent_frame = load ptr, ptr %s"
+                 "  ; the activation that last made the type\n",
+                 Global (TYPE_STATE_NAME (Word_State_Of (type, TYPE_STATE_FRAME))));
   return saved;
 }
 
@@ -79317,8 +79401,9 @@ u32 Emit_Dispatched_Result_Space (Type *named, u32 tag, bool outlives_the_frame)
   u32 bytes = Emit_Call_Result ("iPTR %s()  ; the space the type called needs for its result",
                                 REG (Emit_Capability_Operation (cell, CLASS_WIDE_STORAGE)));
   const char *what = "a result built in place by the type the call dispatches to";
-  return outlives_the_frame ? Emit_Call_Result ("ptr @__ada_sec_stack_alloc(iPTR %s)  ; %s",
-                                                REG (bytes), what)
+  return outlives_the_frame ? Emit_Call_Result ("ptr %s(iPTR %s)  ; %s",
+                                                Global ("__ada_sec_stack_alloc"), REG (bytes),
+                                                what)
                             : Emit_Object_Storage (bytes, what);
 }
 
@@ -79515,14 +79600,14 @@ void Emit_Foreign_Shape_Capability (Type *type) {
   const char *class_information = parent ? shape->derived_class_information
                                          : shape->root_class_information;
   if (Name_Index_Insert_Exact (&cg->module.tagged_globals, Slice_Of_Text (class_information), 0))
-    Emit ("\n@%s = extern_weak global ptr\n", class_information);
+    Emit_Declaration (class_information, "\n@%s = extern_weak global ptr\n", class_information);
   Emit ("\n%s.name = internal constant [%u x i8] c\"%s\\00\"\n", record,
         (u32) strlen (name) + 1, name);
   Emit ("%s = internal constant [3 x ptr] [\n"
-        "    ptr getelementptr (ptr, ptr @%s, i32 2),\n"
+        "    ptr getelementptr (ptr, ptr %s, i32 2),\n"
         "    ptr %s.name,\n"
         "    ptr %s\n"
-        "]\n", record, class_information, record,
+        "]\n", record, Global (class_information), record,
         parent and not Type_Is_A_Foreign_Class (parent)
           ? Spell_Capability (parent, TAGGED_CAPABILITY_FOREIGN_SHAPE) : "null");
   if (parent) Described_Type_Of (parent);
@@ -79536,8 +79621,8 @@ bool Result_Needs_Retagging (const Symbol *function) {
 
 const char *Spell_Retagging_Wrapper (Symbol *primitive) {
   Slice name = Tagged_Type_Name (primitive->return_type);
-  return Arena_Format ("@%.*s.retagged.%u", (int) name.length, name.data,
-                       Dispatch_Slot_Of (primitive));
+  return Global (Arena_Format ("%.*s.retagged.%u", (int) name.length, name.data,
+                       Dispatch_Slot_Of (primitive)));
 }
 
 void Emit_Retagging_Wrapper (Symbol *primitive) {
@@ -79545,13 +79630,15 @@ void Emit_Retagging_Wrapper (Symbol *primitive) {
   const char *result   = Spell_Return_Representation (target);
   const char *widening = Spell_C_Result_Widening (target);
   bool        returns  = Subprogram_Yields_A_Value (target);
-  Emit_Definition ("\ndefine linkonce_odr %s%s %s", widening, result,
-                   Spell_Retagging_Wrapper (primitive));
+  const char *wrapper = Spell_Retagging_Wrapper (primitive);
+  Emit_Definition (wrapper + 1, LINKAGE_SHARED, "\ndefine linkonce_odr %s%s %s", widening,
+                   result, wrapper);
   Emit_Formal_Parameter_List (target, false, true);
   Emit (" {\n");
   bool framed = Type_Keeps_A_Frame (primitive->return_type);
   if (framed or Subprogram_Needs_Static_Chain (target)) Emit_Dispatched_Link (primitive, target);
-  Emit ("  %scall %s%s @%s", returns ? "%__r = " : "", widening, result, Spell_Symbol (target));
+  Emit ("  %scall %s%s %s", returns ? "%__r = " : "", widening, result,
+        Global (Spell_Symbol (target)));
   Emit_Formal_Parameter_List (target, Subprogram_Needs_Static_Chain (target), true);
   Emit_Definition_Close (
     "\n  store ptr %s, ptr %s  ; the result is of the type that inherited the function\n"
@@ -79576,13 +79663,13 @@ const char *Spell_Slot (Type *type, Symbol *primitive) {
   }
   if (Subprogram_Is_Null (target)) {
     Symbol_Roster_Add (&cg->module.null_primitives, target);
-    return Arena_Format ("@%s.null", Spell_Symbol (target));
+    return Global (Arena_Format ("%s.null", Spell_Symbol (target)));
   }
   Note_Separate_Boundary_Callee (target);
   if (not Subprogram_Needs_Static_Chain (target))
-    return Arena_Format ("@%s", Spell_Symbol (target));
+    return Global (Arena_Format ("%s", Spell_Symbol (target)));
   Symbol_Roster_Add (&cg->module.slot_adapters, target);
-  return Arena_Format ("@%s.dispatched", Spell_Symbol (target));
+  return Global (Arena_Format ("%s.dispatched", Spell_Symbol (target)));
 }
 
 bool Require_Predefined_Equality (Type *type) {
@@ -79685,19 +79772,21 @@ void Emit_Slot_Adapter (Symbol *primitive) {
   const char *result   = Spell_Return_Representation (primitive);
   const char *widening = Spell_C_Result_Widening (primitive);
   bool        returns  = Subprogram_Yields_A_Value (primitive);
-  Emit_Definition ("\ndefine linkonce_odr %s%s @%s.dispatched", widening, result,
-                   Spell_Symbol (primitive));
+  const char *named = Arena_Format ("%s.dispatched", Spell_Symbol (primitive));
+  Emit_Definition (named, LINKAGE_SHARED, "\ndefine linkonce_odr %s%s @%s", widening, result,
+                   named);
   Emit_Formal_Parameter_List (primitive, false, true);
   Emit (" {\n");
   Emit_Dispatched_Link (primitive, primitive);
-  Emit ("  %stail call %s%s @%s", returns ? "%__r = " : "", widening, result,
-        Spell_Symbol (primitive));
+  Emit ("  %stail call %s%s %s", returns ? "%__r = " : "", widening, result,
+        Global (Spell_Symbol (primitive)));
   Emit_Formal_Parameter_List (primitive, true, true);
   Emit_Definition_Close ("\n  ret %s%s\n}\n", result, returns ? " %__r" : "");
 }
 
 void Emit_Null_Primitive (Symbol *primitive) {
-  Emit_Definition ("\ndefine linkonce_odr void @%s.null", Spell_Symbol (primitive));
+  const char *named = Arena_Format ("%s.null", Spell_Symbol (primitive));
+  Emit_Definition (named, LINKAGE_SHARED, "\ndefine linkonce_odr void @%s", named);
   Emit_Formal_Parameter_List (primitive, false, true);
   Emit_Definition_Close (" {\n  ret void\n}\n");
 }
@@ -79706,10 +79795,10 @@ void Emit_Descriptor (const Described_Type *described) {
   Type *type  = described->type;
   u32   count = Primitive_Count (type);
   Slice named = Describe_Type (type);
-  Emit ("\n; The descriptor of %.*s: its capabilities below the tag, its primitives from it.\n"
-        "%s = weak_odr constant [%u x ptr] [", (int) named.length, named.data,
-        Spell_Descriptor (type),
-        TAGGED_PREFIX_WORDS + count);
+  Emit ("\n; The descriptor of %.*s: its capabilities below the tag, its primitives from it.\n",
+        (int) named.length, named.data);
+  Emit_Object_Named (Spell_Descriptor (type), LINKAGE_ONE_OF_MANY);
+  Emit ("constant [%u x ptr] [", TAGGED_PREFIX_WORDS + count);
   for (u32 word = TAGGED_PREFIX_WORDS; word >= 1; word--) {
     const char *cell = "null";
     const char *what = word == TAGGED_OFFSET_TO_TOP_WORD ? "the offset to the top" : "unused";
@@ -79729,13 +79818,14 @@ void Emit_Descriptor (const Described_Type *described) {
     if (primitive) Emit (", %.*s", (int) primitive->name.length, primitive->name.data);
   }
   Emit ("\n]\n");
+  Item_Close ();
 }
 
 const char *Spell_Interface_Table_Global (Type *type, Type *interface) {
   Slice of    = Tagged_Type_Name (type);
   Slice named = Tagged_Type_Name (interface);
-  return Arena_Format ("@%.*s.%.*s.interface", (int) of.length, of.data, (int) named.length,
-                       named.data);
+  return Global (Arena_Format ("%.*s.%.*s.interface", (int) of.length, of.data, (int) named.length,
+                       named.data));
 }
 
 bool Interface_Is_Implemented_By_Entries (Type *interface) {
@@ -79753,9 +79843,11 @@ u32 Implementing_Entry_Index (Type *type, Type *interface, u32 slot) {
 
 void Emit_Implementing_Entries (Type *type, Type *interface) {
   u32 count = Primitive_Count (interface);
-  Emit ("\n%s.entries = weak_odr constant [%u x iPTR] [\n"
-        "    iPTR %u%s  ; a task's, or a protected object's",
-        Spell_Interface_Table_Global (type, interface), count + 1,
+  Emit ("\n");
+  Emit_Object_Named (Arena_Format ("%s.entries", Spell_Interface_Table_Global (type, interface)),
+                     LINKAGE_ONE_OF_MANY);
+  Emit ("constant [%u x iPTR] [\n"
+        "    iPTR %u%s  ; a task's, or a protected object's", count + 1,
         Is_Protected (type) ? RENDEZVOUS_TARGET_PROTECTED : RENDEZVOUS_TARGET_TASK,
         count ? "," : "");
   for (u32 slot = 0; slot < count; slot++)
@@ -79768,9 +79860,10 @@ void Emit_Interface_Table (Type *type, Type *interface) {
   u32  count   = Primitive_Count (interface);
   bool entries = Interface_Is_Implemented_By_Entries (interface);
   if (entries) Emit_Implementing_Entries (type, interface);
-  Emit ("\n%s = weak_odr constant [%u x ptr] [\n"
-        "    ptr %s%s  ; the type behind the interface",
-        Spell_Interface_Table_Global (type, interface), count + 1 + entries, Spell_Tag (type),
+  Emit ("\n");
+  Emit_Object_Named (Spell_Interface_Table_Global (type, interface), LINKAGE_ONE_OF_MANY);
+  Emit ("constant [%u x ptr] [\n"
+        "    ptr %s%s  ; the type behind the interface", count + 1 + entries, Spell_Tag (type),
         (count + entries) ? "," : "");
   for (u32 slot = 0; slot < count; slot++)
     Emit ("\n    ptr %s%s  ; %u",
@@ -79778,9 +79871,11 @@ void Emit_Interface_Table (Type *type, Type *interface) {
             ? Spell_Slot (type, Interface_Primitive_At (type, interface, slot)) : "null",
           slot + 1 < count + entries ? "," : "", slot);
   if (entries)
-    Emit ("\n    ptr %s.entries  ; the entries that implement it",
-          Spell_Interface_Table_Global (type, interface));
+    Emit ("\n    ptr %s  ; the entries that implement it",
+          Global (Arena_Format ("%s.entries",
+                                Spell_Interface_Table_Global (type, interface) + 1)));
   Emit ("\n]\n");
+  Item_Close ();
 }
 
 void Note_Registered_Tags () {
@@ -79804,11 +79899,11 @@ u32 List_Unseen_Registered_Tags (Name_Index *listed) {
          k++) {
       Slice name = unit->tagged_demand->registered.items[k];
       if (not Name_Index_Insert_Exact (listed, name, 0)) continue;
-      Emit ("@%.*s.descriptor = external constant ptr\n"
-            "@%.*s.registry = internal constant ptr "
-            "getelementptr (ptr, ptr @%.*s.descriptor, i32 " TEXT_OF (TAGGED_PREFIX_WORDS) ")\n",
-            (int) name.length, name.data, (int) name.length, name.data, (int) name.length,
-            name.data);
+      const char *descriptor = Arena_Format ("%.*s.descriptor", (int) name.length, name.data);
+      Emit_External_Table (Global (descriptor));
+      Emit ("@%.*s.registry = internal constant ptr "
+            "getelementptr (ptr, ptr %s, i32 " TEXT_OF (TAGGED_PREFIX_WORDS) ")\n",
+            (int) name.length, name.data, Global (descriptor));
       Vector_Push (cg->module.unseen_registered, name);
       unseen++;
     }
@@ -79820,16 +79915,17 @@ void Emit_Tag_Registry () {
   bool       written = Module_Writes_The_Registry ();
   u32        count   = 0;
   Name_Index listed  = { .count = 0 };
-  Note_Module_References (NULL, NULL, NULL, NULL);
   for (u32 i = 0; written and i < cg->module.described_types.count; i++)
     count += (cg->module.described_types.items[i].capabilities_emitted
               >> TAGGED_CAPABILITY_REGISTRY) & 1;
   if (written) count += List_Unseen_Registered_Tags (&listed);
   if (not count and not Module_Reads_The_Registry ()) return;
   if (not count) {
-    Emit ("\n@" TAGGED_REGISTRY_NAME " = extern_weak constant { iPTR, [0 x ptr] }\n");
+    Emit_Declaration (TAGGED_REGISTRY_NAME,
+                      "\n@" TAGGED_REGISTRY_NAME " = extern_weak constant { iPTR, [0 x ptr] }\n");
     return;
   }
+  Item_Open (S (TAGGED_REGISTRY_NAME), RUNTIME_KIND_STRONG_OBJECT, "");
   Emit ("\n; Every type the program can make an object of from its external tag.\n"
         "@" TAGGED_REGISTRY_NAME " = constant { iPTR, [%u x ptr] } {\n"
         "    iPTR %u,\n"
@@ -79846,6 +79942,7 @@ void Emit_Tag_Registry () {
           (int) cg->module.unseen_registered.items[i].length,
           cg->module.unseen_registered.items[i].data);
   Emit ("%s]\n}\n", count ? "\n    " : "");
+  Item_Close ();
 }
 
 void Emit_Tagged_Descriptors () {
@@ -79854,15 +79951,14 @@ void Emit_Tagged_Descriptors () {
     if (Module_Writes_The_Descriptor (described->type))
       Emit_Descriptor (described);
     else if (described->is_named)
-      Emit ("%s = external constant ptr\n",
-            Type_Is_A_Foreign_Class (described->type) ? Spell_Foreign_Descriptor (described->type)
-                                                      : Spell_Descriptor (described->type));
+      Emit_External_Table (Type_Is_A_Foreign_Class (described->type)
+                             ? Spell_Foreign_Descriptor (described->type)
+                             : Spell_Descriptor (described->type));
   }
   for (u32 i = 0; i < cg->module.interface_tables.count; i++) {
     Interface_Table_Pair pair = cg->module.interface_tables.items[i];
     if (Module_Writes_The_Descriptor (pair.type)) Emit_Interface_Table (pair.type, pair.interface);
-    else Emit ("%s = external constant ptr\n",
-               Spell_Interface_Table_Global (pair.type, pair.interface));
+    else Emit_External_Table (Spell_Interface_Table_Global (pair.type, pair.interface));
   }
   for (u32 i = 0; i < cg->module.slot_adapters.count; i++)
     Emit_Slot_Adapter (cg->module.slot_adapters.items[i]);
@@ -79923,7 +80019,7 @@ Value Emit_Class_Wide_Stream_Input (Type *type, u32 stream) {
   Value name   = Emit_Stream_Input (Semantics->type_string, stream);
   u32   length = Emit_Fat_Pointer_Length (name.reg, Pick_String_Bound_Representation (),
                                           Pick_Size_Representation ()).reg;
-  u32   tag    = Emit_Helper_Result ("ptr @" TAGGED_REGISTRY_LOOKUP "(ptr %s, iPTR %s)",
+  u32   tag    = Emit_Helper_Result ("ptr %s(ptr %s, iPTR %s)", Global (TAGGED_REGISTRY_LOOKUP),
                                      REG (Emit_Extract_Fat_Data (name.reg)), REG (length));
   u32   answer = Emit_Frame_Slot ("alloca i1  ; whether the tag read names a type\n");
   Emit ("  store i1 false, ptr %s\n", REG (answer));
@@ -79955,8 +80051,9 @@ Value Emit_Class_Wide_Stream_Input (Type *type, u32 stream) {
 void Emit_Stream_Transfer_Call (Stream_Direction direction, u32 stream,
                                 u32 data, u32 bytes) {
   cg->module.stream_helpers_needed = true;
-  Emit_Raising_Void ("void @__ada_stream_%s(ptr %s, ptr %s, i64 %s)",
-                     direction == STREAM_READ ? "read" : "write",
+  Emit_Raising_Void ("void %s(ptr %s, ptr %s, i64 %s)",
+                     Global (Arena_Format ("__ada_stream_%s",
+                                           direction == STREAM_READ ? "read" : "write")),
                      REG (stream), REG (data), REG (bytes));
 }
 
@@ -79968,8 +80065,9 @@ bool Stream_Items_Are_Reversed (u32 bits) {
 void Emit_Stream_Item_In_Agreed_Order (u32 slot, u32 bits) {
   if (not Stream_Items_Are_Reversed (bits)) return;
   u32 held = Emit_Result ("load i%u, ptr %s\n", bits, REG (slot));
-  u32 sent = Emit_Result ("call i%u @llvm.bswap.i%u(i%u %s)  ; partitions agree on the least "
-                          "significant byte first\n", bits, bits, bits, REG (held));
+  u32 sent = Emit_Result ("call i%u %s(i%u %s)  ; partitions agree on the least "
+                          "significant byte first\n", bits,
+                          Global (Arena_Format ("llvm.bswap.i%u", bits)), bits, REG (held));
   Emit ("  store i%u %s, ptr %s\n", bits, REG (sent), REG (slot));
 }
 
@@ -80481,7 +80579,7 @@ u32 Emit_Stream_Read_Record (Type *type, Type *designated, Type *heap_access,
     size_representation).reg;
   u32 room = heap_access
     ? Emit_Collected_Allocate (heap_access, NULL, bytes, false, 0)
-    : Emit_Raising_Result ("ptr @__ada_sec_stack_alloc(iPTR %s)", REG (bytes));
+    : Emit_Raising_Result ("ptr %s(iPTR %s)", Global ("__ada_sec_stack_alloc"), REG (bytes));
   Emit_Zero_Fill (room, bytes, "the components hold no values before they "
                                "are made");
   if (defaulted) {
@@ -80701,9 +80799,10 @@ void Emit_Stream_Dispatcher (Stream_Direction direction) {
   bool           reads  = direction == STREAM_READ;
   Representation wide   = Make_Integer_Representation (64, false);
   Representation bound  = Pick_Bound_Representation (target->parameters[1].parameter_type);
-  Emit_Definition ("\ndefine linkonce_odr void @__ada_stream_%s(ptr %%stream, ptr %%data, "
-                   "i64 %%count)"
-                   ADA_MAY_RAISE, reads ? "read" : "write");
+  const char *named = reads ? "__ada_stream_read" : "__ada_stream_write";
+  Emit_Definition (named, LINKAGE_SHARED,
+                   "\ndefine linkonce_odr void @%s(ptr %%stream, ptr %%data, i64 %%count)"
+                   ADA_MAY_RAISE, named);
   Routine_Body_Begin ();
   u32 stream = Emit_Named_Formal ("stream");
   u32 data   = Emit_Named_Formal ("data");
@@ -80742,7 +80841,8 @@ void Emit_Subpool_Allocate_Dispatcher () {
   Representation  alignment = Pick_Formal_Representation (allocate, 3);
   const char     *counted   = Spell_Type (count.type);
   const char     *bounded   = Spell_Type (alignment.type);
-  Emit_Definition ("\ndefine linkonce_odr void @__ada_subpool_allocate(ptr %%pool, ptr %%address,"
+  Emit_Definition ("__ada_subpool_allocate", LINKAGE_SHARED,
+                   "\ndefine linkonce_odr void @__ada_subpool_allocate(ptr %%pool, ptr %%address,"
                    " %s %%size, %s %%alignment)" ADA_MAY_RAISE, counted, bounded);
   Routine_Body_Begin ();
   u32 pool     = Emit_Named_Formal ("pool");
@@ -80858,8 +80958,8 @@ void Emit_Open_Collection_Head (Symbol *head) {
         REG (Emit_Symbol_Field_Addr (head, POINTER_SLOT_BYTES)));
   if (Collection_Sync_Of (head) == SYNC_TASKS) {
     u32 shared = head->collection_born_shared
-      ? Emit_Result ("load atomic i8, ptr @__ada_tasks_started monotonic,"
-                     " align 1  ; a task may already reach it\n")
+      ? Emit_Result ("load atomic i8, ptr %s monotonic,"
+                     " align 1  ; a task may already reach it\n", Global ("__ada_tasks_started"))
       : Emit_Result ("add i8 0, 0  ; no task can reach it yet\n");
     Emit ("  store atomic i8 %s, ptr %s monotonic, align 1\n", REG (shared),
           REG (Emit_Symbol_Field_Addr (head, COLLECTION_HEAD_SHARED_OFFSET)));
@@ -80883,15 +80983,15 @@ Sync_Kind Collection_Sync_Of (Symbol *head) {
 
 const char *Chain_Operation (Symbol *head, const char *name) {
   Sync_Kind sync = Collection_Sync_Of (head);
-  return Arena_Format ("@__ada_chain_%s%s", name,
+  return Global (Arena_Format ("__ada_chain_%s%s", name,
                        sync == SYNC_NONE  ? "_local"
                      : sync == SYNC_TASKS ? "_shared"
-                                          : "");
+                                          : ""));
 }
 
 const char *Pool_Operation (Symbol *head, const char *name) {
-  return Arena_Format ("@__ada_pool_%s%s", name,
-                       Collection_Sync_Of (head) == SYNC_NONE ? "_local" : "");
+  return Global (Arena_Format ("__ada_pool_%s%s", name,
+                       Collection_Sync_Of (head) == SYNC_NONE ? "_local" : ""));
 }
 
 bool Collection_Carries_A_Coextension_Mask (Type *access_type) {
@@ -80938,14 +81038,14 @@ u64 Inline_Region_Cell_Bytes (Type *root) {
 
 const char *Compact_Pool_Of (Symbol *head) {
   Slice       mangled = Symbol_Mangle_Name (head);
-  const char *name    = Arena_Format ("@__ada_pool.%.*s",
-                                      (int) mangled.length, mangled.data);
+  const char *pool    = Arena_Format ("__ada_pool.%.*s", (int) mangled.length, mangled.data);
+  const char *name    = Global (pool);
   if (not Symbol_Emission_Of (head)->collection_record_defined) {
     Symbol_Emission_Of (head)->collection_record_defined = true;
-    Emit_String_Const ("%s = linkonce_odr %sglobal " POOL_STORAGE_TYPE
-                       " " POOL_RESERVATION_DEFAULT
-                       "  ; compact collection of %.*s\n",
-                       name,
+    Emit_String_Object (pool, RUNTIME_KIND_OBJECT,
+                        " = linkonce_odr %sglobal " POOL_STORAGE_TYPE
+                        " " POOL_RESERVATION_DEFAULT
+                        "  ; compact collection of %.*s\n",
                        Collection_Sync_Of (head) == SYNC_NONE
                          ? "thread_local " : "",
                        (int) mangled.length, mangled.data);
@@ -80960,12 +81060,9 @@ bool Emit_Compact_Pool_Name (Type *access_type, const char **name) {
 }
 
 void Emit_Pool_Event (const char *pool, bool entered) {
-  Emit_Helper_Void (entered
-                      ? "void @__ada_pool_open (ptr %s)"
-                        "  ; the master of this collection is entered"
-                      : "void @__ada_pool_close (ptr %s)"
-                        "  ; the master of this collection is left",
-                    pool);
+  Emit_Helper_Void ("void %s (ptr %s)  ; the master of this collection is %s",
+                    Global (entered ? "__ada_pool_open" : "__ada_pool_close"), pool,
+                    entered ? "entered" : "left");
 }
 
 void Emit_Compact_Pool_Event (Symbol *head, bool entered) {
@@ -81034,8 +81131,8 @@ u32 Emit_Collection_Node_Link (Type *access_type, u32 raw, u64 owned) {
           REG (owned_slot));
   }
   Symbol *head = Collection_Head_Of (access_type);
-  Emit_Helper_Void ("void @__ada_stat_add (ptr @__ada_stat.header_bytes, i64 %u)",
-                    Collection_Header_Bytes (access_type));
+  Emit_Helper_Void ("void %s (ptr %s, i64 %u)", Global ("__ada_stat_add"),
+                    Global ("__ada_stat.header_bytes"), Collection_Header_Bytes (access_type));
   if (Collection_Node_Has_An_Owner_Word (access_type))
     Emit ("  store ptr null, ptr %s  ; no component owns it yet\n",
           REG (Emit_Result ("getelementptr i8, ptr %s, i64 16\n", REG (raw))));
@@ -81058,7 +81155,7 @@ u32 Subpool_Node_Bytes (Type *access_type) {
 
 const char *Spell_Subpool_Reclaimer (Type *access_type) {
   Slice mangled = Symbol_Mangle_Name (Collection_Head_Of (access_type));
-  return Arena_Format ("@__ada_subpool_reclaim.%.*s", (int) mangled.length, mangled.data);
+  return Global (Arena_Format ("__ada_subpool_reclaim.%.*s", (int) mangled.length, mangled.data));
 }
 
 u32 Emit_Subpool_Chain_Address (u32 handle) {
@@ -81076,7 +81173,8 @@ void Emit_Subpool_Node_Link (Type *access_type, u32 node) {
         REG (Emit_Static_Offset (node, SUBPOOL_NODE_RECLAIM_OFFSET)));
   Emit ("  store ptr %s, ptr %s  ; the subpool that holds it\n", REG (chain),
         REG (Emit_Static_Offset (node, SUBPOOL_NODE_CHAIN_OFFSET)));
-  Emit_Helper_Void ("void @__ada_chain_link (ptr %s, ptr %s)", REG (chain), REG (node));
+  Emit_Helper_Void ("void %s (ptr %s, ptr %s)", Global ("__ada_chain_link"), REG (chain),
+                    REG (node));
   for (u32 i = 0; i < cg->module.subpool_reclaimers.count; i++)
     if (cg->module.subpool_reclaimers.items[i] == access_type) return;
   Vector_Push (cg->module.subpool_reclaimers, access_type);
@@ -81086,19 +81184,22 @@ void Emit_Subpool_Node_Unlink (Type *access_type, u32 node) {
   if (not Subpool_Node_Bytes (access_type)) return;
   u32 chain = Emit_Result ("load ptr, ptr %s\n",
                            REG (Emit_Static_Offset (node, SUBPOOL_NODE_CHAIN_OFFSET)));
-  Emit_Helper_Void ("void @__ada_chain_unlink (ptr %s, ptr %s)", REG (chain), REG (node));
+  Emit_Helper_Void ("void %s (ptr %s, ptr %s)", Global ("__ada_chain_unlink"), REG (chain),
+                    REG (node));
 }
 
 void Emit_Subpool_Reclaimer (Type *access_type) {
   Type *designated = Get_Designated (access_type);
-  Emit_Definition ("\ndefine linkonce_odr void %s(ptr %%node)" ADA_MAY_RAISE,
-                   Spell_Subpool_Reclaimer (access_type));
+  const char *reclaimer = Spell_Subpool_Reclaimer (access_type);
+  Emit_Definition (reclaimer + 1, LINKAGE_SHARED,
+                   "\ndefine linkonce_odr void %s(ptr %%node)" ADA_MAY_RAISE, reclaimer);
   Routine_Body_Begin ();
   u32 node    = Emit_Named_Formal ("node");
   u32 held    = Emit_Static_Offset (node, SUBPOOL_NODE_HEADER_BYTES);
   u32 payload = Emit_Static_Offset (held, Collection_Header_Bytes (access_type));
-  Emit_Helper_Void ("void @__ada_chain_unlink_local (ptr %s)"
-                    "  ; its collection will not see it again", REG (held));
+  Emit_Helper_Void ("void %s (ptr %s)"
+                    "  ; its collection will not see it again",
+                    Global ("__ada_chain_unlink_local"), REG (held));
   Emit_Collected_Object_Operation (access_type, designated, payload, CONTROLLED_FINALIZE);
   Emit_Owned_Coextensions_Of (access_type, designated, payload, 0);
   Emit_Release_Designated (access_type, payload);
@@ -81140,9 +81241,10 @@ u32 Emit_Collected_Allocate (Type *access_type, Type *created_subtype,
     Symbol *head = Collection_Head_Of (access_type);
     Type   *root = Get_Collection_Root (access_type);
     if (root->access.inline_region)
-      return Emit_Helper_Result ("ptr @__ada_region_inline_allocate"
+      return Emit_Helper_Result ("ptr %s"
                                  " (ptr %s, ptr %s, i64 %llu, iPTR %s)"
                                  "  ; a compact collection, inline while small",
+                                 Global ("__ada_region_inline_allocate"),
                                  REG (Emit_Symbol_Address (head)), pool,
                                  (unsigned long long)
                                  Get_Collection_Block_Bytes (root),
@@ -81193,7 +81295,7 @@ u32 Emit_Collection_Node_Unlink (Type *access_type, u32 payload) {
                               Collection_Header_Bytes (access_type));
   Symbol *head = Collection_Head_Of (access_type);
   if (Collection_Sync_Of (head) == SYNC_NONE)
-    Emit_Helper_Void ("void @__ada_chain_unlink_local (ptr %s)", REG (node));
+    Emit_Helper_Void ("void %s (ptr %s)", Global ("__ada_chain_unlink_local"), REG (node));
   else
     Emit_Helper_Void ("void %s (ptr %s, ptr %s)",
                       Chain_Operation (head, "unlink"),
@@ -81248,7 +81350,7 @@ void Close_Chain_Drain (const Chain_Drain *drain) {
 void Emit_Collection_Sweep (Symbol *head) {
   Type *access_type = head->type;
   Type *designated  = Get_Designated (access_type);
-  Emit_Helper_Void ("void @__ada_stat_bump (ptr @__ada_stat.sweeps)");
+  Emit_Helper_Void ("void %s (ptr %s)", Global ("__ada_stat_bump"), Global ("__ada_stat.sweeps"));
   u32         chain  = Emit_Symbol_Address (head);
   const char *detach = Chain_Operation (head, "detach");
   if (Collection_Sync_Of (head) != SYNC_NONE and
@@ -81258,7 +81360,7 @@ void Emit_Collection_Sweep (Symbol *head) {
                       Chain_Operation (head, "take_all"), REG (chain),
                       REG (queue));
     chain  = queue;
-    detach = "@__ada_chain_detach_local";
+    detach = Global ("__ada_chain_detach_local");
   }
   Chain_Drain drain = Open_Chain_Drain (chain,
                                         Collection_Header_Bytes (access_type),
@@ -81273,8 +81375,8 @@ void Emit_Collection_Sweep (Symbol *head) {
   Emit_Owned_Coextensions_Of (access_type, designated, drain.payload, 0);
   Emit_Release_Designated (access_type, drain.payload);
   if (Collection_Node_Is_Individually_Freed (access_type))
-    Emit_Helper_Void ("void @__ada_deallocate (ptr %s, iPTR 0)"
-                      "  ; the collection owned this one", REG (held));
+    Emit_Helper_Void ("void %s (ptr %s, iPTR 0)"
+                      "  ; the collection owned this one", Global ("__ada_deallocate"), REG (held));
   Close_Chain_Drain (&drain);
   Emit_Compact_Pool_Event (head, false);
 }
@@ -81330,9 +81432,9 @@ void Emit_Restore_Type_State (const Finalizable_Entry *entry) {
   Type_State_Key key   = Word_State_Of (entry->type, (Type_State_Kind) entry->restored_state);
   u32            prior = Emit_Result ("load ptr, ptr %s\n",
                                       REG (entry->saved_type_state));
-  Emit ("  store ptr %s, ptr @%s"
-        "  ; the activation that elaborated it is over\n",
-        REG (prior), TYPE_STATE_NAME (key));
+  Emit ("  store ptr %s, ptr %s"
+        "  ; the activation that elaborated it is over\n", REG (prior),
+        Global (TYPE_STATE_NAME (key)));
 }
 
 void Emit_Finalization_Sequence (Finalization_List     *list,
@@ -81346,7 +81448,7 @@ void Emit_Finalization_Sequence (Finalization_List     *list,
   u32 saved_exception = kind == FINALIZATION_ON_UNWIND
                           ? Emit_Current_Exception_Id () : 0;
   u32 saved_message   = kind == FINALIZATION_ON_UNWIND
-                          ? Emit_Result ("load ptr, ptr @__reported_detail\n")
+                          ? Emit_Result ("load ptr, ptr %s\n", Global ("__reported_detail"))
                           : 0;
 
   Exception_Setup guard = { 0 };
@@ -81382,22 +81484,22 @@ void Emit_Finalization_Sequence (Finalization_List     *list,
 
   Emit_Label_Here (done);
   if (kind == FINALIZATION_SILENT) {
-    Emit ("  store i8 0, ptr @__finalize_failed\n");
+    Emit ("  store i8 0, ptr %s\n", Global ("__finalize_failed"));
     return;
   }
   if (kind == FINALIZATION_ON_UNWIND) {
     Representation flag   = Make_Integer_Representation (8, false);
-    u32            failed = Emit_Result ("load i8, ptr @__finalize_failed\n");
+    u32            failed = Emit_Result ("load i8, ptr %s\n", Global ("__finalize_failed"));
     u32            kept   = Emit_Select (Emit_Is_The_Abort (saved_exception),
                                          Make_Int_Operand (0, flag),
                                          Make_Register_Operand (failed, flag),
                                          "an abort ignores what Finalize raised").reg;
-    Emit ("  store i8 %s, ptr @__finalize_failed\n", REG (kept));
+    Emit ("  store i8 %s, ptr %s\n", REG (kept), Global ("__finalize_failed"));
   }
   Emit_Raise_If_Finalize_Failed (BOUNDED_ERROR_IN_MASTER);
   if (kind != FINALIZATION_ON_UNWIND) return;
-  Emit ("  store ptr %s, ptr @__pending_detail  ; its message goes on too\n",
-        REG (saved_message));
+  Emit ("  store ptr %s, ptr %s  ; its message goes on too\n", REG (saved_message),
+        Global ("__pending_detail"));
   Emit_Raise_Identity (saved_exception, "propagates after finalization");
 }
 
@@ -81415,8 +81517,9 @@ void Emit_Allocated_For_The_Call_Reclaim (const Finalizable_Entry *entry,
                 ? Emit_Result ("load ptr, ptr %s\n",
                                REG (entry->allocated.block_slot))
                 : address;
-  Emit_Helper_Void ("void @__ada_deallocate (ptr %s, iPTR 0)"
-                    "  ; the call it was allocated for is over", REG (block));
+  Emit_Helper_Void ("void %s (ptr %s, iPTR 0)"
+                    "  ; the call it was allocated for is over", Global ("__ada_deallocate"),
+                    REG (block));
 }
 
 Controlled_Run Finalizable_Entry_Run (const Finalizable_Entry *entry) {
@@ -81449,8 +81552,8 @@ void Emit_Masters_Of_The_Call_Leave (Finalization_List     *list,
     u32 past   = Emit_Open_Skip_Unless (Emit_Icmp_Null_Pointer ("ne", master).reg);
     Emit ("  store ptr null, ptr %s\n", REG (master_slot));
     Emit_Master_Complete (master);
-    Emit_Helper_Void ("void @__ada_master_leave(ptr %s)"
-                      "  ; its tasks are awaited", REG (master));
+    Emit_Helper_Void ("void %s(ptr %s)"
+                      "  ; its tasks are awaited", Global ("__ada_master_leave"), REG (master));
     Emit_Close_Null_Skip (past);
   }
 }
@@ -81783,6 +81886,16 @@ void Emit_Collection_Master_Exit (Collection_Master *master) {
   Emit_Collection_Master_Leave (master);
 }
 
+void Note_Placed_As_The_Frame_Opens (Symbol *symbol) {
+  if (symbol and cg->function.emitting_frame_slot)
+    Symbol_Emission_Of (symbol)->placed_as_the_frame_opens = true;
+}
+
+bool Object_Is_Named_On_Every_Path (Symbol *object) {
+  return not object or not cg->function.current_function or Is_Global (object)
+         or Symbol_Emission_Of (object)->placed_as_the_frame_opens;
+}
+
 bool Entry_Address_Needs_A_Slot (const Type *type) {
   return Is_Dynamic_Size (type) and not Type_Needs_Fat_Pointer (type);
 }
@@ -81809,7 +81922,7 @@ Finalizable_Entry *Register_Finalizable_Object (Symbol *object, Type *type,
   if (not list) return NULL;
   Finalizable_Entry *entry = Finalization_List_Append (
     list, (Finalizable_Entry){ .kind = kind, .object = object, .type = type });
-  if (Entry_Address_Needs_A_Slot (type))
+  if (Entry_Address_Needs_A_Slot (type) or not Object_Is_Named_On_Every_Path (object))
     entry->pointer_slot = Emit_Finalizable_Address_Slot (
       "finalizable object", Emit_Symbol_Address (object));
   Emit_Finalization_Cursor_At (list, list->count);
@@ -81993,8 +82106,9 @@ void Emit_Reclaim_Coextension_Seat (const Coextension_Seat *seat,
                                 seat->depth + 1);
     block = Emit_Result ("getelementptr i8, ptr %s, i64 -8\n", REG (block));
   }
-  Emit_Helper_Void ("void @__ada_deallocate (ptr %s, iPTR 0)"
-                    "  ; the coextension goes with its owner", REG (block));
+  Emit_Helper_Void ("void %s (ptr %s, iPTR 0)"
+                    "  ; the coextension goes with its owner", Global ("__ada_deallocate"),
+                    REG (block));
   Emit ("  store %s %s, ptr %s\n", fat ? FAT_PTR_TYPE : "ptr",
         fat ? "zeroinitializer" : "null", REG (field));
   Emit_Close_Null_Skip (past);
@@ -83155,7 +83269,7 @@ void Emit_Free_Owned_Allocation (Type *access_type, u32 value, u32 arrived) {
   Type *designated = Get_Underlying (Get_Designated (access_type));
   u32   data       = Emit_Value_Discriminant_Data (access_type, value);
   if (Is_Protected (designated))
-    Emit_Helper_Void ("void @__ada_prot_finalize(ptr %s)", REG (data));
+    Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_prot_finalize"), REG (data));
   if (Access_Type_Allocates_In_The_Frame (access_type)) return;
   if (not Collection_Head_Of (access_type)) {
     Emit_Free_Coextension (access_type, value);
@@ -83171,9 +83285,9 @@ void Emit_Free_Owned_Allocation (Type *access_type, u32 value, u32 arrived) {
     Symbol *head = Collection_Head_Of (access_type);
     Type   *root = Get_Collection_Root (access_type);
     if (root->access.inline_region)
-      Emit_Helper_Void ("void @__ada_region_inline_free"
+      Emit_Helper_Void ("void %s"
                         " (ptr %s, ptr %s, ptr %s, i64 %llu, iPTR %u)"
-                        "  ; its owner no longer holds it",
+                        "  ; its owner no longer holds it", Global ("__ada_region_inline_free"),
                         REG (Emit_Symbol_Address (head)), pool, REG (payload),
                         (unsigned long long) Get_Collection_Block_Bytes (root),
                         Size_Of (designated));
@@ -83186,8 +83300,8 @@ void Emit_Free_Owned_Allocation (Type *access_type, u32 value, u32 arrived) {
                  pool, REG (payload), Size_Of (designated));
     Emit_Branch_If_Needed (past);
     Emit_Label_Here (headed);
-    Emit_Helper_Void ("void @__ada_deallocate (ptr %s, iPTR 0)"
-                      "  ; it came with a header",
+    Emit_Helper_Void ("void %s (ptr %s, iPTR 0)"
+                      "  ; it came with a header", Global ("__ada_deallocate"),
                       REG (Emit_Collection_Node_Unlink (access_type, payload)));
     Emit_Branch_If_Needed (past);
     Emit_Label_Here (past);
@@ -83198,8 +83312,8 @@ void Emit_Free_Owned_Allocation (Type *access_type, u32 value, u32 arrived) {
   Emit_Owned_Coextensions_Of (access_type, Get_Designated (access_type), data,
                               0);
   Emit_Release_Designated (access_type, payload);
-  Emit_Helper_Void ("void @__ada_deallocate (ptr %s, iPTR 0)"
-                    "  ; its owner no longer holds it",
+  Emit_Helper_Void ("void %s (ptr %s, iPTR 0)"
+                    "  ; its owner no longer holds it", Global ("__ada_deallocate"),
                     REG (Emit_Collection_Node_Unlink (access_type, payload)));
 }
 
@@ -83504,6 +83618,22 @@ u32 Emit_Owner_Tag_Address (Type *access_type, u32 payload) {
                       Collection_Header_Bytes (access_type) - 16);
 }
 
+u32 Emit_Owner_Tag_Of (u32 slot) {
+  const char *word = Target_Pointer_Bits () == 32 ? "i32" : "i64";
+  u64         key  = Target_Pointer_Bits () == 32 ? (u32) OWNER_TAG_KEY : OWNER_TAG_KEY;
+  u32         seat = Emit_Result ("ptrtoint ptr %s to %s\n", REG (slot), word);
+  return Emit_Result ("xor %s %s, %llu  ; a mark no address is\n", word, REG (seat),
+                      (unsigned long long) key);
+}
+
+u32 Emit_Owner_Of_Tag (u32 tag) {
+  const char *word = Target_Pointer_Bits () == 32 ? "i32" : "i64";
+  u64         key  = Target_Pointer_Bits () == 32 ? (u32) OWNER_TAG_KEY : OWNER_TAG_KEY;
+  u32         seat = Emit_Result ("xor %s %s, %llu\n", word, REG (tag), (unsigned long long) key);
+  return Emit_Result ("inttoptr %s %s to ptr  ; the component it names, if it is a mark\n", word,
+                      REG (seat));
+}
+
 bool Container_Holds_Owned_Seats (Type *type) {
   Type *full = type ? Get_Underlying (type) : NULL;
   if (not full or not Container_Is_Limited (full)) return false;
@@ -83539,8 +83669,9 @@ void Emit_Tag_Held_Value (Type *access_type, u32 held, u32 slot) {
   if (not Collection_Carries_An_Owner_Tag (access_type)) return;
   u32 data = Emit_Value_Discriminant_Data (access_type, held);
   u32 past = Emit_Open_Skip_Unless (Emit_Icmp_Null_Pointer ("ne", data).reg);
-  Emit ("  store ptr %s, ptr %s  ; the component owns what it holds\n",
-        REG (slot),
+  u32 tag = Emit_Owner_Tag_Of (slot);
+  Emit ("  store %s %s, ptr %s  ; the component owns what it holds\n",
+        Target_Pointer_Bits () == 32 ? "i32" : "i64", REG (tag),
         REG (Emit_Owner_Tag_Address (access_type,
                                      Emit_Value_Payload (access_type, held))));
   Emit_Close_Null_Skip (past);
@@ -83608,16 +83739,17 @@ void Emit_Release_Seat (const Owned_Seat *seat, void *context) {
   u32  past    = Emit_Open_Skip_Unless (Emit_Icmp_Null_Pointer ("ne", data).reg);
   u32  owned   = Emit_Label ();
   u32  payload = Emit_Value_Payload (access, now);
-  u32  tag     = Emit_Result ("load ptr, ptr %s\n",
+  u32  tag     = Emit_Result ("load %s, ptr %s\n", Target_Pointer_Bits () == 32 ? "i32" : "i64",
                               REG (Emit_Owner_Tag_Address (access, payload)));
-  I1   mine    = Emit_I1_Result ("icmp eq ptr %s, %s  ; does it own it?\n", REG (tag), REG (slot));
+  I1   mine    = Emit_I1_Result ("icmp eq ptr %s, %s  ; does it own it?\n",
+                                 REG (Emit_Owner_Of_Tag (tag)), REG (slot));
   Emit_Branch (mine, owned, past);
   Emit_Label_Here (owned);
   if (queued) {
     u32 node = Emit_Collection_Node_Unlink (access, payload);
-    Emit_Helper_Void ("void @__ada_chain_link_local (ptr %s, ptr %s)"
+    Emit_Helper_Void ("void %s (ptr %s, ptr %s)"
                       "  ; it goes with the container that owns it",
-                      REG (release->queue), REG (node));
+                      Global ("__ada_chain_link_local"), REG (release->queue), REG (node));
   } else {
     Emit_Free_Owned_Allocation (access, now, 0);
   }
@@ -83674,12 +83806,12 @@ void Emit_Release_Container (Type *type, u32 base) {
   Emit_Release_Seats_At (type, base, kind, queue);
   if (not kind) return;
   Chain_Drain drain = Open_Chain_Drain (queue, Collection_Header_Bytes (carrier),
-                                        "@__ada_chain_detach_local");
+                                        Global ("__ada_chain_detach_local"));
   Emit_Deallocated_Object_Finalization (carrier, kind, drain.payload);
   Emit_Owned_Coextensions_Of (carrier, kind, drain.payload, 0);
   Emit_Release_Seats_At (kind, drain.payload, kind, queue);
-  Emit_Helper_Void ("void @__ada_deallocate (ptr %s, iPTR 0)"
-                    "  ; it went with the container that owned it",
+  Emit_Helper_Void ("void %s (ptr %s, iPTR 0)"
+                    "  ; it went with the container that owned it", Global ("__ada_deallocate"),
                     REG (drain.node));
   Close_Chain_Drain (&drain);
 }
@@ -83833,8 +83965,8 @@ bool Allocator_Belongs_To_The_Call (Node *allocator) {
 }
 
 u32 Emit_Master_Of_The_Call_Enter () {
-  return Emit_Helper_Result ("ptr @__ada_master_enter(i64 0, i8 1)"
-                             "  ; the master of the call");
+  return Emit_Helper_Result ("ptr %s(i64 0, i8 1)"
+                             "  ; the master of the call", Global ("__ada_master_enter"));
 }
 
 void Register_Allocated_For_The_Call (Type *created, u32 data, u32 block,
@@ -84095,8 +84227,9 @@ Walk_Verdict Result_Object_Visit (Node *node, void *context) {
           (symbol->kind == SYMBOL_VARIABLE or
            symbol->kind == SYMBOL_CONSTANT) and
           Find_Enclosing_Subprogram (symbol) == cg->function.current_function and
-          Needs_Finalization (symbol->type) and
-          (Is_Limited (symbol->type) or not Standard_Binds_At (node->location)) and
+          ((Needs_Finalization (symbol->type) and
+            (Is_Limited (symbol->type) or not Standard_Binds_At (node->location))) or
+           (symbol->is_return_object and Record_Owns_A_Coextension (symbol->type, 0))) and
           not Symbol_Is_Result_Object (symbol)) {
         Vector_Push (cg->function.result_objects, symbol);
       }
@@ -84126,7 +84259,7 @@ void Emit_Controlled_Run_Operation (Controlled_Run run, u32 base,
 }
 
 void Emit_Abort_Deferral (Abort_Deferral_Step step) {
-  Emit_Helper_Void ("void @__ada_abort_deferral(i32 %d)", (int) step);
+  Emit_Helper_Void ("void %s(i32 %d)", Global ("__ada_abort_deferral"), (int) step);
   cg->function.left_an_abort_deferral |= step == ABORT_DEFERRAL_LEAVE;
 }
 
@@ -84134,10 +84267,11 @@ void Emit_Abort_Due_Check (void) {
   if (not cg->function.left_an_abort_deferral or cg->function.block_terminated) return;
   cg->function.left_an_abort_deferral = false;
   u32 due = Emit_Label (), continuation = Emit_Label ();
-  Emit_Branch_Weighted (Emit_I1_Result ("call i1 @__ada_abort_is_due()\n"), due, continuation,
+  Emit_Branch_Weighted (Emit_I1_Result ("call i1 %s()\n", Global ("__ada_abort_is_due")), due,
+                        continuation,
                         BRANCH_COLD_WHEN_TRUE);
   Emit_Label_Here (due);
-  Emit_Helper_Void ("void @__ada_abort_due_seen()");
+  Emit_Helper_Void ("void %s()", Global ("__ada_abort_due_seen"));
   Emit_Deferred_Abort_Check ();
   Emit_Branch_If_Needed (continuation);
   Emit_Label_Here (continuation);
@@ -84153,7 +84287,7 @@ void Emit_Abort_Deferred_Reraise_Close (Exception_Setup *guard) {
 }
 
 void Emit_Finalize_Failure_Note () {
-  Emit ("  store i8 1, ptr @__finalize_failed\n");
+  Emit ("  store i8 1, ptr %s\n", Global ("__finalize_failed"));
 }
 
 void Emit_Finalize_Failure_Close (Exception_Setup *guard) {
@@ -84166,8 +84300,8 @@ void Emit_Finalize_Failure_Close (Exception_Setup *guard) {
 
 void Emit_Raise_If_Finalize_Failed (Finalization_Bounded_Error error) {
   Representation flag   = Make_Integer_Representation (8, false);
-  u32            failed = Emit_Result ("load i8, ptr @__finalize_failed\n");
-  Emit ("  store i8 0, ptr @__finalize_failed\n");
+  u32            failed = Emit_Result ("load i8, ptr %s\n", Global ("__finalize_failed"));
+  Emit ("  store i8 0, ptr %s\n", Global ("__finalize_failed"));
   Emit_Check_With_Raise_Named (Emit_Icmp_Const ("ne", flag, failed, 0).reg,
                                true, "program_error",
                                Finalization_Bounded_Error_Comments[error]);
@@ -84190,7 +84324,7 @@ u32 Emit_Assignment_Copy_Open (Exception_Setup *guard) {
   u32            copy    = Emit_Label ();
   u32            skipped = Emit_Label ();
   Emit_Finalize_Failure_Close (guard);
-  u32 failed = Emit_Result ("load i8, ptr @__finalize_failed\n");
+  u32 failed = Emit_Result ("load i8, ptr %s\n", Global ("__finalize_failed"));
   Emit_Branch (Emit_Icmp_Const ("ne", flag, failed, 0), skipped, copy);
   Emit_Label_Here (copy);
   Emit_Exception_Handler_Setup (guard);
@@ -84249,9 +84383,8 @@ void Emit_Controlled_Assignment (Controlled_Run run, u32 target, u32 source,
 void Emit_Library_Finalizer (Symbol *unit) {
   Finalization_List *list = &cg->lifetime.library_finalizables;
   if (not unit or list->count == 0) return;
-  Emit_Definition ("\ndefine %svoid @", Pick_Linkage ());
-  Emit_Symbol_Name (unit);
-  Emit ("___fin()");
+  const char *named = Arena_Format ("%s___fin", Spell_Symbol (unit));
+  Emit_Definition (named, Unit_Linkage (), "\ndefine %svoid @%s()", Pick_Linkage (), named);
   Function_Body_Begin ();
   Open_Finalization_Cursor (list, list->count);
   Emit_Finalization_Sequence (list, FINALIZATION_ON_EXIT, NULL);
@@ -84264,15 +84397,15 @@ void Emit_Library_Finalizer (Symbol *unit) {
 
 void Emit_Zero_Fill (u32 address, u32 byte_count,
                      const char *comment) {
-  Emit_Helper_Void ("void @llvm.memset.p0.%s(ptr %s, i8 0, %s %s, i1 false)"
-                    "  ; %s", Spell_Size_Type (), REG (address), Spell_Size_Type (),
-                    REG (byte_count), comment);
+  Emit_Helper_Void ("void %s(ptr %s, i8 0, %s %s, i1 false)"
+                    "  ; %s", Global (Arena_Format ("llvm.memset.p0.%s", Spell_Size_Type ())),
+                    REG (address), Spell_Size_Type (), REG (byte_count), comment);
 }
 
 void Emit_Zero_Fill_Static (u32 address, u64 bytes, const char *comment) {
-  Emit_Helper_Void ("void @llvm.memset.p0.%s(ptr %s, i8 0, %s %llu, i1 false)"
-                    "  ; %s", Spell_Size_Type (), REG (address), Spell_Size_Type (),
-                    (unsigned long long) bytes, comment);
+  Emit_Helper_Void ("void %s(ptr %s, i8 0, %s %llu, i1 false)"
+                    "  ; %s", Global (Arena_Format ("llvm.memset.p0.%s", Spell_Size_Type ())),
+                    REG (address), Spell_Size_Type (), (unsigned long long) bytes, comment);
 }
 
 bool Scalar_Takes_A_Normalized_Value (Type *type) {
@@ -84369,12 +84502,13 @@ u32 Emit_Collection_Allocate (Type *access_type,
   const char *pool = NULL;
   if (storage != COLLECTION_STORAGE_PLAIN_HEAP and
       Emit_Collection_Record_Reference (access_type, &pool))
-    return Emit_Raising_Result (storage == COLLECTION_STORAGE_POOL
-      ? "ptr @__ada_pool_allocate (ptr %s, iPTR %s)  ; collection pool"
-      : "ptr @__ada_collection_allocate (ptr %s, iPTR %s)  ; collection bytes",
-                                pool, REG (byte_count));
+    return Emit_Raising_Result (
+      "ptr %s (ptr %s, iPTR %s)  ; collection %s",
+      Global (storage == COLLECTION_STORAGE_POOL ? "__ada_pool_allocate"
+                                                 : "__ada_collection_allocate"),
+      pool, REG (byte_count), storage == COLLECTION_STORAGE_POOL ? "pool" : "bytes");
   return Emit_Raising_Result (
-    "ptr @__ada_allocate (iPTR %s)", REG (byte_count));
+    "ptr %s (iPTR %s)", Global ("__ada_allocate"), REG (byte_count));
 }
 
 u32 Count_Allocated_Dimensions (Type *array_type) {
@@ -84686,12 +84820,13 @@ String_Literal_Codes Get_String_Literal_Codes (Node *node, u32 length) {
 u32 Emit_String_Literal_Data (u32 string_id, u32 length, const i64 *codes,
                               Representation element_representation) {
   bool byte_sized = element_representation.type.bits <= 8;
-  Emit_String_Const ("@.str%u = private unnamed_addr constant %s%s\n", string_id,
-                     Spell_Literal_Array (length, codes, element_representation),
+  Emit_String_Object (Arena_Format (".str%u", string_id), RUNTIME_KIND_OBJECT,
+                      " = private unnamed_addr constant %s%s\n",
+                      Spell_Literal_Array (length, codes, element_representation),
                      byte_sized ? ", align 2" : "");
-  return Emit_Result ("getelementptr [%u x %s], ptr @.str%u, i64 0, i64 0\n",
-                      length,
-                      byte_sized ? "i8" : Spell_Type (element_representation.type), string_id);
+  return Emit_Result ("getelementptr [%u x %s], ptr %s, i64 0, i64 0\n", length,
+                      byte_sized ? "i8" : Spell_Type (element_representation.type),
+                      Global (Arena_Format (".str%u", string_id)));
 }
 
 const char *Spell_Literal_Array (u32 length, const i64 *codes,
@@ -85725,16 +85860,18 @@ void Emit_Idle_Entry (Symbol *entry) {
   bool        returns  = Subprogram_Yields_A_Value (proper);
   bool        chained  = Subprogram_Needs_Static_Chain (proper);
   if (Symbol_Emission_Of (proper)->is_defined_here) {
-    Emit ("\n@%s = %salias i8, ptr @%s  ; nothing is checked on the way in\n",
-          Spell_Symbol (entry), Pick_Subprogram_Linkage (entry), Spell_Symbol (proper));
+    Item_Open (Get_Emitted_Name (entry), Linkages[Subprogram_Linkage (entry)].facts, "");
+    Emit ("\n@%s = %salias i8, ptr %s  ; nothing is checked on the way in\n",
+          Spell_Symbol (entry), Pick_Subprogram_Linkage (entry), Global_Of_Symbol (proper, ""));
+    Item_Close ();
     return;
   }
   Note_Separate_Boundary_Callee (proper);
-  Emit_Definition ("\ndefine %s%s%s @%s", Pick_Subprogram_Linkage (entry), widening, result,
-                   Spell_Symbol (entry));
+  Emit_Definition (Spell_Symbol (entry), Subprogram_Linkage (entry), "\ndefine %s%s%s @%s",
+                   Pick_Subprogram_Linkage (entry), widening, result, Spell_Symbol (entry));
   Emit_Formal_Parameter_List (proper, chained, true);
-  Emit (" {\n  %stail call %s%s @%s", returns ? "%__r = " : "", widening, result,
-        Spell_Symbol (proper));
+  Emit (" {\n  %stail call %s%s %s", returns ? "%__r = " : "", widening, result,
+        Global (Spell_Symbol (proper)));
   Emit_Formal_Parameter_List (proper, chained, true);
   Emit_Definition_Close ("\n  ret %s%s\n}\n", result, returns ? " %__r" : "");
 }
@@ -85829,7 +85966,6 @@ u32 Emit_Planned_Call (Call_Plan *call) {
   Call_Nature nature = not indirect                  ? Nature_Of_Call_To (target)
                      : Subprogram_Can_Raise (target) ? CALL_OF_A_SUBPROGRAM
                                                      : CALL_OF_A_QUIET_SUBPROGRAM;
-  if (not indirect) Note_Self_Call (target);
   char        code[REG_MAX];
   const char *callee = indirect
     ? Spell_Register (call->through.code.reg, code) : Spell_Symbol (target);
@@ -85873,16 +86009,14 @@ u32 Emit_Planned_Call (Call_Plan *call) {
   Emit_Character_Length_Operands (convention, lengths, false, &need_comma);
   const char *operands = Operands_End ();
 
-  u32 result = 0;
-  if (symbol->return_type and not call->build_in_place and
-      not c_operands.result_storage)
-    result = Emit_Call (CALL_FORM_RESULT, nature, "%s%s %s%s(%s)",
-                        Spell_C_Result_Widening (convention),
-                        Spell_Return_Representation (convention), indirect ? "" : "@",
-                        callee, operands);
-  else
-    Emit_Call (CALL_FORM_VOID, nature, "void %s%s(%s)",
-               indirect ? "" : "@", callee, operands);
+  bool        yields = symbol->return_type and not call->build_in_place and
+                       not c_operands.result_storage;
+  const char *head   = yields ? Arena_Format ("%s%s ", Spell_C_Result_Widening (convention),
+                                              Spell_Return_Representation (convention))
+                              : "void ";
+  if (not indirect) Note_Self_Call (target, strlen (head));
+  u32 result = Emit_Call (yields ? CALL_FORM_RESULT : CALL_FORM_VOID, nature, "%s%s(%s)", head,
+                          indirect ? callee : Global (callee), operands);
   if (result and Function_Returns_By_Value (convention))
     result = Emit_Value_Result_Slot (convention->return_type, result);
   if (c_operands.returns_aggregate)
@@ -85945,7 +86079,7 @@ u32 Spell_Allocator_Master (Type *created_subtype, Type *access_type,
                              ? master_source->access.master_scope_id : 0;
   if (not master_scope_id) return 0;
   u32 found = Emit_Helper_Result (
-    "ptr @__ada_master_find(i64 %u)", master_scope_id);
+    "ptr %s(i64 %u)", Global ("__ada_master_find"), master_scope_id);
   snprintf (master_argument, OPERAND_MAX, "ptr %s", REG (found));
   return 0;
 }
@@ -86062,12 +86196,12 @@ const char *Spell_Task_Name_Argument (Symbol *symbol,
   if (not noted) {
     Name_Index_Insert_With (&cg->module.task_name_ids, Arena_Duplicate_Slice (given), id,
                             Slices_Equal);
-    Emit_String_Const ("@__task_name.%u = private unnamed_addr constant "
-                       "[%u x i8] c\"%.*s\\00\"\n",
-                       id, (u32) position + 1, (int) position, text);
+    Emit_String_Object (Arena_Format ("__task_name.%u", id), RUNTIME_KIND_OBJECT,
+                        " = private unnamed_addr constant [%u x i8] c\"%.*s\\00\"\n",
+                        (u32) position + 1, (int) position, text);
   }
-  snprintf (Task_Name_Argument_Text, sizeof Task_Name_Argument_Text,
-            "ptr @__task_name.%u", id);
+  snprintf (Task_Name_Argument_Text, sizeof Task_Name_Argument_Text, "ptr %s",
+            Global (Arena_Format ("__task_name.%u", id)));
   return Task_Name_Argument_Text;
 }
 
@@ -88031,8 +88165,9 @@ void Emit_Free_Coextension (Type *discriminant_type, u32 value) {
     Emit_Owned_Coextensions_Of (discriminant_type, designated, data, 1);
     block = Emit_Result ("getelementptr i8, ptr %s, i64 -8\n", REG (block));
   }
-  Emit_Helper_Void ("void @__ada_deallocate (ptr %s, iPTR 0)"
-                    "  ; the coextension it held is gone", REG (block));
+  Emit_Helper_Void ("void %s (ptr %s, iPTR 0)"
+                    "  ; the coextension it held is gone", Global ("__ada_deallocate"),
+                    REG (block));
 }
 
 u32 Emit_Value_Discriminant_Data (Type *discriminant_type, u32 value) {
@@ -88232,8 +88367,9 @@ bool Limited_Result_Lies_Where_It_Is_Returned (Type *result_type, Node *expressi
 }
 
 u32 Emit_Returned_Block (Type *type) {
-  return Emit_Call_Result ("ptr @__ada_sec_stack_alloc(iPTR %u)"
-                           "  ; the result, built where it is returned", Size_Of (type));
+  return Emit_Call_Result ("ptr %s(iPTR %u)"
+                           "  ; the result, built where it is returned",
+                           Global ("__ada_sec_stack_alloc"), Size_Of (type));
 }
 
 u32 Lower_Value_Model (Node *declaration, Symbol *symbol, Type *type) {
@@ -88255,11 +88391,11 @@ u32 Emit_Result_Copy_On_Secondary_Stack (Type *type, u32 secondary_stack, u32 ob
                                          u32 bytes, const char *what,
                                          bool moved) {
   if (not secondary_stack)
-    secondary_stack = Emit_Raising_Result ("ptr @__ada_sec_stack_alloc(%s %s)", Spell_Size_Type (),
-                                           REG (bytes));
-  Emit_Helper_Void ("void @llvm.memcpy.p0.p0.%s(ptr %s, ptr %s, %s %s, i1 false)"
-                    "  ; %s", Spell_Size_Type (), REG (secondary_stack), REG (object),
-                    Spell_Size_Type (), REG (bytes), what);
+    secondary_stack = Emit_Raising_Result ("ptr %s(%s %s)", Global ("__ada_sec_stack_alloc"),
+                                           Spell_Size_Type (), REG (bytes));
+  Emit_Helper_Void ("void %s(ptr %s, ptr %s, %s %s, i1 false)"
+                    "  ; %s", Global (Arena_Format ("llvm.memcpy.p0.p0.%s", Spell_Size_Type ())),
+                    REG (secondary_stack), REG (object), Spell_Size_Type (), REG (bytes), what);
   Emit_Tagged_Transfer_Rule (type, TRANSFER_INITIALIZE_KIND, secondary_stack, object);
   if (not moved) Emit_Adjust_After_Copy (type, secondary_stack, object);
   return secondary_stack;
@@ -88278,7 +88414,7 @@ void Lower_Return_Statement (Node *node) {
       Emit_Postconditions (cg->tasking.accept.entry, NO_VALUE, &view);
     }
     if (not cg->tasking.accept.caller_executes)
-      Emit_Helper_Void ("void @__ada_accept_complete(ptr %s)",
+      Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_accept_complete"),
                         REG (cg->tasking.accept.caller));
     Emit ("  br label %%L%u\n", cg->tasking.accept.end_label);
     cg->function.block_terminated = true;
@@ -88315,7 +88451,8 @@ void Lower_Return_Statement (Node *node) {
     Type   *result_type = cg->function.current_function->return_type;
     Symbol *object      = Returned_Object_Name (expression);
 
-    Value result = NO_VALUE;
+    Value        result = NO_VALUE;
+    Result_Bound bound  = Push_Result_Level_Bound (Bound_Of_A_Returned_Value (expression));
     if (object and node->return_statement.returns_the_object and
         Return_Object_Is_Built_In_Place (object, Classify_Storage (object))) {
       if (Subprogram_Checks_A_Contract (cg->function.current_function))
@@ -88360,8 +88497,9 @@ void Lower_Return_Statement (Node *node) {
         if (not in_place) {
           Refuse_A_Moved_Aggregate (expression, result_type);
           Emit_Helper_Void (
-          "void @llvm.memcpy.p0.p0.%s(ptr %%__BIPaccess, ptr %s, %s %s, i1 false)  ; BIP return",
-             Spell_Size_Type (), REG (value), Spell_Size_Type (), REG (bytes));
+          "void %s(ptr %%__BIPaccess, ptr %s, %s %s, i1 false)  ; BIP return",
+                            Global (Arena_Format ("llvm.memcpy.p0.p0.%s", Spell_Size_Type ())),
+                            REG (value), Spell_Size_Type (), REG (bytes));
         }
         if (Subprogram_Checks_A_Contract (cg->function.current_function))
           result = Llvm_Is_Fat_Pointer (returned.representation.type)
@@ -88382,6 +88520,8 @@ void Lower_Return_Statement (Node *node) {
             Spell_Type (type_representation.type), REG (value));
       result = Wrap (value, type_representation);
     }
+    Pop_Result_Level_Bound (bound);
+    Emit_Result_Accessibility_Check (expression, NO_VALUE);
     Emit_Return_Cleanups (moved, result);
     Emit ("  ret void\n");
     cg->function.block_terminated = true;
@@ -88445,8 +88585,9 @@ void Lower_Return_Statement (Node *node) {
     u32            div_t                 =
       Emit_Scale_By_Small (value.reg, Get_Base_Small (result_type), true, source_representation);
     u32            rounded               =
-      Emit_Helper_Result ("%s @__ada_round_%s(%s %s)", Spell_Type (source_representation.type),
-                          source_representation.type.bits == 32 ? "f32" : "f64",
+      Emit_Helper_Result ("%s %s(%s %s)", Spell_Type (source_representation.type),
+                          Global (source_representation.type.bits == 32 ? "__ada_round_f32"
+                                  : "__ada_round_f64"),
                           Spell_Type (source_representation.type), REG (div_t));
     u32            conv_t                =
       Emit_Result ("fptosi %s %s to %s\n", Spell_Type (source_representation.type), REG (rounded),
@@ -88767,23 +88908,20 @@ void Emit_Requeue_On (bool to_object, u32 server, u32 index, u32 with_abort) {
   u32 record = cg->tasking.accept.caller;
   if (cg->tasking.accept.requeue_slot != NO_REGISTER) {
     if (to_object)
-      Emit_Helper_Void ("void @__ada_requeue_from_protected(ptr %%__po, ptr %s,"
-                        " ptr %s, i64 %s, i8 %u)",
+      Emit_Helper_Void ("void %s(ptr %%__po, ptr %s,"
+                        " ptr %s, i64 %s, i8 %u)", Global ("__ada_requeue_from_protected"),
                         REG (server), REG (record), REG (index), with_abort);
     else
-      Emit_Helper_Void ("void @__ada_requeue_from_protected_to_task(ptr %s,"
-                        " ptr %s, i64 %s, i8 %u)",
+      Emit_Helper_Void ("void %s(ptr %s,"
+                        " ptr %s, i64 %s, i8 %u)", Global ("__ada_requeue_from_protected_to_task"),
                         REG (server), REG (record), REG (index), with_abort);
     Emit ("  store ptr %s, ptr %s  ; the call is queued again, not complete\n",
           REG (record), REG (cg->tasking.accept.requeue_slot));
     return;
   }
-  Emit_Helper_Void ("void @__ada_served_unlink(ptr %s)", REG (record));
-  Emit_Helper_Void (to_object
-                      ? "void @__ada_requeue_on_protected(ptr %s, ptr %s,"
-                        " i64 %s, i8 %u)"
-                      : "void @__ada_requeue_on_task(ptr %s, ptr %s, i64 %s,"
-                        " i8 %u)",
+  Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_served_unlink"), REG (record));
+  Emit_Helper_Void ("void %s(ptr %s, ptr %s, i64 %s, i8 %u)",
+                    Global (to_object ? "__ada_requeue_on_protected" : "__ada_requeue_on_task"),
                     REG (server), REG (record), REG (index), with_abort);
 }
 
@@ -88800,7 +88938,7 @@ void Emit_Requeue_On_The_Entry (Symbol *entry, Symbol *renaming, Node *name, u32
     : renaming ? Emit_Renamed_Entry_Task (renaming)
     : prefix   ? Emit_Task_Null_Checked (Emit_Task_Pointer_From_Selected (prefix),
                                          prefix)
-               : Emit_Helper_Result ("ptr @__ada_self()");
+               : Emit_Helper_Result ("ptr %s()", Global ("__ada_self"));
   u32   index        = Emit_Entry_Index (entry, Emit_Requeued_Family_Index (entry, renaming,
                                                                             family_index,
                                                                             server));
@@ -90000,7 +90138,8 @@ void Emit_Accept_Out_Parameter_Writeback (Node_List *parameters,
         u32 held_word   = Emit_Result ("load i64, ptr %s\n", REG (slot_address));
         u32 destination = Emit_Result ("inttoptr " RUNTIME_WORD_TYPE " %s to ptr\n",
                                        REG (held_word));
-        Emit ("  call void @llvm.memcpy.p0.p0.%s(ptr %s, ptr %%", Spell_Size_Type (),
+        Emit ("  call void %s(ptr %s, ptr %%",
+              Global (Arena_Format ("llvm.memcpy.p0.p0.%s", Spell_Size_Type ())),
               REG (destination));
         Emit_Symbol_Name (symbol);
         Emit (", %s %u, i1 false)  ; OUT array copy-back\n", Spell_Size_Type (),
@@ -90145,7 +90284,7 @@ void Emit_Rendezvous_Body (Node *body,
     Emit_Accept_Out_Parameter_Writeback (parameters, parameter_words);
     if (posts) Emit_Postconditions (entry, NO_VALUE, &view);
     if (not caller_executes)
-      Emit_Helper_Void ("void @__ada_accept_complete(ptr %s)", REG (caller));
+      Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_accept_complete"), REG (caller));
     Emit_Branch_If_Needed (after_label);
   }
   Debug_Entry_Close (entry_scope);
@@ -90161,7 +90300,7 @@ void Emit_Rendezvous_Body (Node *body,
         REG (exception_id), REG (caller));
   Emit ("  store i64 %s, ptr %s_ep  ; bridge exception to caller\n",
         REG (exception_id), REG (exception_id));
-  u32 message = Emit_Helper_Result ("ptr @__ada_message_export()");
+  u32 message = Emit_Helper_Result ("ptr %s()", Global ("__ada_message_export"));
   Emit ("  %s_mp = "
         RENDEZVOUS_RECORD_FIELD ("%s", EXCEPTION_MESSAGE) "\n",
         REG (message), REG (caller));
@@ -90172,7 +90311,7 @@ void Emit_Rendezvous_Body (Node *body,
     cg->function.block_terminated = true;
     return;
   }
-  Emit_Helper_Void ("void @__ada_accept_complete(ptr %s)", REG (caller));
+  Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_accept_complete"), REG (caller));
   Emit_Reraise ();
 }
 
@@ -90216,6 +90355,19 @@ u32 *Emit_Selective_Wait_Guard_Slots (Node_List *alternatives) {
   return guard_slots;
 }
 
+const Delay_Time_Base *Shared_Delay_Time_Base (Node_List *alternatives) {
+  const Delay_Time_Base *shared = NULL;
+  for (u32 i = 0; i < alternatives->count; i++) {
+    Node *alternative = alternatives->items[i];
+    if (not alternative or alternative->select_alternative.kind != SELECT_ALTERNATIVE_DELAY)
+      continue;
+    const Delay_Time_Base *base = Delay_Time_Base_Of (alternative->select_alternative.statement);
+    if (shared and shared != base) return NULL;
+    shared = base;
+  }
+  return shared;
+}
+
 u32 Emit_Selective_Wait_Deadline (Node_List *alternatives,
                                   const u32 *guard_slots,
                                   u32       *chosen_slot) {
@@ -90224,14 +90376,16 @@ u32 Emit_Selective_Wait_Deadline (Node_List *alternatives,
   Emit ("  store i64 " ADA_DEADLINE_NEVER ", ptr %s\n", REG (deadline_slot));
   *chosen_slot = Emit_Frame_Slot ("alloca i32  ; the delay alternative that expires first\n");
   Emit ("  store i32 -1, ptr %s\n", REG (*chosen_slot));
+  const Delay_Time_Base *shared = Shared_Delay_Time_Base (alternatives);
 
   for (u32 i = 0; i < alternatives->count; i++) {
     Node *alternative = alternatives->items[i];
     if (not alternative or alternative->select_alternative.kind !=
         SELECT_ALTERNATIVE_DELAY) continue;
 
-    u32 deadline = Emit_Delay_Deadline (
-      alternative->select_alternative.statement);
+    u32 deadline = shared
+      ? Emit_Delay_Nanoseconds (alternative->select_alternative.statement)
+      : Emit_Delay_Deadline (alternative->select_alternative.statement);
     u32 current =
       Emit_Result ("load i64, ptr %s\n", REG (deadline_slot));
     I1  sooner  = Emit_Icmp ("slt", Make_Integer_Representation (64, true), deadline, current);
@@ -90248,6 +90402,16 @@ u32 Emit_Selective_Wait_Deadline (Node_List *alternatives,
     u32 kept   = Emit_Result ("select i1 %s, i32 %u, i32 %s\n", REG (take.reg), i,
                               REG (chosen));
     Emit ("  store i32 %s, ptr %s\n", REG (kept), REG (*chosen_slot));
+  }
+  if (shared and shared->deadline) {
+    u32 least  = Emit_Result ("load i64, ptr %s  ; the least, in the alternatives' own time\n",
+                              REG (deadline_slot));
+    u32 chosen = Emit_Result ("load i32, ptr %s\n", REG (*chosen_slot));
+    u32 none   = Emit_Result ("icmp slt i32 %s, 0\n", REG (chosen));
+    u32 due    = Emit_Helper_Result ("i64 %s(i64 %s)", Global (shared->deadline), REG (least));
+    u32 kept   = Emit_Result ("select i1 %s, i64 " ADA_DEADLINE_NEVER ", i64 %s\n", REG (none),
+                              REG (due));
+    Emit ("  store i64 %s, ptr %s\n", REG (kept), REG (deadline_slot));
   }
   return deadline_slot;
 }
@@ -90342,20 +90506,19 @@ void Emit_Selective_Wait_Publish (Node_List *alternatives,
     for (u32 i = 0; i < alternatives->count; i++) {
       Node *accept = Select_Alternative_Accept (alternatives->items[i]);
       if (not accept or not Emission_Of (accept)->monitor_serial) continue;
-      snprintf (monitor_operand, sizeof monitor_operand, "@__ada_mon.%u",
-                Emission_Of (accept)->monitor_serial);
+      snprintf (monitor_operand, sizeof monitor_operand, "%s",
+                Global (Arena_Format ("__ada_mon.%u", Emission_Of (accept)->monitor_serial)));
       break;
     }
 
   if (willing)
-    Emit_Raising_Void ("void @__ada_select_publish(ptr %%__self_tcb, ptr %s,"
-                       " i8 %s, ptr %s)",
-                       REG (open_list), REG (willing), monitor_operand);
+    Emit_Raising_Void ("void %s(ptr %%__self_tcb, ptr %s,"
+                       " i8 %s, ptr %s)", Global ("__ada_select_publish"), REG (open_list),
+                       REG (willing), monitor_operand);
   else
-    Emit_Raising_Void ("void @__ada_select_publish(ptr %%__self_tcb, ptr %s,"
-                       " i8 %u, ptr %s)",
-                       REG (open_list), has_terminate ? 1u : 0u,
-                       monitor_operand);
+    Emit_Raising_Void ("void %s(ptr %%__self_tcb, ptr %s,"
+                       " i8 %u, ptr %s)", Global ("__ada_select_publish"), REG (open_list),
+                       has_terminate ? 1u : 0u, monitor_operand);
 }
 
 void Emit_Terminate_Alternative (Node *alternative,
@@ -90369,7 +90532,7 @@ void Emit_Terminate_Alternative (Node *alternative,
 
   u32 terminate_label = Emit_Label (), keep_waiting_label = Emit_Label ();
   u32 decision = Emit_Helper_Result (
-    "i8 @__ada_term_wait(ptr %%__self_tcb)");
+    "i8 %s(ptr %%__self_tcb)", Global ("__ada_term_wait"));
   Emit_Branch (Emit_Boolean_Truth_Test (decision), terminate_label,
                keep_waiting_label);
 
@@ -90653,7 +90816,7 @@ void Lower_Abort_Statement (Node *node) {
   for (u32 i = 0; i < node->abort_statement.task_names.count; i++) {
     u32 task_pointer =
       Emit_Task_Control_Block_For_Prefix (node->abort_statement.task_names.items[i]);
-    Emit_Helper_Void ("void @__ada_task_abort (ptr %s)", REG (task_pointer));
+    Emit_Helper_Void ("void %s (ptr %s)", Global ("__ada_task_abort"), REG (task_pointer));
     if (not Task_Body_Completes_Directly ()) {
       Emit_Deferred_Abort_Check ();
       continue;
@@ -90961,13 +91124,13 @@ void Emit_Selective_Wait_Expiry_Poll (u32 deadline_slot,
   u32 deadline     = Emit_Result ("load i64, ptr %s\n", REG (deadline_slot));
   u32 expire_label = Emit_Label ();
   u32 expired = Emit_Raising_Result (
-    "i8 @__ada_select_block(ptr %%__self_tcb, i64 %s)", REG (deadline));
+    "i8 %s(ptr %%__self_tcb, i64 %s)", Global ("__ada_select_block"), REG (deadline));
   Emit_Deferred_Abort_Check ();
   Emit_Branch (Emit_Boolean_Truth_Test (expired), expire_label, retry_label);
 
   Emit_Label_Here (expire_label);
   u32 final = Emit_Raising_Result (
-    "i8 @__ada_select_expire(ptr %%__self_tcb)");
+    "i8 %s(ptr %%__self_tcb)", Global ("__ada_select_expire"));
   Emit_Branch (Emit_Boolean_Truth_Test (final), delay_label, retry_label);
 }
 
@@ -91120,7 +91283,7 @@ u32 Emit_Parallel_Chunk_Maximum (Node *node, Representation word, u32 first, u32
     u32 span = Emit_Result ("sub %s %s, %s\n", type, REG (last), REG (first));
     maximum  = Emit_Result ("add %s %s, 1\n", type, REG (span));
   } else {
-    u32 cores = Emit_Helper_Result ("i32 @__ada_processors_online()");
+    u32 cores = Emit_Helper_Result ("i32 %s()", Global ("__ada_processors_online"));
     u32 wide  = Emit_Result ("sext i32 %s to %s\n", REG (cores), type);
     return Emit_Select (Emit_Icmp_Const ("slt", word, wide, 1), Make_Int_Operand (1, word),
                         Make_Register_Operand (wide, word), "one chunk at the least").reg;
@@ -91135,9 +91298,9 @@ void Emit_Parallel_Chunk_Call (Symbol *chunk, u32 slot, Representation word, u32
                                u32 first, u32 last) {
   const char *type = Spell_Type (word.type);
   u32         held = Emit_Result ("ptrtoint ptr %s to %s\n", REG (slot), type);
-  Emit_Call_Void ("void @%s(%s %s, %s %s, %s %s, %s %s)  ; the only chunk, run here",
-                  Spell_Symbol (chunk), type, REG (index), type, REG (first), type, REG (last),
-                  type, REG (held));
+  Emit_Call_Void ("void %s(%s %s, %s %s, %s %s, %s %s)  ; the only chunk, run here",
+                  Global (Spell_Symbol (chunk)), type, REG (index), type, REG (first), type,
+                  REG (last), type, REG (held));
 }
 
 u32 Emit_Parallel_Field (u32 base, u32 offset) {
@@ -91231,7 +91394,7 @@ void Emit_Parallel_Chunk_Record (Symbol *chunk, u32 slot, u32 shared, Representa
   const char *type = Spell_Type (word.type);
   Emit ("  store %s, ptr %s\n", Spell_Static_Link (chunk),
         REG (Emit_Parallel_Field (slot, PARALLEL_BLOCK_OFFSET_LINK)));
-  Emit ("  store ptr @%s, ptr %s\n", Spell_Symbol (chunk),
+  Emit ("  store ptr %s, ptr %s\n", Global (Spell_Symbol (chunk)),
         REG (Emit_Parallel_Field (slot, PARALLEL_BLOCK_OFFSET_CHUNK)));
   Emit ("  store %s %s, ptr %s\n", type, REG (index),
         REG (Emit_Parallel_Field (slot, PARALLEL_BLOCK_OFFSET_INDEX)));
@@ -91246,8 +91409,9 @@ void Emit_Parallel_Chunk_Record (Symbol *chunk, u32 slot, u32 shared, Representa
 void Emit_Parallel_Chunk_Start (Symbol *chunk, u32 slot, u32 shared, u32 master,
                                 Representation word, u32 index, u32 first, u32 last) {
   Emit_Parallel_Chunk_Record (chunk, slot, shared, word, index, first, last);
-  u32 task = Emit_Raising_Result ("ptr @__ada_task_start(ptr @__ada_parallel_chunk, ptr %s, ptr %s"
-                                  ", ptr null, i64 0, ptr null)", REG (slot), REG (master));
+  u32 task = Emit_Raising_Result ("ptr %s(ptr %s, ptr %s, ptr %s"
+                                  ", ptr null, i64 0, ptr null)", Global ("__ada_task_start"),
+                                  Global ("__ada_parallel_chunk"), REG (slot), REG (master));
   Emit ("  store ptr %s, ptr %s\n", REG (task),
         REG (Emit_Parallel_Field (slot, PARALLEL_BLOCK_OFFSET_TASK)));
 }
@@ -91257,8 +91421,9 @@ void Emit_Parallel_Reraise (u32 shared) {
                              REG (Emit_Parallel_Field (shared, PARALLEL_SHARED_OFFSET_CLAIMED)));
   u32 quiet   = Emit_Open_Skip_If (
     Emit_Icmp_Const ("eq", Make_Integer_Representation (64, false), claimed, 0).reg);
-  Emit_Raising_Void ("void @__ada_reraise_occurrence(ptr %s)"
+  Emit_Raising_Void ("void %s(ptr %s)"
                      "  ; the exception one chunk left the construct with",
+                     Global ("__ada_reraise_occurrence"),
                      REG (Emit_Parallel_Field (shared, PARALLEL_SHARED_OFFSET_OCCURRENCE)));
   Emit ("  unreachable\n");
   cg->function.block_terminated = true;
@@ -91285,9 +91450,10 @@ void Emit_Parallel_Chunk_Calls (Node *node, Representation word, u32 low, u32 hi
   Emit ("  store i64 0, ptr %s\n",
         REG (Emit_Parallel_Field (shared, PARALLEL_SHARED_OFFSET_CLAIMED)));
   u32 bytes  = Emit_Result ("mul %s %s, %u\n", type, REG (chunks), PARALLEL_BLOCK_STRIDE);
-  u32 blocks = Emit_Call_Result ("ptr @malloc (i64 %s)  ; one record a chunk", REG (bytes));
+  u32 blocks = Emit_Call_Result ("ptr %s (i64 %s)  ; one record a chunk", Global ("malloc"),
+                                 REG (bytes));
   if (threaded)
-    master = Emit_Helper_Result ("ptr @__ada_master_enter(i64 %u, i8 %u)",
+    master = Emit_Helper_Result ("ptr %s(i64 %u, i8 %u)", Global ("__ada_master_enter"),
                                  node->parallel.master_id,
                                  cg->function.can_return_a_task ? 0u : 1u);
   Parallel_Sweep sweep  = Emit_Parallel_Sweep_Begin (word, chunks);
@@ -91313,17 +91479,17 @@ void Emit_Parallel_Chunk_Calls (Node *node, Representation word, u32 low, u32 hi
   }
   Emit_Parallel_Sweep_End (&sweep, word);
   if (threaded) {
-    Emit_Helper_Void ("void @__ada_master_complete(ptr %s)", REG (master));
+    Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_master_complete"), REG (master));
     Parallel_Sweep joining = Emit_Parallel_Sweep_Begin (word, chunks);
     u32            joined  = Emit_Parallel_Block_At (blocks, word, joining.index);
     u32            task    = Emit_Result ("load ptr, ptr %s\n",
                                           REG (Emit_Parallel_Field (joined,
                                                                     PARALLEL_BLOCK_OFFSET_TASK)));
-    Emit_Helper_Void ("void @__ada_task_join(ptr %s)", REG (task));
+    Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_task_join"), REG (task));
     Emit_Parallel_Sweep_End (&joining, word);
-    Emit_Helper_Void ("void @__ada_master_leave(ptr %s)", REG (master));
+    Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_master_leave"), REG (master));
   }
-  Emit_Call_Void ("void @free(ptr %s)", REG (blocks));
+  Emit_Call_Void ("void %s(ptr %s)", Global ("free"), REG (blocks));
   Emit_Parallel_Reraise (shared);
   Emit_Close_Null_Skip (nothing);
 }
@@ -91386,9 +91552,9 @@ void Lower_Raise_Statement (Node *node) {
     u32 occurrence = node->raise_statement.handled
                        ? Emit_Symbol_Address (node->raise_statement.handled)
                        : cg->function.reraise_occurrence;
-    Emit_Raising_Void ("void @__ada_reraise_occurrence(ptr %s)"
+    Emit_Raising_Void ("void %s(ptr %s)"
                        "  ; the occurrence its handler handles",
-                       REG (occurrence));
+                       Global ("__ada_reraise_occurrence"), REG (occurrence));
     Emit ("  unreachable\n");
     cg->function.block_terminated = true;
   } else {
@@ -91400,7 +91566,7 @@ void Lower_Raise_Statement (Node *node) {
 void Lower_Delay_Statement (Node *node) {
   u32 nanoseconds = Emit_Delay_Nanoseconds (node);
   Emit_Deferred_Abort_Check ();
-  Emit_Raising_Void ("i1 @%s(i64 %s)", Delay_Time_Base_Of (node)->delay, REG (nanoseconds));
+  Emit_Raising_Void ("i1 %s(i64 %s)", Global (Delay_Time_Base_Of (node)->delay), REG (nanoseconds));
   Emit_Deferred_Abort_Check ();
 }
 
@@ -91412,11 +91578,11 @@ void Lower_Accept_Statement (Node *node) {
   u32  entry_index_64      = Emit_Accept_Entry_Index_64 (node);
   char monitor_operand[24] = "null";
   if (Emission_Of (node)->monitor_serial)
-    snprintf (monitor_operand, sizeof monitor_operand, "@__ada_mon.%u",
-              Emission_Of (node)->monitor_serial);
+    snprintf (monitor_operand, sizeof monitor_operand, "%s",
+              Global (Arena_Format ("__ada_mon.%u", Emission_Of (node)->monitor_serial)));
   u32 caller = Emit_Helper_Result (
-    "ptr @__ada_accept_wait(ptr %%__self_tcb, i64 %s, ptr %s)",
-    REG (entry_index_64), monitor_operand);
+    "ptr %s(ptr %%__self_tcb, i64 %s, ptr %s)", Global ("__ada_accept_wait"), REG (entry_index_64),
+                                   monitor_operand);
 
   if (cg->function.in_task_body and cg->tasking.task_body_done.exit_label) {
     u32 accepted = Emit_Label ();
@@ -91439,7 +91605,7 @@ void Lower_Select_Statement (Node *node) {
                      not shape.has_else;
 
   u32 stack_mark =
-    Emit_Helper_Result ("ptr @llvm.stacksave.p0()");
+    Emit_Helper_Result ("ptr %s()", Global ("llvm.stacksave.p0"));
 
   u32 *guard_slots = Emit_Selective_Wait_Guard_Slots (alternatives);
   Emit_Selective_Wait_Family_Indices (alternatives, guard_slots);
@@ -91479,8 +91645,8 @@ void Lower_Select_Statement (Node *node) {
 
       u32 entry_index_64 = Emit_Accept_Entry_Index_64 (accept);
       u32 caller = Emit_Helper_Result (
-        "ptr @__ada_accept_try(ptr %%__self_tcb, i64 %s, ptr %s)",
-        REG (entry_index_64), open_list ? REG (open_list) : "null");
+        "ptr %s(ptr %%__self_tcb, i64 %s, ptr %s)", Global ("__ada_accept_try"),
+                                       REG (entry_index_64), open_list ? REG (open_list) : "null");
       Emit_Fall_Through_When (Emit_Icmp_Null_Pointer ("ne", caller),
                               next_label,
                               shape.has_else
@@ -91504,8 +91670,8 @@ void Lower_Select_Statement (Node *node) {
     Emit_Selective_Wait_Expiry_Poll (deadline_slot, retry_label,
                                      delay_label);
   } else {
-    Emit_Raising_Result ("i8 @__ada_select_block(ptr %%__self_tcb, i64 "
-                         ADA_DEADLINE_NEVER ")");
+    Emit_Raising_Result ("i8 %s(ptr %%__self_tcb, i64 "
+                         ADA_DEADLINE_NEVER ")", Global ("__ada_select_block"));
     Emit_Deferred_Abort_Check ();
     Emit ("  br label %%L%u\n", retry_label);
   }
@@ -91517,7 +91683,7 @@ void Lower_Select_Statement (Node *node) {
   }
 
   Emit_Label_Here (done_label);
-  Emit_Helper_Void ("void @llvm.stackrestore.p0(ptr %s)", REG (stack_mark));
+  Emit_Helper_Void ("void %s(ptr %s)", Global ("llvm.stackrestore.p0"), REG (stack_mark));
 }
 
 void Lower_Labelled_Statement (Node *node) {
@@ -91533,7 +91699,7 @@ void Emit_Blocking_Check (Node *node) {
     #define BLOCKING_KIND_GUARD(kind, spelling) case kind:
     POTENTIALLY_BLOCKING_LIST (BLOCKING_KIND_GUARD)
     #undef BLOCKING_KIND_GUARD
-      Emit_Raising_Void ("void @__ada_blocking_check()");
+      Emit_Raising_Void ("void %s()", Global ("__ada_blocking_check"));
       break;
     default:
       break;
@@ -91622,10 +91788,10 @@ void Emit_Extern_Subprogram (Symbol *symbol) {
   }
 
   if (not Module_Declare_Name_Once (symbol)) return;
-  Emit ("declare %s%s%s @", symbol->is_weak_external ? "extern_weak " : "",
-        Spell_C_Result_Widening (symbol), Spell_Return_Representation (symbol));
-  Emit_Symbol_Name (symbol);
-  Emit ("%s\n", Spell_Formal_Parameter_List (symbol, false));
+  Emit_Declaration (Spell_Symbol (symbol), "declare %s%s%s @%s%s\n",
+                    symbol->is_weak_external ? "extern_weak " : "",
+                    Spell_C_Result_Widening (symbol), Spell_Return_Representation (symbol),
+                    Spell_Symbol (symbol), Spell_Formal_Parameter_List (symbol, false));
 }
 
 const C_Math_Function *C_Math_Function_Named (Slice name) {
@@ -91669,10 +91835,9 @@ void Emit_C_Math_Function (const C_Math_Function *function) {
   for (u32 i = 0; i < Count_Of (C_Math_Cores); i++)
     if ((function->cores & 1u << i) and not (cg->module.c_math_cores & 1u << i)) {
       cg->module.c_math_cores |= 1u << i;
-      Output_Write (&cg->module.prelude, C_Math_Cores[i],
-                    strlen (C_Math_Cores[i]));
+      Emit_Runtime_Rows (C_Math_Cores[i]);
     }
-  Output_Write (&cg->module.prelude, function->text, strlen (function->text));
+  Emit_Runtime_Rows (function->text);
 }
 
 Symbol *Dynamic_Library_Package (Symbol *symbol) {
@@ -91696,7 +91861,7 @@ bool Export_Is_Reached_Through_A_Stub (Symbol *symbol) {
 
 const char *Spell_Export_Frame (Symbol *symbol) {
   Slice body = Symbol_Mangle_Name (symbol);
-  return Arena_Format ("@%.*s.frame", (int) body.length, body.data);
+  return Global (Arena_Format ("%.*s.frame", (int) body.length, body.data));
 }
 
 void Emit_Export_Frame_Store (Symbol *symbol) {
@@ -91711,21 +91876,21 @@ void Emit_Nested_Export_Stub (Symbol *symbol) {
   const char *widening = Spell_C_Result_Widening (symbol);
   bool        returns  = Subprogram_Yields_A_Value (symbol);
   Slice       external = Unquoted_External_Name (External_Name_Of (symbol));
+  const char *named    = Arena_Format ("%.*s", (int) external.length, external.data);
   Emit ("%s = internal global ptr null\n", Spell_Export_Frame (symbol));
-  Emit_Definition ("define %s%s @%.*s", widening, result, (int) external.length, external.data);
+  Emit_Definition (named, LINKAGE_STRONG, "define %s%s @%s", widening, result, named);
   Emit_Formal_Parameter_List (symbol, false, true);
   Emit (" {\n"
         "  %%__parent_frame = load ptr, ptr %s\n"
-        "  %stail call %s%s @", Spell_Export_Frame (symbol), returns ? "%__r = " : "", widening,
-        result);
-  Emit_Symbol_Name (symbol);
+        "  %stail call %s%s %s", Spell_Export_Frame (symbol), returns ? "%__r = " : "", widening,
+        result, Global_Of_Symbol (symbol, ""));
   Emit_Formal_Parameter_List (symbol, true, true);
   Emit_Definition_Close ("\n  ret %s%s\n}\n", result, returns ? " %__r" : "");
 }
 
 const char *Spell_Import_Place (Symbol *symbol) {
   Slice stub = Get_Emitted_Name (symbol);
-  return Arena_Format ("@%.*s.place", (int) stub.length, stub.data);
+  return Global (Arena_Format ("%.*s.place", (int) stub.length, stub.data));
 }
 
 void Write_Stub_Call (Output_Buffer *out, Symbol *symbol) {
@@ -91742,15 +91907,20 @@ void Write_Stub_Call (Output_Buffer *out, Symbol *symbol) {
 
 void Emit_Placed_Import_Stub (Symbol *symbol) {
   Slice          stub = Get_Emitted_Name (symbol);
-  Output_Buffer *out  = &cg->module.prelude;
-  Output_Format (out, "%s = linkonce_odr global ptr null, align 8\n"
-                      "define linkonce_odr %s%s @%.*s%s" ADA_MAY_RAISE " {\n"
+  Output_Buffer *out   = &cg->module.prelude;
+  const char    *place = Spell_Import_Place (symbol);
+  Prelude_Item_Open (place + 1, RUNTIME_KIND_OBJECT);
+  Output_Format (out, "%s = linkonce_odr global ptr null, align 8\n", place);
+  Open_Item_On (ITEM_IN_THE_PRELUDE, stub, RUNTIME_KIND_ROUTINE, "");
+  Prelude_Reference (place + 1);
+  Output_Format (out, "define linkonce_odr %s%s @%.*s%s" ADA_MAY_RAISE " {\n"
                       "entry:\n"
                       "  %%target = load ptr, ptr %s, align 8\n",
-                 Spell_Import_Place (symbol), Spell_C_Result_Widening (symbol),
-                 Spell_Return_Representation (symbol), (int) stub.length, stub.data,
-                 Spell_Formal_Parameter_List (symbol, true), Spell_Import_Place (symbol));
+                 Spell_C_Result_Widening (symbol), Spell_Return_Representation (symbol),
+                 (int) stub.length, stub.data, Spell_Formal_Parameter_List (symbol, true),
+                 place);
   Write_Stub_Call (out, symbol);
+  Close_Item_On (ITEM_IN_THE_PRELUDE);
 }
 
 Slice Dynamic_Import_Symbol_Name (Symbol *symbol) {
@@ -91803,6 +91973,7 @@ const char *Spell_Returned_Type (const char *result) {
 
 void Emit_Prelude_C_String (const char *name, Slice text) {
   Output_Buffer *out = &cg->module.prelude;
+  Prelude_Item_Open (name, RUNTIME_KIND_OBJECT);
   Output_Format (out, "@%s = linkonce_odr constant [%u x i8] c\"", name,
                  text.length + 1);
   for (u32 i = 0; i < text.length; i++) {
@@ -91811,6 +91982,7 @@ void Emit_Prelude_C_String (const char *name, Slice text) {
     else                        Output_Format (out, "\\%02X", byte);
   }
   Output_Format (out, "\\00\"\n");
+  Close_Item_On (ITEM_IN_THE_PRELUDE);
 }
 
 Slice Emit_Dynamic_Library (Symbol *package) {
@@ -91820,10 +91992,7 @@ Slice Emit_Dynamic_Library (Symbol *package) {
   Slice       named   = Slice_Of_Text (name);
   if (not Name_Index_Insert_Exact (&cg->module.dynamic_library_names, named, 0))
     return named;
-  cg->module.dynamic_library_roots =
-    Arena_Format ("%s @%s.files\n", cg->module.dynamic_library_roots
-                                      ? cg->module.dynamic_library_roots : "",
-                  name);
+  Vector_Push (cg->module.required_names, Slice_Of_Text (Arena_Format ("%s.files", name)));
   const Dynamic_Library_Set *set     = Foreign_Field (package, library);
   Output_Buffer             *out     = &cg->module.prelude;
   const char                *spelled = "";
@@ -91841,27 +92010,44 @@ Slice Emit_Dynamic_Library (Symbol *package) {
   const char *handles   = "null";
   const char *resolvers = "null";
   if (set->file_count) {
-    Output_Format (out, "@%s.files = linkonce_odr constant [%u x ptr] [",
-                   name, set->file_count);
-    for (u32 i = 0; i < set->file_count; i++)
-      Output_Format (out, "%sptr @%s.file.%u", i ? ", " : "", name, i);
-    Output_Format (out, "]\n@%s.handles = linkonce_odr global [%u x ptr] "
-                        "zeroinitializer, align 8\n", name, set->file_count);
-    files   = Arena_Format ("@%s.files", name);
-    handles = Arena_Format ("@%s.handles", name);
+    files   = Global (Arena_Format ("%s.files", name));
+    handles = Global (Arena_Format ("%s.handles", name));
+    Prelude_Item_Open (files + 1, RUNTIME_KIND_OBJECT);
+    Output_Format (out, "%s = linkonce_odr constant [%u x ptr] [", files, set->file_count);
+    for (u32 i = 0; i < set->file_count; i++) {
+      const char *file = Arena_Format ("%s.file.%u", name, i);
+      Prelude_Reference (file);
+      Output_Format (out, "%sptr @%s", i ? ", " : "", file);
+    }
+    Output_Format (out, "]\n");
+    Prelude_Item_Open (handles + 1, RUNTIME_KIND_OBJECT);
+    Output_Format (out, "%s = linkonce_odr global [%u x ptr] zeroinitializer, align 8\n",
+                   handles, set->file_count);
   }
   if (set->resolver_count) {
-    Output_Format (out, "@%s.resolvers = linkonce_odr constant [%u x ptr] [",
-                   name, set->resolver_count);
-    for (u32 i = 0; i < set->resolver_count; i++)
-      Output_Format (out, "%sptr @%s.resolver.%u", i ? ", " : "", name, i);
+    resolvers = Global (Arena_Format ("%s.resolvers", name));
+    Prelude_Item_Open (resolvers + 1, RUNTIME_KIND_OBJECT);
+    Output_Format (out, "%s = linkonce_odr constant [%u x ptr] [", resolvers,
+                   set->resolver_count);
+    for (u32 i = 0; i < set->resolver_count; i++) {
+      const char *resolver = Arena_Format ("%s.resolver.%u", name, i);
+      Prelude_Reference (resolver);
+      Output_Format (out, "%sptr @%s", i ? ", " : "", resolver);
+    }
     Output_Format (out, "]\n");
-    resolvers = Arena_Format ("@%s.resolvers", name);
   }
+  Prelude_Item_Open (name, RUNTIME_KIND_OBJECT);
+  if (set->file_count) {
+    Prelude_Reference (files + 1);
+    Prelude_Reference (handles + 1);
+  }
+  if (set->resolver_count) Prelude_Reference (resolvers + 1);
+  Prelude_Reference (Arena_Format ("%s.spelled", name));
   Output_Format (out, "@%s = linkonce_odr global " DYNAMIC_LIBRARY_TYPE
                       " { ptr %s, ptr %s, ptr %s, ptr @%s.spelled, i64 %u, i64 %u, "
                       "i32 0 }, align 8\n", name, files, handles, resolvers, name,
                  set->file_count, set->resolver_count);
+  Close_Item_On (ITEM_IN_THE_PRELUDE);
   return named;
 }
 
@@ -91876,7 +92062,13 @@ void Emit_Dynamic_Import_Stub (Symbol *symbol) {
                                          stub.data);
   Output_Buffer *out     = &cg->module.prelude;
   Emit_Prelude_C_String (name, Dynamic_Import_Symbol_Name (symbol));
+  Prelude_Item_Open (entry, RUNTIME_KIND_OBJECT);
   Output_Format (out, "@%s = linkonce_odr global ptr null, align 8\n", entry);
+  Open_Item_On (ITEM_IN_THE_PRELUDE, stub, RUNTIME_KIND_ROUTINE, "");
+  Prelude_Reference (entry);
+  Prelude_Reference ("__ada_dynamic_bind");
+  Note_Reference_On (ITEM_IN_THE_PRELUDE, library);
+  Prelude_Reference (name);
   if (Foreign_Field (symbol, object)) {
     Output_Format (out,
                    "define linkonce_odr %s @%.*s()" ADA_MAY_RAISE " {\n"
@@ -91897,6 +92089,7 @@ void Emit_Dynamic_Import_Stub (Symbol *symbol) {
     else
       Output_Format (out, "  %%word = ptrtoint ptr %%target to %s\n"
                           "  ret %s %%word\n}\n\n", result, result);
+    Close_Item_On (ITEM_IN_THE_PRELUDE);
     return;
   }
   const char *formals  = Spell_Formal_Parameter_List (symbol, true);
@@ -91915,6 +92108,7 @@ void Emit_Dynamic_Import_Stub (Symbol *symbol) {
                  widening, result, (int) stub.length, stub.data, formals, entry,
                  (int) library.length, library.data, name, entry);
   Write_Stub_Call (out, symbol);
+  Close_Item_On (ITEM_IN_THE_PRELUDE);
 }
 
 void Lower_Declaration_List (Node_List *list) {
@@ -92016,8 +92210,8 @@ u32 Emit_Task_Discriminant_Block (const char *static_link,
   if (not Task_Type_Carries_Discriminants (object_type)) return 0;
 
   u32 block = Emit_Call_Result (
-    "ptr @malloc (i64 %u)  ; the static link and the discriminants",
-    Task_Discriminant_Block_Bytes (object_type));
+    "ptr %s (i64 %u)  ; the static link and the discriminants", Global ("malloc"),
+                                Task_Discriminant_Block_Bytes (object_type));
   Emit ("  store %s, ptr %s\n", static_link, REG (block));
 
   for (u32 i = 0; i < object_type->record.discriminant_count; i++) {
@@ -92087,9 +92281,10 @@ u32 Emit_Task_Start_Call (Type *task_type, Symbol *body_symbol, Symbol *named,
   const char *task_name = Spell_Task_Name_Argument (named, name);
   const char *stack     = Spell_Task_Stack_Size (task_type);
   Emit_Share_Collections_With (task_type, false);
-  return Emit_Raising_Result ("ptr @__ada_task_start(ptr @%s, %s, %s, %s, %s, "
-                              "ptr %s)", Spell_Task_Function_Name (body_symbol,
-                                                                   name),
+  return Emit_Raising_Result ("ptr %s(ptr %s, %s, %s, %s, %s, "
+                              "ptr %s)", Global ("__ada_task_start"),
+                              Global (Spell_Task_Function_Name (body_symbol,
+                                                                   name)),
                               link, master, task_name, stack, REG (object));
 }
 
@@ -92099,9 +92294,9 @@ u32 Emit_Task_Create_Call (Type *task_type, Symbol *body_symbol, Symbol *named,
   *block = Emit_Task_Discriminant_Block (frame_link, task_type);
   const char *link      = Spell_Task_Link (frame_link, *block);
   const char *task_name = Spell_Task_Name_Argument (named, name);
-  return Emit_Helper_Result ("ptr @__ada_task_create(ptr @%s, %s, %s, %s)",
-                             Spell_Task_Function_Name (body_symbol, name),
-                             link, master, task_name);
+  return Emit_Helper_Result ("ptr %s(ptr %s, %s, %s, %s)", Global ("__ada_task_create"),
+                             Global (Spell_Task_Function_Name (body_symbol, name)), link, master,
+                             task_name);
 }
 
 u32 Emit_Task_Discriminant_Block_Of (u32 handle) {
@@ -92352,13 +92547,14 @@ void Emit_Component_Task_Operation (Type *type, u32 base,
         Emit_Share_Collections_With (type, false);
         u32         task_control_block = Emit_Result ("load ptr, ptr %s\n", REG (base));
         const char *stack              = Spell_Task_Stack_Size (type);
-        Emit_Helper_Void ("void @__ada_task_activate(ptr %s, %s)",
+        Emit_Helper_Void ("void %s(ptr %s, %s)", Global ("__ada_task_activate"),
                           REG (task_control_block), stack);
         break;
       }
       case COMPONENT_TASK_WAIT: {
         u32 task_control_block = Emit_Result ("load ptr, ptr %s\n", REG (base));
-        u32 state              = Emit_Helper_Result ("i8 @__ada_activation_wait(ptr %s)",
+        u32 state              = Emit_Helper_Result ("i8 %s(ptr %s)",
+                                                     Global ("__ada_activation_wait"),
                                                      REG (task_control_block));
         I1  failed             = Emit_Icmp_Const ("eq", Make_Integer_Representation (8, false),
                                                   state,
@@ -92371,14 +92567,18 @@ void Emit_Component_Task_Operation (Type *type, u32 base,
       }
       case COMPONENT_TASK_JOIN: {
         u32 task_control_block = Emit_Result ("load ptr, ptr %s\n", REG (base));
-        Emit_Helper_Void ("void @__ada_task_join(ptr %s)", REG (task_control_block));
+        Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_task_join"), REG (task_control_block));
         break;
       }
       case COMPONENT_TASK_COMPLETE: {
         u32 task_control_block = Emit_Result ("load ptr, ptr %s\n", REG (base));
-        Emit_Helper_Void ("void @__ada_task_never_activated(ptr %s)", REG (task_control_block));
+        Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_task_never_activated"),
+                          REG (task_control_block));
         break;
       }
+      case COMPONENT_TASK_RECLAIM:
+        Emit_Task_Reclaimed (base);
+        break;
     }
     return;
   }
@@ -92437,8 +92637,10 @@ void Emit_Activation_Failure_Check (u32 failed_flag) {
   u32 raise_label = Emit_Label ();
   Emit_Branch_Weighted (any, raise_label, ok_label, BRANCH_COLD_WHEN_TRUE);
   Emit_Label_Here (raise_label);
-  u32 identity = Emit_Result ("ptrtoint ptr @__exc.tasking_error to " RUNTIME_WORD_TYPE "\n");
-  Emit_Raising_Void ("void @__ada_raise(i64 %s)  ; activation failed", REG (identity));
+  u32 identity = Emit_Result ("ptrtoint ptr %s to " RUNTIME_WORD_TYPE "\n",
+                              Global ("__exc.tasking_error"));
+  Emit_Raising_Void ("void %s(i64 %s)  ; activation failed", Global ("__ada_raise"),
+                     REG (identity));
   Emit ("  unreachable\n");
   cg->function.block_terminated = true;
   Emit_Label_Here (ok_label);
@@ -92514,7 +92716,7 @@ Stack_Mark Emit_Stack_Mark_Take () {
   if (not cg->function.body_open or cg->function.block_terminated) return mark;
   Emit_Name_Next ("iteration.mark");
   mark.mark = Emit_Helper_Result (
-    "ptr @llvm.stacksave.p0()  ; where this iteration starts");
+    "ptr %s()  ; where this iteration starts", Global ("llvm.stacksave.p0"));
   mark.allocations = cg->probe.body_dynamic_alloca_count;
   mark.taken       = true;
   return mark;
@@ -92523,8 +92725,8 @@ Stack_Mark Emit_Stack_Mark_Take () {
 void Emit_Stack_Mark_Release (Stack_Mark mark) {
   if (not mark.taken or cg->function.block_terminated) return;
   if (cg->probe.body_dynamic_alloca_count == mark.allocations) return;
-  Emit_Helper_Void ("void @llvm.stackrestore.p0(ptr %s)"
-                    "  ; the iteration's own storage goes back",
+  Emit_Helper_Void ("void %s(ptr %s)"
+                    "  ; the iteration's own storage goes back", Global ("llvm.stackrestore.p0"),
                     REG (mark.mark));
 }
 
@@ -92558,8 +92760,8 @@ void Emit_Goto_Mark_Restore (const Goto_Mark *mark) {
     Emit_Secondary_Stack_Restore (
       mark->secondary.mark_slot, "back to where the label was reached");
   if (mark->mark.taken and not cg->function.block_terminated)
-    Emit_Helper_Void ("void @llvm.stackrestore.p0(ptr %s)"
-                      "  ; back to where the label was reached",
+    Emit_Helper_Void ("void %s(ptr %s)"
+                      "  ; back to where the label was reached", Global ("llvm.stackrestore.p0"),
                       REG (mark->mark.mark));
 }
 
@@ -92787,8 +92989,8 @@ Secondary_Stack_Master Emit_Secondary_Stack_Mark () {
   master.mark_slot = Emit_Frame_Slot ("alloca " SECONDARY_STACK_MARK_TYPE "\n");
   Emit_Name_Next ("ss.mark.entry");
   u32 mark = Emit_Helper_Result (
-    SECONDARY_STACK_MARK_TYPE " @__ada_sec_stack_mark()"
-    "  ; secondary stack master entered");
+    SECONDARY_STACK_MARK_TYPE " %s()"
+    "  ; secondary stack master entered", Global ("__ada_sec_stack_mark"));
   Emit ("  store " SECONDARY_STACK_MARK_TYPE " %s, ptr %s\n",
         REG (mark), REG (master.mark_slot));
   master.taken = true;
@@ -92810,9 +93012,8 @@ void Emit_Secondary_Stack_Restore (u32         mark_slot,
   Emit_Name_Next ("ss.mark.held");
   u32 held = Emit_Result (
     "load " SECONDARY_STACK_MARK_TYPE ", ptr %s\n", REG (mark_slot));
-  Emit_Helper_Void ("void @__ada_sec_stack_release(" SECONDARY_STACK_MARK_TYPE
-                    " %s)  ; %s",
-                    REG (held), what);
+  Emit_Helper_Void ("void %s(" SECONDARY_STACK_MARK_TYPE
+                    " %s)  ; %s", Global ("__ada_sec_stack_release"), REG (held), what);
 }
 
 void Emit_Secondary_Stack_Reclaim (Secondary_Stack_Master master) {
@@ -92847,7 +93048,7 @@ void Emit_Masters_Down_To (u32 depth) {
                                   COMPONENT_TASK_JOIN, 0);
   for (u32 i = cg->function.master_stack.count; i > depth; i--)
     if (cg->function.master_stack.items[i - 1].record)
-      Emit_Helper_Void ("void @__ada_master_leave(ptr %s)",
+      Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_master_leave"),
                         REG (cg->function.master_stack.items[i - 1].record));
 }
 
@@ -92875,7 +93076,7 @@ u32 Emit_Current_Task_Control_Block (Type *task_type) {
     return Emit_Result ("load ptr, ptr %s  ; task self, seen from a nested body\n",
                         REG (slot));
   }
-  return Emit_Helper_Result ("ptr @__ada_self()  ; the task executing");
+  return Emit_Helper_Result ("ptr %s()  ; the task executing", Global ("__ada_self"));
 }
 
 u32 Emit_Current_Task_Object (Type *task_type) {
@@ -92931,7 +93132,7 @@ Master_Scope Emit_Master_Enter_If (Task_Master master,
   };
   if (not master.is_task_master) return scope;
 
-  scope.record  = Emit_Helper_Result ("ptr @__ada_master_enter(i64 %u, i8 %u)",
+  scope.record  = Emit_Helper_Result ("ptr %s(i64 %u, i8 %u)", Global ("__ada_master_enter"),
                                       master.master_scope_id,
                                       cg->function.can_return_a_task ? 0u : 1u);
   scope.entered = true;
@@ -92952,7 +93153,7 @@ void Emit_Master_Exit (Master_Scope scope) {
                                     COMPONENT_TASK_JOIN, 0);
     cg->tasking.activations.count = scope.activation_mark;
     if (scope.entered)
-      Emit_Helper_Void ("void @__ada_master_leave(ptr %s)", REG (scope.record));
+      Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_master_leave"), REG (scope.record));
   } else {
     cg->tasking.activations.count = scope.activation_mark;
   }
@@ -92960,7 +93161,7 @@ void Emit_Master_Exit (Master_Scope scope) {
 }
 
 void Emit_Master_Complete (u32 record) {
-  if (record) Emit_Helper_Void ("void @__ada_master_complete(ptr %s)", REG (record));
+  if (record) Emit_Helper_Void ("void %s(ptr %s)", Global ("__ada_master_complete"), REG (record));
 }
 
 void Bind_Current_Instances (Type *type, u32 base, Discriminant_Bindings *bindings) {
@@ -93320,9 +93521,8 @@ void Emit_Copy_Composite_Into_Global (Symbol *target, Type *composite,
 
 void Emit_Fill_Unconstrained_Array_Constant (Symbol *symbol, Node *initializer) {
   Type *array_type  = initializer ? initializer->type : NULL;
-  u32   destination = Emit_Result ("getelementptr i8, ptr @");
-  Emit_Symbol_Name (symbol);
-  Emit (".data, i64 0\n");
+  u32   destination = Emit_Result ("getelementptr i8, ptr %s, i64 0\n",
+                                   Global_Of_Symbol (symbol, ".data"));
   Refuse_A_Moved_Aggregate (initializer, symbol->type);
   Value value = Lower_Expression (initializer);
   Emit_Array_Value_Into (destination, value, array_type);
@@ -93371,7 +93571,7 @@ void Emit_Fill_Dynamic_Library_Array (Symbol *symbol, Node *initializer) {
   u32            allocated_bytes     = Emit_Array_Allocation_Bytes (type, total,
                                                                     size_representation);
   u32 data = Emit_Raising_Result (
-    "ptr @__ada_allocate (iPTR %s)", REG (allocated_bytes));
+    "ptr %s (iPTR %s)", Global ("__ada_allocate"), REG (allocated_bytes));
 
   if (initializer) {
     Emit_Memcpy (data, Emit_Array_Value_Base (value), copied_bytes);
@@ -93425,7 +93625,8 @@ u32 Emit_Snapshot_Renamed_Fat (u32 fat_pointer, Type *view_type,
                          dimensions), fat_pointer, bound_representation,
     dimensions);
   u32 spill = Emit_Raising_Result (
-    "ptr @__ada_allocate (iPTR %u)  ; fat rename snapshot", 2 * Target_Pointer_Bytes ());
+    "ptr %s (iPTR %u)  ; fat rename snapshot", Global ("__ada_allocate"),
+                                   2 * Target_Pointer_Bytes ());
   Emit ("  store " FAT_PTR_TYPE " %s, ptr %s\n",
         REG (Emit_Build_Fat_Pointer (Emit_Extract_Fat_Data (fat_pointer),
                                      bounds)),
@@ -93510,8 +93711,8 @@ u32 Emit_Value_Snapshot (Node *value_node, Type *held_type,
     value = Emit_Coerce (value, To_Representation (held_type));
   u32 bytes = (value.representation.type.bits + 7) / 8;
   u32 spill = outlives_the_frame
-    ? Emit_Raising_Result ("ptr @__ada_allocate (iPTR %u)"
-                           "  ; renamed value snapshot",
+    ? Emit_Raising_Result ("ptr %s (iPTR %u)"
+                           "  ; renamed value snapshot", Global ("__ada_allocate"),
                            bytes < 8 ? 8 : bytes)
     : Emit_Frame_Slot ("alloca %s  ; renamed value snapshot\n",
                        Spell_Type (value.representation.type));
@@ -93583,7 +93784,7 @@ void Emit_Pending_Library_Elaboration (Pending_Elaboration_Kind kind,
   }
 
   if (kind == PENDING_ELABORATION_NESTED_PACKAGE_KIND) {
-    Emit_Call_Void_Of (symbol, "___elab()  ; nested package body");
+    Emit_Call_Void_Of (symbol, "___elab", "()  ; nested package body");
     return;
   }
 
@@ -94072,13 +94273,9 @@ u32 Reserve_Constrained_Discriminant_Record_Size_Descriptor (Type *record_type) 
 u32 Reserve_Record_Descriptor_Globals (Type *record_type) {
   u32 descriptor = ++cg->module.runtime_type_counter;
   Get_Definitions (record_type)->runtime_descriptor = descriptor;
-  Emit_String_Const ("@%s = internal global " RUNTIME_WORD_TYPE " 0\n",
-                     TYPE_STATE_NAME (Type_State (TYPE_STATE_RECORD_SIZE,
-                                                  descriptor, 0)));
+  Emit_State_Word (Type_State (TYPE_STATE_RECORD_SIZE, descriptor, 0), RUNTIME_WORD_TYPE);
   for (u32 i = 0; i < record_type->record.component_count; i++)
-    Emit_String_Const ("@%s = internal global " RUNTIME_WORD_TYPE " 0\n",
-                       TYPE_STATE_NAME (Type_State (TYPE_STATE_COMPONENT_OFFSET,
-                                                    descriptor, i)));
+    Emit_State_Word (Type_State (TYPE_STATE_COMPONENT_OFFSET, descriptor, i), RUNTIME_WORD_TYPE);
   return descriptor;
 }
 
@@ -95241,15 +95438,11 @@ bool Lower_Object_Rename_Slots (Node *node) {
     if (not cg->function.current_function) {
       if (Symbol_Emission_Of (slot)->extern_emitted) continue;
       Symbol_Emission_Of (slot)->extern_emitted = true;
-      Emit_String_Const ("@");
-      Emit_String_Const_Symbol_Name (slot);
-      Emit_String_Const (" = linkonce_odr global ptr null"
-                         "  ; renamed address slot\n");
+      Emit_String_Object (Spell_Symbol (slot), RUNTIME_KIND_OBJECT,
+                          " = linkonce_odr global ptr null  ; renamed address slot\n");
       if (start) {
-        Emit_String_Const ("@");
-        Emit_String_Const_Symbol_Name (start);
-        Emit_String_Const (" = linkonce_odr global %s 0"
-                           "  ; renamed element start\n",
+        Emit_String_Object (Spell_Symbol (start), RUNTIME_KIND_OBJECT,
+                            " = linkonce_odr global %s 0  ; renamed element start\n",
                            Spell_Type (Pick_Size_Representation ().type));
       }
       Defer_Library_Elaboration (PENDING_ELABORATION_RENAMED_ADDRESS_KIND,
@@ -95316,7 +95509,7 @@ void Emit_Library_Unconstrained_Array_Constant (Symbol             *symbol,
                                                 const i128         *low,
                                                 const i128         *high,
                                                 i128                element_count,
-                                                const char         *linkage) {
+                                                Linkage             linkage) {
   Object_Shape data_shape = *shape;
   const char  *image      = dimensions == 1
     ? Static_Array_Image_Of (shape->type, initializer, low[0], element_count) : NULL;
@@ -95324,12 +95517,12 @@ void Emit_Library_Unconstrained_Array_Constant (Symbol             *symbol,
   data_shape.is_constrained_array = true;
   data_shape.element_count        = element_count;
 
+  Emit_Object_Opening (symbol, ".data", linkage);
   if (image)
-    Emit (".data = %s %s %s, align %llu\n", linkage, Spell_Static_Storage (symbol), image,
+    Emit ("%s %s, align %llu\n", Spell_Static_Storage (symbol), image,
           (unsigned long long) Natural_Alignment (shape->element_type));
   else
-    Emit (".data = %s global %s\n", linkage,
-          Spell_Initializer (&data_shape, false, 0, 0));
+    Emit ("global %s\n", Spell_Initializer (&data_shape, false, 0, 0));
   Emit_Library_Descriptor (symbol, linkage, low, high, dimensions,
                            Pick_Bound_Representation (shape->type));
 
@@ -95338,12 +95531,12 @@ void Emit_Library_Unconstrained_Array_Constant (Symbol             *symbol,
       PENDING_ELABORATION_UNCONSTRAINED_ARRAY_CONSTANT_KIND, symbol, initializer);
 }
 
-void Emit_Library_Descriptor (Symbol *symbol, const char *linkage,
+void Emit_Library_Descriptor (Symbol *symbol, Linkage linkage,
                               const i128 *low, const i128 *high,
                               u32 dimensions, Representation bound_representation) {
   const char *bound_type_name = Spell_Type (bound_representation.type);
-  Emit_Global_Reference (symbol);
-  Emit (".bounds = %s constant { ", linkage);
+  Emit_Object_Opening (symbol, ".bounds", linkage);
+  Emit ("constant { ");
   for (u32 i = 0; i < dimensions; i++)
     Emit ("%s%s, %s", i ? ", " : "", bound_type_name, bound_type_name);
   Emit (" } { ");
@@ -95352,12 +95545,10 @@ void Emit_Library_Descriptor (Symbol *symbol, const char *linkage,
           bound_type_name, I128_Decimal (low[i]), bound_type_name, I128_Decimal (high[i]));
   Emit (" }\n");
 
-  Emit_Global_Reference (symbol);
-  Emit (" = %s constant " FAT_PTR_TYPE " { ptr @", linkage);
-  Emit_Symbol_Name (symbol);
-  Emit (".data, ptr @");
-  Emit_Symbol_Name (symbol);
-  Emit (".bounds }\n");
+  Emit_Object_Opening (symbol, "", linkage);
+  Emit ("constant " FAT_PTR_TYPE " { ptr %s, ptr %s }\n", Global_Of_Symbol (symbol, ".data"),
+        Global_Of_Symbol (symbol, ".bounds"));
+  Item_Close ();
 }
 
 void Emit_Imported_Object_Extern (Symbol *symbol, const Object_Shape *shape) {
@@ -95366,8 +95557,7 @@ void Emit_Imported_Object_Extern (Symbol *symbol, const Object_Shape *shape) {
       or not Name_Index_Insert_Exact (&cg->module.emitted_extern_names, external, 0))
     return;
 
-  Emit_String_Const ("@");
-  Emit_String_Const_Symbol_Name (symbol);
+  Emit_String_Object (Spell_Symbol (symbol), RUNTIME_KIND_EXTERNAL_OBJECT, "");
   if (shape->is_record or
       (shape->is_constrained_array and not Has_Dynamic_Bounds (shape->type))) {
     u32 byte_size = (shape->type and Size_Of (shape->type)) ? Size_Of (shape->type) : 1;
@@ -95446,12 +95636,9 @@ void Lower_Library_Global_Object (Node               *node,
   }
   if (symbol->is_exported) Note_Exported_Definition (symbol);
 
-  const char *constant_linkage =
-    symbol->defining_scope and
-    Scope_Holds_A_Separate_Stub (symbol->defining_scope)
-      ? "weak_odr" : "linkonce_odr";
-
-  Emit_Global_Reference (symbol);
+  Linkage constant_linkage = symbol->defining_scope and
+                             Scope_Holds_A_Separate_Stub (symbol->defining_scope)
+                               ? LINKAGE_ONE_OF_MANY : LINKAGE_SHARED;
 
   if (node->object_declaration.is_constant and node->object_declaration.initial) {
     Node *initializer = node->object_declaration.initial;
@@ -95459,8 +95646,9 @@ void Lower_Library_Global_Object (Node               *node,
     i128 literal = 0;
     if (initializer->kind == NK_INTEGER) {
       Static_Integer_Of (initializer, &literal);
-      Emit (" = %s constant %s %lld\n", constant_linkage,
-            Spell_Type (shape->representation.type), (long long) literal);
+      Emit_Object_Opening (symbol, "", constant_linkage);
+      Emit ("constant %s %lld\n", Spell_Type (shape->representation.type), (long long) literal);
+      Item_Close ();
       return;
     }
 
@@ -95471,7 +95659,8 @@ void Lower_Library_Global_Object (Node               *node,
              not Llvm_Is_Fat_Pointer (shape->representation.type))) {
       u32                  length  = String_Literal_Length (text->string_value.text);
       String_Literal_Codes literal = Get_String_Literal_Codes (text, length);
-      Emit (".data = %s constant %s\n", constant_linkage,
+      Emit_Object_Opening (symbol, ".data", constant_linkage);
+      Emit ("constant %s\n",
             Spell_Literal_Array (length, literal.codes, literal.element_representation));
 
       i128 first = low.integer_value, last = first + length - 1;
@@ -95553,15 +95742,15 @@ void Lower_Library_Global_Object (Node               *node,
     Defer_Library_Elaboration (PENDING_ELABORATION_CONTROLLED_OBJECT_KIND,
                                symbol, node);
 
+  Emit_Object_Opening (symbol, "", Unit_Linkage ());
   if (symbol->is_collection_head) {
-    Emit (" = %sglobal " COLLECTION_HEAD_CELL_TYPE " zeroinitializer"
-          "  ; the collection's head and its lock\n",
-          cg->module.generating_loaded_unit ? "linkonce_odr " : "");
+    Emit ("global " COLLECTION_HEAD_CELL_TYPE " zeroinitializer"
+          "  ; the collection's head and its lock\n");
+    Item_Close ();
     return;
   }
 
-  Emit (" = %s%s%s %s%s\n",
-        cg->module.generating_loaded_unit ? "linkonce_odr " : "",
+  Emit ("%s%s %s%s\n",
         symbol->is_thread_local ? "thread_local(initialexec) " : "",
         static_image ? Spell_Static_Storage (symbol) : "global",
         static_image ? static_image
@@ -95572,6 +95761,7 @@ void Lower_Library_Global_Object (Node               *node,
         Spell_Alignment (symbol, Llvm_Is_Fat_Pointer (shape->representation.type) or
                          shape->is_record or shape->is_array
                    ? 1 : shape->representation.type.bits / 8));
+  Item_Close ();
 }
 
 const char *Spell_Static_Storage (Symbol *symbol) {
@@ -95655,9 +95845,9 @@ Passive_Extent Shared_Passive_Extent_Before (const Scope *scope, const Symbol *m
 }
 
 const char *Spell_Shared_Passive_Block (Symbol *unit) {
-  const char *block = Arena_Format ("@%s.passive", Spell_Symbol (unit));
+  const char *block = Global (Arena_Format ("%s.passive", Spell_Symbol (unit)));
   if (Name_Index_Insert_Exact (&cg->module.emitted_extern_names, Slice_Of_Text (block), 0))
-    Emit_String_Const ("%s = external global i8\n", block);
+    Emit_String_Object (block + 1, RUNTIME_KIND_DECLARATION, " = external global i8\n");
   return block;
 }
 
@@ -95678,20 +95868,30 @@ void Lower_Shared_Passive_Object (Node *node, Symbol *symbol, const Object_Shape
     Defer_Library_Elaboration (PENDING_ELABORATION_CONTROLLED_OBJECT_KIND, symbol, node);
 }
 
+u32 Shared_Passive_Block_Alignment (void) {
+  Runtime_Profile profile;
+  Compose_Runtime_Profile (&profile);
+  return profile.shared_storage == Runtime_Shared_Storage_Text ? SHARED_PASSIVE_PAGE_BYTES
+                                                               : SHARED_PASSIVE_ALIGNMENT_BYTES;
+}
+
 void Emit_Shared_Passive_Block (Symbol *unit) {
   u64 bytes = unit and unit->scope and Unit_Field (unit, is_shared_passive)
                 ? Shared_Passive_Extent_Before (unit->scope, NULL).bytes : 0;
   if (not bytes) return;
-  u64         whole = Round_Up_To (bytes, SHARED_PASSIVE_PAGE_BYTES);
+  u32         align = Shared_Passive_Block_Alignment ();
+  u64         whole = Round_Up_To (bytes, align);
   Slice       name  = Unit_Full_Name (unit);
   const char *block = Spell_Shared_Passive_Block (unit);
-  Emit_String_Const ("%s = %sglobal [%llu x i8] zeroinitializer, align %u\n"
-                     "%s.name = linkonce_odr constant [%u x i8] c\"%.*s\\00\"\n",
-                     block, Pick_Linkage (), (unsigned long long) whole,
-                     SHARED_PASSIVE_PAGE_BYTES, block, name.length + 1, (int) name.length,
-                     name.data);
-  Emit_Raising_Void ("void @__ada_shared_passive(ptr %s, i64 %llu, ptr %s.name)",
-                     block, (unsigned long long) whole, block);
+  const char *named = Arena_Format ("%s.name", block + 1);
+  Emit_String_Object (block + 1, Linkages[Unit_Linkage ()].facts,
+                      " = %sglobal [%llu x i8] zeroinitializer, align %u\n", Pick_Linkage (),
+                      (unsigned long long) whole, align);
+  Emit_String_Object (named, RUNTIME_KIND_OBJECT,
+                      " = linkonce_odr constant [%u x i8] c\"%.*s\\00\"\n", name.length + 1,
+                      (int) name.length, name.data);
+  Emit_Raising_Void ("void %s(ptr %s, i64 %llu, ptr %s)", Global ("__ada_shared_passive"),
+                     block, (unsigned long long) whole, Global (named));
 }
 
 void Emit_Default_Initialize_Composite (Node               *node,
@@ -95795,8 +95995,7 @@ u32 Emit_Dynamic_Storage_On_The_Stack (Symbol                     *symbol,
 
 u32 Emit_Dynamic_Storage_In_A_Library_Cell (Symbol                     *symbol,
                                             const Dynamic_Storage_Plan *plan) {
-  u32 data = Emit_Raising_Result ("ptr @__ada_allocate (iPTR %s)",
-                                  REG (plan->size));
+  u32 data = Emit_Raising_Result ("ptr %s (iPTR %s)", Global ("__ada_allocate"), REG (plan->size));
   Emit_Zero_Fill (data, plan->size, "cleared before initialisation");
   Emit ("  store ptr %s, ptr ", REG (data));
   Emit_Symbol_Storage (symbol);
@@ -96097,9 +96296,9 @@ void Emit_Acquire_Frame_Slot_Storage (Node               *node,
 
 void Emit_Storage_Off_The_Stack (Symbol *symbol, bool publish_to_frame) {
   u32 storage = Emit_Raising_Result (
-    "ptr @__ada_sec_stack_alloc(iPTR %llu)"
-    "  ; an object too large to trust to the stack",
-    (unsigned long long) (Measure_Object_Bytes (symbol->type) +
+    "ptr %s(iPTR %llu)"
+    "  ; an object too large to trust to the stack", Global ("__ada_sec_stack_alloc"),
+                                     (unsigned long long) (Measure_Object_Bytes (symbol->type) +
                           (i128) Measure_Pad (symbol->type)));
   Emit_Local_Reference (symbol);
   Emit (" = getelementptr i8, ptr %s, i64 0  ; %.*s, off the stack\n",
@@ -97484,6 +97683,7 @@ Formal_Promises Promise_Formal_Parameter (Symbol *symbol, u32 index) {
 }
 
 void Emit_Formal_Promises (Formal_Promises promises) {
+  if (cg->ir.spelling_a_profile) return;
   #define FORMAL_PROMISE_EMIT(field) if (promises.field) Emit (" " #field);
   FORMAL_PROMISE_LIST (FORMAL_PROMISE_EMIT)
   #undef FORMAL_PROMISE_EMIT
@@ -97527,7 +97727,7 @@ void Emit_Declared_Formals (Symbol *symbol, bool with_names, bool *need_comma) {
     Emit ("%s", Spell_Type (representation.type));
     if (symbol->parameters and Llvm_Is_Pointer (representation.type))
       Emit_Formal_Promises (Promise_Formal_Parameter (symbol, i));
-    else if (not with_names)
+    else if (not with_names and not cg->ir.spelling_a_profile)
       Emit ("%s", C_Widening_Spellings[C_Widening_Of (symbol, formal_type, representation)]
             .after_an_operand_type);
     if (with_names) Emit (by_address ? " %%p%u.address" : " %%p%u", i);
@@ -97537,20 +97737,27 @@ void Emit_Declared_Formals (Symbol *symbol, bool with_names, bool *need_comma) {
   Emit_Character_Length_Operands (symbol, NULL, with_names, need_comma);
 }
 
+Linkage Unit_Linkage () {
+  return cg->module.generating_loaded_unit ? LINKAGE_SHARED : LINKAGE_STRONG;
+}
+
 const char *Pick_Linkage () {
-  return cg->module.generating_loaded_unit ? "linkonce_odr " : "";
+  return Linkages[Unit_Linkage ()].spelling;
 }
 
 const char *Pick_Subprogram_Linkage (Symbol *symbol) {
-  const char *shared = Pick_Linkage ();
-  if (shared[0] or not symbol) return shared;
-  if (Separate_Stub_Count > 0 or cg->module.subunit_parent) return "";
-  if (symbol->is_exported or symbol->is_imported) return "";
-  if (External_Name_Of (symbol).length > 0) return "";
-  if (Subprogram_Address_Is_Taken (symbol))   return "";
-  if (not Find_Enclosing_Subprogram (symbol)) return "";
-  if (Type_Carries_Its_Tag (Primitive_Type_Of (symbol))) return "";
-  return "internal ";
+  return Linkages[Subprogram_Linkage (symbol)].spelling;
+}
+
+Linkage Subprogram_Linkage (Symbol *symbol) {
+  if (Unit_Linkage () == LINKAGE_SHARED or not symbol) return Unit_Linkage ();
+  if (Separate_Stub_Count > 0 or cg->module.subunit_parent) return LINKAGE_STRONG;
+  if (symbol->is_exported or symbol->is_imported) return LINKAGE_STRONG;
+  if (External_Name_Of (symbol).length > 0) return LINKAGE_STRONG;
+  if (Subprogram_Address_Is_Taken (symbol))   return LINKAGE_STRONG;
+  if (not Find_Enclosing_Subprogram (symbol)) return LINKAGE_STRONG;
+  if (Type_Carries_Its_Tag (Primitive_Type_Of (symbol))) return LINKAGE_STRONG;
+  return LINKAGE_INTERNAL;
 }
 
 void Emit_Instance_Wrapper_Bodies (Symbol *instance_symbol) {
@@ -98618,7 +98825,7 @@ void Lower_Subprogram_Body (Node *node) {
     }
     if (symbol and symbol->is_exported) Note_Exported_Definition (symbol);
     const char *linkage = Pick_Subprogram_Linkage (symbol);
-    Emit_Definition ("define ");
+    Emit_Definition (Spell_Symbol (symbol), Subprogram_Linkage (symbol), "define ");
     span.linkage_at     = cg->ir.output->length;
     span.linkage_length = strlen (linkage);
     Emit ("%s%s%s @", linkage, Spell_C_Result_Widening (symbol),
@@ -98794,6 +99001,7 @@ void Lower_Subprogram_Body (Node *node) {
   else if (Symbol_Emission_Of (symbol)->frame_use == FRAME_USE_UNKNOWN)
     Symbol_Emission_Of (symbol)->frame_use = FRAME_USE_NONE;
   Emit_Recursive_Inline_Cycle (symbol, span, probe_extent);
+  Closed_Item_Ends_Here ();
 
   if (cg->function.emits_unwinding_call and not Subprogram_Can_Raise (symbol))
     Report_Driver_Error ("internal: '%.*s' was analysed as unable to raise "
@@ -99004,9 +99212,10 @@ void Emit_Monitor_Body_Function (Node *accept) {
         "; the runtime lock while the server stays parked\n",
         (int) accept->accept_statement.entry_name.length,
         accept->accept_statement.entry_name.data);
-  Emit_Definition ("define internal ptr @__ada_mon.%u(ptr %%__parent_frame,"
-                   " ptr %%__self_tcb, ptr %%__mon_rv)",
-                   Emission_Of (accept)->monitor_serial);
+  const char *named = Arena_Format ("__ada_mon.%u", Emission_Of (accept)->monitor_serial);
+  Emit_Definition (named, LINKAGE_INTERNAL,
+                   "define internal ptr @%s(ptr %%__parent_frame,"
+                   " ptr %%__self_tcb, ptr %%__mon_rv)", named);
   Debug_Entry_Subprogram_Open (accept->accept_statement.entry_symbol,
                                accept->location);
   Function_Body_Begin ();
@@ -99077,8 +99286,8 @@ void Declare_Separate_Stub_Body (Node *stub) {
   if (Symbol_Emission_Of (unit)->body_emitted) return;
   Symbol_Emission_Of (unit)->body_emitted = true;
   if (stub->kind == NK_TASK_BODY) {
-    Emit ("declare ptr @%s(ptr, ptr)  ; SEPARATE-boundary task body\n",
-          Spell_Task_Function_Name (unit, stub->task_body.name));
+    const char *named = Spell_Task_Function_Name (unit, stub->task_body.name);
+    Emit_Declaration (named, "declare ptr @%s(ptr, ptr)  ; SEPARATE-boundary task body\n", named);
     return;
   }
   Node *specification = unit->declaration;
@@ -99092,10 +99301,11 @@ void Declare_Protected_Entry_Bodies (Node_List *items) {
     Node *item = items->items[i];
     if (not item or item->kind != NK_ENTRY_DECLARATION or not item->symbol) continue;
     for (u32 part = 0; part < PROTECTED_ENTRY_PART_COUNT; part++) {
-      Emit ("declare %s @", Protected_Entry_Parts[part].result);
-      Emit_Symbol_Name (item->symbol);
-      Emit ("%s(ptr, ptr, i64, ptr)  ; SEPARATE-boundary entry body\n",
-            Protected_Entry_Parts[part].suffix);
+      const char *named = Arena_Format ("%s%s", Spell_Symbol (item->symbol),
+                                        Protected_Entry_Parts[part].suffix);
+      Emit_Declaration (named,
+                        "declare %s @%s(ptr, ptr, i64, ptr)  ; SEPARATE-boundary entry body\n",
+                        Protected_Entry_Parts[part].result, named);
     }
   }
 }
@@ -99134,7 +99344,7 @@ void Lower_Task_Body (Node *node) {
   const char *function       = Spell_Task_Function_Name (node->symbol,
                                                          node->task_body.name);
   Lay_Out_Activation_Record (node->symbol->scope);
-  Emit_Definition ("define %sptr @%s", Pick_Linkage (), function);
+  Emit_Definition (function, Unit_Linkage (), "define %sptr @%s", Pick_Linkage (), function);
   if (cg->debug.info)
     Debug_Subprogram_Open (function, strlen (function), "", node->location,
                            false);
@@ -99208,7 +99418,7 @@ void Lower_Task_Body (Node *node) {
 
   Emit_Exception_Region_Leave (&declaration_handler);
 
-  Emit_Helper_Void ("void @__ada_activation_complete(ptr %%__self_tcb)");
+  Emit_Helper_Void ("void %s(ptr %%__self_tcb)", Global ("__ada_activation_complete"));
   Emit_Activate_Pending_Tasks (master.activation_mark);
 
   u32 body_done = Emit_Label ();
@@ -99226,14 +99436,14 @@ void Lower_Task_Body (Node *node) {
   Emit_Branch_If_Needed (body_done);
 
   Emit_Exception_Handler_Close (&silent_handler);
-  Emit_Helper_Void ("void @__ada_report_task_unhandled(ptr %%__self_tcb)");
-  u32 dying = Emit_Result ("load ptr, ptr @__current_exception\n");
+  Emit_Helper_Void ("void %s(ptr %%__self_tcb)", Global ("__ada_report_task_unhandled"));
+  u32 dying = Emit_Result ("load ptr, ptr %s\n", Global ("__current_exception"));
   Emit ("  store ptr %s, ptr %s\n", REG (dying), REG (ended));
 
   Emit_Label_Here (body_done);
-  Emit_Helper_Void ("void @__ada_rt_lock()");
-  Emit_Helper_Void ("void @__ada_task_complete(ptr %%__self_tcb, i8 0)");
-  Emit_Helper_Void ("void @__ada_rt_unlock()");
+  Emit_Helper_Void ("void %s()", Global ("__ada_rt_lock"));
+  Emit_Helper_Void ("void %s(ptr %%__self_tcb, i8 0)", Global ("__ada_task_complete"));
+  Emit_Helper_Void ("void %s()", Global ("__ada_rt_unlock"));
   Exception_Setup completion_handler = { 0 };
   Emit_Exception_Handler_Setup (&completion_handler);
   Emit_Master_Exit (master);
@@ -99241,7 +99451,8 @@ void Lower_Task_Body (Node *node) {
   u32 completed = Emit_Label ();
   Emit_Branch_If_Needed (completed);
   Emit_Exception_Handler_Close (&completion_handler);
-  Emit ("  store ptr @__exc.program_error, ptr %s  ; its finalization failed\n", REG (ended));
+  Emit ("  store ptr %s, ptr %s  ; its finalization failed\n", Global ("__exc.program_error"),
+        REG (ended));
   Emit_Label_Here (completed);
   Emit_Collections_Down_To (pools.saved);
   Emit_Secondary_Stack_Reclaim (body_secondary);
@@ -99250,7 +99461,7 @@ void Lower_Task_Body (Node *node) {
   cg->function.block_terminated = true;
 
   Emit_Exception_Handler_Close (&declaration_handler);
-  u32 failed = Emit_Result ("load ptr, ptr @__current_exception\n");
+  u32 failed = Emit_Result ("load ptr, ptr %s\n", Global ("__current_exception"));
   Emit_Finalization_Sequence_Of (finalization, FINALIZATION_SILENT);
   Emit_Finalization_Leave (finalization);
   Emit_Collections_Down_To (pools.saved);
@@ -99265,7 +99476,7 @@ void Lower_Task_Body (Node *node) {
     "  %__as_new = select i1 %__as_unset, i8 "
       TEXT_OF (ACTIVATION_STATE_FAILED) ", i8 %__as_cur\n");
   Emit ("  store atomic i8 %%__as_new, ptr %%__as_slot.h release, align 1\n");
-  Emit_Helper_Void ("void @__ada_task_signal(ptr %%__self_tcb)");
+  Emit_Helper_Void ("void %s(ptr %%__self_tcb)", Global ("__ada_task_signal"));
   Emit ("  ret ptr %s  ; its elaboration failed\n", REG (failed));
   Emit_Function_End ("\n");
 
@@ -99316,12 +99527,9 @@ void Elaborate_Dynamic_Scalar_Bounds (Type *type) {
     if (not Bound_Needs_Elaboration (bounds[0]) and not Bound_Needs_Elaboration (bounds[1])) return;
     u32 descriptor = ++cg->module.runtime_type_counter;
     Get_Definitions (type)->runtime_descriptor = descriptor;
-    Emit_String_Const ("@%s = internal global %s zeroinitializer\n",
-                       TYPE_STATE_NAME (Type_State (TYPE_STATE_LOW, descriptor, 0)),
-                       Spell_Type (Scalar_Descriptor_Representation (type).type));
-    Emit_String_Const ("@%s = internal global %s zeroinitializer\n",
-                       TYPE_STATE_NAME (Type_State (TYPE_STATE_HIGH, descriptor, 0)),
-                       Spell_Type (Scalar_Descriptor_Representation (type).type));
+    const char *held = Spell_Type (Scalar_Descriptor_Representation (type).type);
+    Emit_State_Word (Type_State (TYPE_STATE_LOW, descriptor, 0), held);
+    Emit_State_Word (Type_State (TYPE_STATE_HIGH, descriptor, 0), held);
   }
   u32             id             = Get_Definitions (type)->runtime_descriptor;
   Representation  representation = Scalar_Descriptor_Representation (type);
@@ -99643,9 +99851,9 @@ void Hold_Constraint_Value (Type *record_type, u32 discriminant_index) {
                                .discriminant = discriminant_index });
   entry->pointer_slot = Emit_Finalizable_Address_Slot (
     "the value a constraint precomputed",
-    Emit_Result ("getelementptr i8, ptr @%s, i64 0\n",
-                 TYPE_STATE_NAME (Type_State (TYPE_STATE_PREEVALUATED,
-                                              global_id, 0))));
+    Emit_Result ("getelementptr i8, ptr %s, i64 0\n",
+                 Global (TYPE_STATE_NAME (Type_State (TYPE_STATE_PREEVALUATED,
+                                              global_id, 0)))));
   Emit_Finalization_Cursor_At (list, list->count);
 }
 
@@ -99762,9 +99970,9 @@ void Emit_Local_Slot_Definition (Symbol *symbol, const char *llvm_type,
                                  const char *comment) {
   if (cg->function.current_nesting_level > 0 and
       Symbol_Needs_Activation_Record_Slot (symbol)) {
-    Emit_Local_Reference (symbol);
-    Emit (" = getelementptr i8, ptr %%__frame_base, i64 %lld  ; %s in frame\n",
-          (long long) Frame_Offset_Of (symbol), comment);
+    Emit_Local_Frame_Slot (symbol,
+                           " = getelementptr i8, ptr %%__frame_base, i64 %lld  ; %s in frame\n",
+                           (long long) Frame_Offset_Of (symbol), comment);
   } else {
     Emit_Local_Frame_Slot (symbol, " = alloca %s  ; %s\n", llvm_type, comment);
   }
@@ -99808,16 +100016,14 @@ void Emit_Elaboration_Flag_Store (Symbol *symbol, bool elaborated) {
   if (elaborated) Note_Elaboration_Flag_Raised_Here (symbol);
   Emit_Elaboration_Flag_Global (symbol);
   Slice mangled = Symbol_Mangle_Name (symbol);
-  Emit ("  store i1 %s, ptr @%.*s.elab  ; %.*s %s\n",
-        elaborated ? "true" : "false",
-        (int) mangled.length, mangled.data,
+  Emit ("  store i1 %s, ptr %s  ; %.*s %s\n",
+        elaborated ? "true" : "false", Elaboration_Flag_Of (mangled),
         (int) symbol->name.length, symbol->name.data,
         elaborated ? "body elaborated" : "elaboration flag reset");
 }
 
 void Emit_Elaboration_Flag_Raised (Slice mangled, Slice described) {
-  Emit ("  store i1 true, ptr @%.*s.elab  ; %.*s body elaborated\n",
-        (int) mangled.length, mangled.data,
+  Emit ("  store i1 true, ptr %s  ; %.*s body elaborated\n", Elaboration_Flag_Of (mangled),
         (int) described.length, described.data);
 }
 
@@ -99830,8 +100036,8 @@ void Emit_Elaboration_Flag_Raise (Symbol *symbol) {
   Emit_Elaboration_Flag_Global (symbol);
   Slice mangled = Symbol_Mangle_Name (symbol);
   I1    raised  =
-    Emit_I1_Result ("load i1, ptr @%.*s.elab  ; did an earlier activation elaborate %.*s?\n",
-                    (int) mangled.length, mangled.data, (int) symbol->name.length,
+    Emit_I1_Result ("load i1, ptr %s  ; did an earlier activation elaborate %.*s?\n",
+                    Elaboration_Flag_Of (mangled), (int) symbol->name.length,
                     symbol->name.data);
   u32   raise   = Emit_Label (), past = Emit_Label ();
   Emit_Branch_Weighted (raised, past, raise, BRANCH_COLD_WHEN_FALSE);
@@ -99848,7 +100054,9 @@ Activation_State Emit_Elaboration_Function_Open (Symbol *unit,
   cg->function.open_region = NULL;
 
   if (banner) Emit ("\n; %s\n", banner);
-  Emit_Definition ("define %svoid @", Pick_Linkage ());
+  Slice named = unit ? Get_Emitted_Name (unit) : Mangle_Library_Unit (unit_name);
+  Emit_Definition (Arena_Format ("%.*s___elab", (int) named.length, named.data), Unit_Linkage (),
+                   "define %svoid @", Pick_Linkage ());
   size_t elaboration_name_at = cg->ir.output->length;
   if (unit) {
     Emit_Symbol_Name (unit);
@@ -100197,7 +100405,7 @@ void Lower_Package_Body (Node *node) {
   if (node->package_body.subunit.is_separate and package_symbol) {
     Note_Separate_Package_Elaboration (package_symbol);
     if (cg->function.current_function) {
-      Emit_Call_Void_Of (package_symbol, "___elab(%s)  ; SEPARATE package body",
+      Emit_Call_Void_Of (package_symbol, "___elab", "(%s)  ; SEPARATE package body",
                          Spell_Parent_Frame ());
     } else {
       Defer_Library_Elaboration (PENDING_ELABORATION_DECLARATION_KIND,
@@ -100411,17 +100619,17 @@ u32 Protected_Header_Bytes (void) { return PROTECTED_HEADER_SIZE; }
 const char *Spell_Protected_Entry_Table (Symbol *unit) {
   if (not unit or not unit->protected_entry_count) return "null";
   Slice mangled = Symbol_Mangle_Name (unit);
-  return Arena_Format ("@__prot.%.*s.entries",
-                       (int) mangled.length, mangled.data);
+  return Global (Arena_Format ("__prot.%.*s.entries",
+                       (int) mangled.length, mangled.data));
 }
 
 void Emit_Protected_Entry_Row (Symbol *entry, const char *separator) {
   Slice name = Symbol_Mangle_Name (entry);
   Emit_String_Const ("%s" PROTECTED_ENTRY_ROW_TYPE " {", separator);
   for (u32 part = 0; part < PROTECTED_ENTRY_PART_COUNT; part++)
-    Emit_String_Const ("%s ptr @%.*s%s", part ? "," : "",
-                       (int) name.length, name.data,
-                       Protected_Entry_Parts[part].suffix);
+    Emit_String_Const ("%s ptr %s", part ? "," : "",
+                       Global (Arena_Format ("%.*s%s", (int) name.length, name.data,
+                                             Protected_Entry_Parts[part].suffix)));
   Emit_String_Const (" }");
 }
 
@@ -100431,13 +100639,14 @@ bool Protected_Entry_Table_Is_Shared (Symbol *unit) {
 
 void Emit_Protected_Entry_Table (Node *node, Symbol *unit) {
   if (unit->protected_entry_count == 0) return;
-  const char *linkage = Protected_Entry_Table_Is_Shared (unit)
-                      ? Pick_Linkage () : "internal ";
+  Linkage     linkage = Protected_Entry_Table_Is_Shared (unit) ? Unit_Linkage ()
+                                                               : LINKAGE_INTERNAL;
   const char *table   = Spell_Protected_Entry_Table (unit);
   Name_Index_Insert_Exact (&cg->module.emitted_extern_names,
                            Slice_Of_Text (table), 0);
-  Emit_String_Const ("%s = %sconstant [%u x " PROTECTED_ENTRY_ROW_TYPE
-                     "] [", table, linkage, unit->protected_entry_count);
+  Emit_String_Object (table + 1, Linkages[linkage].facts,
+                      " = %sconstant [%u x " PROTECTED_ENTRY_ROW_TYPE "] [",
+                      Linkages[linkage].spelling, unit->protected_entry_count);
   const char *separator = "";
   For_Each_Item_Of_Both (&node->protected_specification.visible_items,
                          &node->protected_specification.private_items, item) {
@@ -100533,17 +100742,15 @@ void Define_Single_Protected_Object (Symbol *object) {
   }
   object->storage_is_indirect = run_time;
   if (cg->function.current_function) {
-    Emit_String_Const ("@");
-    Emit_String_Const_Symbol_Name (object);
-    Emit_String_Const (" = linkonce_odr global %s %s, align 8"
+    Emit_String_Object (Spell_Symbol (object), RUNTIME_KIND_OBJECT,
+                        " = linkonce_odr global %s %s, align 8"
                        "  ; instance protected object\n",
                        cell.type, cell.zero);
     return;
   }
-  Emit_Global_Reference (object);
-  Emit (" = %s %s %s, align 8  ; protected object\n",
-        cg->module.generating_loaded_unit ? "linkonce_odr global" : "global",
-        cell.type, cell.zero);
+  Emit_Object_Opening (object, "", Unit_Linkage ());
+  Emit ("global %s %s, align 8  ; protected object\n", cell.type, cell.zero);
+  Item_Close ();
 }
 
 bool Emit_Protected_Entry_Frame (Symbol *entry, Node *body) {
@@ -100611,9 +100818,10 @@ void Emit_Protected_Entry_Index_Binding (Node *item, Symbol *entry) {
 
 void Emit_Protected_Entry_Signature (Symbol              *entry,
                                      Protected_Entry_Part part) {
-  Emit_Definition ("define %s%s @",
-                   Symbol_Names_A_Subunit (entry->protected_owner)
-                     ? Pick_Linkage () : "internal ",
+  Linkage linkage = Symbol_Names_A_Subunit (entry->protected_owner) ? Unit_Linkage ()
+                                                                    : LINKAGE_INTERNAL;
+  Emit_Definition (Arena_Format ("%s%s", Spell_Symbol (entry), Protected_Entry_Parts[part].suffix),
+                   linkage, "define %s%s @", Linkages[linkage].spelling,
                    Protected_Entry_Parts[part].result);
   Emit_Symbol_Name (entry);
   Emit ("%s(ptr %%__parent_frame, ptr %%__po, i64 %%__idx, ptr %%%s)",
@@ -100743,8 +100951,9 @@ void Lower_Task_Declaration (Node *node) {
   if (not cg->function.current_function) {
     if (not Symbol_Emission_Of (task_object)->extern_emitted) {
       Symbol_Emission_Of (task_object)->extern_emitted = true;
-      Emit_Global_Reference (task_object);
-      Emit (" = global ptr null  ; package-level task object\n");
+      Emit_Object_Opening (task_object, "", LINKAGE_STRONG);
+      Emit ("global ptr null  ; package-level task object\n");
+      Item_Close ();
     }
     return;
   }
@@ -101222,7 +101431,8 @@ void Lower_Type_Equality_Function (Type *type) {
 
   Emit ("\n; Implicit equality for type %.*s\n",
         (int)type->name.length, type->name.data);
-  Emit_Definition ("define internal i1 @%s(%s %%0, %s %%1)", function_name,
+  Emit_Definition (function_name, LINKAGE_INTERNAL, "define internal i1 @%s(%s %%0, %s %%1)",
+                   function_name,
                    Spell_Type (To_Representation (type).type),
                    Spell_Type (To_Representation (type).type));
   Function_Body_Begin ();
@@ -101262,7 +101472,15 @@ void Lower_Type_Equality_Function (Type *type) {
 
 void Flush_String_Constants (bool banner) {
   if (cg->module.string_const_size == 0) return;
+  Close_Item_On (ITEM_AMONG_THE_CONSTANTS);
+  Close_Item_On (ITEM_IN_THE_MODULE);
   if (banner) Emit ("\n; String constants\n");
+  for (u32 i = cg->module.pending_items; i < cg->module.items.count; i++)
+    if (cg->module.items.items[i].pending) {
+      cg->module.items.items[i].at      += cg->ir.output->length;
+      cg->module.items.items[i].pending  = false;
+    }
+  cg->module.pending_items = cg->module.items.count;
   Output_Write (cg->ir.output, cg->module.string_const_buffer,
                 cg->module.string_const_size);
   if (banner) Emit ("\n");
@@ -101287,40 +101505,35 @@ void Lower_Implicit_Operators () {
 void Lower_Referenced_Dormant_Bodies () {
   u32 count = cg->module.dormant_bodies.count;
   if (not count) {
-    Note_Module_References (NULL, NULL, NULL, NULL);
     Lower_Implicit_Operators ();
     return;
   }
 
-  Node                **dormant  = cg->module.dormant_bodies.items;
-  Runtime_Prelude_Item *items    = Arena_Allocate (count * sizeof *items);
-  u32                  *worklist = Arena_Allocate (count * sizeof *worklist);
+  Node        **dormant  = cg->module.dormant_bodies.items;
+  Emitted_Item *bodies   = Arena_Allocate (count * sizeof *bodies);
   for (u32 i = 0; i < count; i++)
-    items[i] = (Runtime_Prelude_Item){ .defined_name = Get_Emitted_Name (
-                 Body_Node_Analysed_Subprogram (dormant[i])) };
-
-  Slice_Chain index  = Find_Prelude_Index (items, count);
-  size_t      seen   = 0;
-  u32         queued = 0, taken = 0;
-  const char *roots  = cg->module.dynamic_library_roots;
-  if (roots)
-    Mark_Prelude_Items_Referenced (roots, strlen (roots), &index, items,
-                                   worklist, &queued, false);
+    bodies[i] = (Emitted_Item){ .name = Get_Emitted_Name (
+                  Body_Node_Analysed_Subprogram (dormant[i])) };
+  Item_Graph graph = Graph_Of_Items (bodies, count, NULL, 0);
+  u32        taken = 0;
   for (u32 i = 0; i < count; i++)
     if (not cg->module.sees_the_whole_program and Body_Is_Written_For_Another (dormant[i])) {
-      items[i].written   = true;
-      worklist[queued++] = i;
+      bodies[i].written              = true;
+      graph.worklist[graph.queued++] = i;
     }
   for (bool operators_current = false; ; ) {
-    Mark_Prelude_Items_Referenced (cg->module.prelude.text + seen,
-                                   cg->module.prelude.length - seen, &index,
-                                   items, worklist, &queued, false);
-    seen = cg->module.prelude.length;
-    Note_Module_References (&index, items, worklist, &queued);
-    if (taken == queued and operators_current) return;
-    operators_current = taken == queued;
+    for (; cg->module.references_noted < cg->module.references.count;
+         cg->module.references_noted++)
+      Reach_Item_Named (&graph, cg->module.references.items[cg->module.references_noted].name,
+                        false);
+    for (; cg->module.required_names_noted < cg->module.required_names.count;
+         cg->module.required_names_noted++)
+      Reach_Item_Named (&graph,
+                        cg->module.required_names.items[cg->module.required_names_noted], false);
+    if (taken == graph.queued and operators_current) return;
+    operators_current = taken == graph.queued;
     if (operators_current) Lower_Implicit_Operators ();
-    while (taken < queued) Lower_Dormant_Body (dormant[worklist[taken++]]);
+    while (taken < graph.queued) Lower_Dormant_Body (dormant[graph.worklist[taken++]]);
   }
 }
 
@@ -101337,7 +101550,7 @@ void Lower_Dormant_Body (Node *body) {
 }
 
 void Emit_Elaboration_Call (Symbol *unit) {
-  Emit_Call_Void_Of (unit, "___elab()");
+  Emit_Call_Void_Of (unit, "___elab", "()");
 }
 
 Slice Mangle_Library_Unit (Slice unit_name) {
@@ -101359,12 +101572,13 @@ Slice Mangle_Library_Unit (Slice unit_name) {
 }
 
 void Emit_External_Elaboration_Declaration (Slice mangled) {
-  Emit ("declare void @%.*s___elab()\n", (int) mangled.length, mangled.data);
+  const char *named = Arena_Format ("%.*s___elab", (int) mangled.length, mangled.data);
+  Emit_Declaration (named, "declare void @%s()\n", named);
 }
 
 void Emit_External_Elaboration_Call (Slice mangled) {
-  Emit_Call_Void ("void @%.*s___elab()  ; body compiled elsewhere",
-                  (int) mangled.length, mangled.data);
+  Emit_Call_Void ("void %s()  ; body compiled elsewhere",
+                  Global (Arena_Format ("%.*s___elab", (int) mangled.length, mangled.data)));
 }
 
 bool Elaboration_Call_Set_Contains (Elaboration_Call_Set *set,
@@ -101402,10 +101616,9 @@ Elaboration_Call_Set Collect_Local_Elaborations () {
 
 void Emit_Elaboration_Declaration (Symbol                *unit,
                                    Elaboration_Frame_Kind frame_kind) {
-  Emit ("declare void @");
-  Emit_Symbol_Name (unit);
-  Emit (frame_kind == ELABORATION_FRAME_NONE_KIND ? "___elab()\n"
-                                                  : "___elab(ptr)\n");
+  const char *named = Arena_Format ("%s___elab", Spell_Symbol (unit));
+  Emit_Declaration (named, "declare void @%s(%s)\n", named,
+                    frame_kind == ELABORATION_FRAME_NONE_KIND ? "" : "ptr");
 }
 
 void Emit_Access_Thunk (Symbol *symbol, Access_Thunk_Kind kind) {
@@ -101416,7 +101629,8 @@ void Emit_Access_Thunk (Symbol *symbol, Access_Thunk_Kind kind) {
   bool        chained  = Subprogram_Needs_Static_Chain (symbol);
   bool        comma    = true;
   Remote_Routes.defining = symbol;
-  Emit_Definition ("define linkonce_odr %s%s @", widening, result);
+  Emit_Definition (Arena_Format ("%s%s", Spell_Symbol (symbol), Access_Thunks[kind].suffix),
+                   LINKAGE_SHARED, "define linkonce_odr %s%s @", widening, result);
   Emit_Access_Thunk_Name (symbol, kind);
   if (not unit)
     Emit_Formal_Parameter_List (symbol, chained or Access_Thunks[kind].absorbs_the_link, true);
@@ -101432,18 +101646,19 @@ void Emit_Access_Thunk (Symbol *symbol, Access_Thunk_Kind kind) {
           PROTECTED_HEADER_FIELD ("%__po", PARENT_FRAME));
   if (Access_Thunks[kind].checks_elaboration) {
     Slice mangled = Symbol_Mangle_Name (symbol);
-    Emit ("  %%__elaborated = load i1, ptr @%.*s.elab\n"
+    Emit ("  %%__elaborated = load i1, ptr %s\n"
           "  br i1 %%__elaborated, label %%__call, label %%__early\n"
           "\n"
           "__early:\n"
-          "  call void @__ada_raise(" RUNTIME_WORD_TYPE " ptrtoint (ptr @__exc.program_error to "
+          "  call void %s(" RUNTIME_WORD_TYPE " ptrtoint (ptr %s to "
           RUNTIME_WORD_TYPE "))  ; subprogram body not yet elaborated\n"
           "  unreachable\n"
           "\n"
-          "__call:\n", (int) mangled.length, mangled.data);
+          "__call:\n", Elaboration_Flag_Of (mangled), Global ("__ada_raise"),
+          Global ("__exc.program_error"));
   }
-  Emit ("  %stail call %s%s @", returns ? "%__r = " : "", widening, result);
-  Emit_Symbol_Name (symbol);
+  Emit ("  %stail call %s%s %s", returns ? "%__r = " : "", widening, result,
+        Global_Of_Symbol (symbol, ""));
   Emit_Formal_Parameter_List (symbol, chained, true);
   Emit_Definition_Close ("\n  ret %s%s\n}\n", result, returns ? " %__r" : "");
   Remote_Routes.defining = NULL;
@@ -101470,6 +101685,7 @@ void Emit_Module_External_Declarations () {
     if (not Module_Declare_Name_Once (callee)) continue;
 
     if (callee->kind == SYMBOL_VARIABLE or callee->kind == SYMBOL_CONSTANT) {
+      Item_Open (Get_Emitted_Name (callee), RUNTIME_KIND_EXTERNAL_OBJECT, "");
       Emit ("@");
       Emit_Symbol_Name (callee);
       if (callee->type and (Is_Record (callee->type) or
@@ -101483,19 +101699,22 @@ void Emit_Module_External_Declarations () {
               callee->type
                 ? Spell_Type (To_Representation (callee->type).type) : "i64");
       }
+      Item_Close ();
       continue;
     }
+    Item_Open (Get_Emitted_Name (callee), RUNTIME_KIND_DECLARATION, "");
     Emit ("declare %s @", Spell_Return_Representation (callee));
     Emit_Symbol_Name (callee);
     Emit_Formal_Parameter_List (callee, Subprogram_Needs_Static_Chain (callee),
                                 false);
     Emit ("  ; SEPARATE-boundary callee\n");
+    Item_Close ();
   }
   for (u32 i = 0; i < cg->module.separate_stubs.count; i++)
     Declare_Separate_Stub_Body (cg->module.separate_stubs.items[i]);
 
   for (u32 i = 0; i < cg->module.address_markers.count; i++) {
-    Emit ("@__addr.");
+    Emit ("%s", Global ("__addr."));
     Emit_Symbol_Name (cg->module.address_markers.items[i]);
     Emit (" = linkonce_odr constant i8 0\n");
   }
@@ -101568,11 +101787,9 @@ void Emit_Tasking_Configuration (Symbol *main_subprogram) {
     dispatching = POLICY_FIFO_WITHIN_PRIORITIES;
   u8   blocking    = Partition_Configured.policies[PARTITION_POLICY_BLOCKING]
                      or Strict_Standard;
-  Emit ("  call void @__ada_tasking_configure(i32 %u, i8 %u, i8 %u, i8 %u, i8 %u)\n", priority,
-        dispatching,
-        Partition_Configured.policies[PARTITION_POLICY_LOCKING],
-        Partition_Configured.policies[PARTITION_POLICY_QUEUING],
-        blocking);
+  Emit ("  call void %s(i32 %u, i8 %u, i8 %u, i8 %u, i8 %u)\n", Global ("__ada_tasking_configure"),
+        priority, dispatching, Partition_Configured.policies[PARTITION_POLICY_LOCKING],
+        Partition_Configured.policies[PARTITION_POLICY_QUEUING], blocking);
 }
 
 Symbol *Standing_Stub_Of (Symbol *subprogram) {
@@ -101593,6 +101810,7 @@ Symbol *Calling_Stub_Routed (Symbol *subprogram) {
 }
 
 void Emit_External_Text (const char *name, const char *text) {
+  Item_Open (Slice_Of_Text (name), RUNTIME_KIND_STRONG_OBJECT, "");
   Emit ("@%s = constant [%u x i8] c\"", name, (unsigned) strlen (text) + 1);
   for (const char *scan = text; *scan; scan++) {
     unsigned char byte = (unsigned char) *scan;
@@ -101643,9 +101861,12 @@ void Emit_Partition_Objects (void) {
   if (Distribution.key) Buffer_Append_Text (&key, Distribution.key);
   else                  Buffer_Append (&key, cg->module.main_candidate->name.data,
                                        cg->module.main_candidate->name.length);
-  Emit ("@__turboada_partition_self = constant i32 %u\n"
-        "@__turboada_partition_serves = constant i8 %u\n", Distribution.building,
+  Item_Open (S ("__turboada_partition_self"), RUNTIME_KIND_STRONG_OBJECT, "");
+  Emit ("@__turboada_partition_self = constant i32 %u\n", Distribution.building);
+  Item_Open (S ("__turboada_partition_serves"), RUNTIME_KIND_STRONG_OBJECT, "");
+  Emit ("@__turboada_partition_serves = constant i8 %u\n",
         Distribution.building and Partition_Being_Built ()->has_no_main);
+  Item_Close ();
   Emit_External_Text ("__turboada_program_key", key.Data);
   Emit_External_Text ("__turboada_unit_versions", versions.Data ? versions.Data : "");
   Buffer_Free (&versions);
@@ -101659,20 +101880,24 @@ void Emit_Exception_Identity_Table (void) {
   for (u32 i = 0; i < Exception_Symbols.count; i++)
     count += Name_Index_Insert_Exact (
                &listed, Slice_Of_Text (Spell_Symbol (Exception_Symbols.items[i])), i);
+  Item_Open (S ("__turboada_exception_count"), RUNTIME_KIND_STRONG_OBJECT, "");
   Emit ("@__turboada_exception_count = constant i32 %u\n", count);
+  Item_Open (S ("__turboada_exception_identities"), RUNTIME_KIND_STRONG_OBJECT, "");
   Emit ("@__turboada_exception_identities = constant [%u x ptr] [", count);
   for (u32 i = 0; i < Count_Of (Predefined_Exception_Names); i++) {
-    Emit ("%sptr @__exc.", i ? ", " : "");
-    for (u32 k = 0; k < Predefined_Exception_Names[i].length; k++)
-      Emit ("%c", To_Lower (Predefined_Exception_Names[i].data[k]));
+    char *named = Arena_Format ("__exc.%.*s", (int) Predefined_Exception_Names[i].length,
+                                Predefined_Exception_Names[i].data);
+    for (char *scan = named + strlen ("__exc."); *scan; scan++) *scan = To_Lower (*scan);
+    Emit ("%sptr %s", i ? ", " : "", Global (named));
   }
   listed = (Name_Index){ 0 };
   for (u32 i = 0; i < Exception_Symbols.count; i++) {
     const char *spelled = Spell_Symbol (Exception_Symbols.items[i]);
     if (Name_Index_Insert_Exact (&listed, Slice_Of_Text (spelled), i))
-      Emit (", ptr @__exc.%s", spelled);
+      Emit (", ptr %s", Global (Arena_Format ("__exc.%s", spelled)));
   }
   Emit ("]\n");
+  Item_Close ();
 }
 
 void Emit_Remote_Subprogram_Row (Symbol *subprogram, u32 ordinal, void *context) {
@@ -101691,9 +101916,9 @@ void Emit_Remote_Subprogram_Row (Symbol *subprogram, u32 ordinal, void *context)
             and not Symbol_Roster_Holds (&cg->module.access_thunks[kind], called)))
       continue;
     if (rows->emitting) {
-      Emit ("%s\n    [4 x ptr] [ptr @__turboada_remote_unit.%u, ptr inttoptr (i64 %u to ptr), "
-            "ptr inttoptr (i64 %u to ptr), ptr @", rows->count ? "," : "", rows->unit,
-            rows->name_length,
+      Emit ("%s\n    [4 x ptr] [ptr %s, ptr inttoptr (i64 %u to ptr), "
+            "ptr inttoptr (i64 %u to ptr), ptr ", rows->count ? "," : "",
+            Global (Arena_Format ("__turboada_remote_unit.%u", rows->unit)), rows->name_length,
             ordinal + (called == named[2] ? REMOTE_TWIN_ORDINAL : 0));
       Remote_Routes.defining = called;
       Emit_Access_Thunk_Reference (called, kind);
@@ -101708,10 +101933,13 @@ void Emit_Remote_Subprogram_Table (void) {
   Remote_Subprogram_Rows rows = { 0 };
   if (not Find_Loaded_Library_Unit (S (REMOTE_SUPPORT_UNIT))) return;
   for (u32 pass = 0; pass < 2; pass++) {
-    if (pass)
-      Emit ("@__turboada_remote_subprogram_count = constant i32 %u\n"
-            "@__turboada_remote_subprograms = constant [%u x [4 x ptr]] %s", rows.count,
-            rows.count, rows.count ? "[" : "zeroinitializer");
+    if (pass) {
+      Item_Open (S ("__turboada_remote_subprogram_count"), RUNTIME_KIND_STRONG_OBJECT, "");
+      Emit ("@__turboada_remote_subprogram_count = constant i32 %u\n", rows.count);
+      Item_Open (S ("__turboada_remote_subprograms"), RUNTIME_KIND_STRONG_OBJECT, "");
+      Emit ("@__turboada_remote_subprograms = constant [%u x [4 x ptr]] %s", rows.count,
+            rows.count ? "[" : "zeroinitializer");
+    }
     rows = (Remote_Subprogram_Rows){ .emitting = pass };
     for (u32 i = 0; Remote_Routes.subprograms_travel and i < Loaded_Units.count; i++) {
       Symbol     *unit = Loaded_Remote_Interface (i);
@@ -101726,11 +101954,12 @@ void Emit_Remote_Subprogram_Table (void) {
     }
   }
   Emit ("%s\n", rows.count ? "\n]" : "");
+  Item_Close ();
 }
 
 void Emit_Receiver_Establishment (void) {
   if (Find_Loaded_Library_Unit (S (PARTITION_RECEIVER_UNIT)))
-    Emit_Helper_Void ("void @" PARTITION_RECEIVER_ENTRY "()");
+    Emit_Helper_Void ("void %s()", Global (PARTITION_RECEIVER_ENTRY));
 }
 
 void Emit_Program_Entry_Point () {
@@ -101772,18 +102001,22 @@ void Emit_Program_Entry_Point () {
 
   Emit_Partition_Objects ();
   Emit_Exception_Identity_Table ();
+  Item_Open (S ("__library_anchors"), RUNTIME_KIND_STRONG_OBJECT, "");
   Emit ("@__library_anchors = private global i64 0\n");
+  Item_Close ();
   if (cg->debug.info)
     Debug_Subprogram_Open (entry, entry_name.length, "",
                            cg->module.main_candidate->location, true);
-  Emit_Definition ("define i32 @%s(i32 %%argc, ptr %%argv)", entry);
+  Emit_Definition (entry, LINKAGE_STRONG, "define i32 @%s(i32 %%argc, ptr %%argv)", entry);
   Function_Body_Begin ();
-  Emit_Verbatim (
-    "  store i32 %argc, ptr @__ada_argc_value\n"
-    "  store ptr %argv, ptr @__ada_argv_value\n"
-    ADA_MAIN_STDIO_BINARY);
-  Emit_Verbatim (Target_Unwind_Model ()->main_installation);
-  Emit_Verbatim ("  call void @__ada_tasking_init()\n");
+  const char *filter = Target_Unwind_Model ()->unhandled_filter;
+  Emit ("  store i32 %%argc, ptr %s\n"
+        "  store ptr %%argv, ptr %s\n", Global ("__ada_argc_value"), Global ("__ada_argv_value"));
+  for (int stream = 1; Target.system->c_library == C_LIBRARY_UCRT and stream <= 2; stream++)
+    Emit ("  call i32 %s(i32 %d, i32 32768)\n", Global ("_setmode"), stream);
+  if (filter)
+    Emit ("  call ptr %s(ptr %s)\n", Global ("SetUnhandledExceptionFilter"), Global (filter));
+  Emit ("  call void %s()\n", Global ("__ada_tasking_init"));
   Emit_Tasking_Configuration (cg->module.main_candidate);
   Exception_Setup unhandled;
   bool            catches = Target_Unwind_Model ()->machine_exceptions;
@@ -101825,17 +102058,16 @@ void Emit_Program_Entry_Point () {
       Emit_Elaboration_Call (Bodyless_Required_Packages.items[i]);
 
   for (u32 i = 0; i < Missing_Body_Subprograms.count; i++) {
-    Emit ("  %%__library_anchor.%u = ptrtoint ptr @", i);
-    Emit_Symbol_Name (Missing_Body_Subprograms.items[i]);
-    Emit (" to " RUNTIME_WORD_TYPE "\n");
+    Emit ("  %%__library_anchor.%u = ptrtoint ptr %s to " RUNTIME_WORD_TYPE "\n", i,
+          Global_Of_Symbol (Missing_Body_Subprograms.items[i], ""));
     Emit ("  store volatile i64 %%__library_anchor.%u, "
-          "ptr @__library_anchors\n", i);
+          "ptr %s\n", i, Global ("__library_anchors"));
   }
 
   Emit_Receiver_Establishment ();
-  Emit_Call_Void_Of (cg->module.main_candidate, "()");
-  Emit_Helper_Void ("void @__ada_join_all()");
-  Emit_Helper_Void ("void @__ada_ownership_report()");
+  Emit_Call_Void_Of (cg->module.main_candidate, "", "()");
+  Emit_Helper_Void ("void %s()", Global ("__ada_join_all"));
+  Emit_Helper_Void ("void %s()", Global ("__ada_ownership_report"));
 
   Elaboration_Call_Set finalizers = { .names = { .count = 0 } };
   Elaboration_Call_Set finalized  = { .names = { .count = 0 } };
@@ -101862,37 +102094,37 @@ void Emit_Program_Entry_Point () {
         continue;
       if (not Elaboration_Call_Set_Claim (&finalized, mangled)) continue;
       if (not local) stubs[stub_count++] = Arena_Duplicate_Slice (mangled);
-      u32 flag = Emit_Result ("load i1, ptr @%.*s.elab\n",
-                              (int) mangled.length, mangled.data);
+      u32 flag = Emit_Result ("load i1, ptr %s\n", Elaboration_Flag_Of (mangled));
       u32 run  = Emit_Label (), skip = Emit_Label ();
       Emit ("  br i1 %s, label %%L%u, label %%L%u\n", REG (flag), run, skip);
       cg->function.block_terminated = true;
       Emit_Label_Here (run);
-      Emit_Call_Void ("void @%.*s___fin()", (int) mangled.length, mangled.data);
+      Emit_Call_Void ("void %s()", Global (Arena_Format ("%.*s___fin", (int) mangled.length,
+                                                         mangled.data)));
       Emit_Label_Here (skip);
     }
   for (u32 i = cg->module.finalizer_units.count; i > 0; i--) {
     Symbol *unit = cg->module.finalizer_units.items[i - 1];
     if (Elaboration_Call_Set_Claim (&finalized, Symbol_Mangle_Name (unit)))
-      Emit_Call_Void_Of (unit, "___fin()");
+      Emit_Call_Void_Of (unit, "___fin", "()");
   }
 
-  Emit_Helper_Void ("void @__ada_sec_stack_drop()");
-  Emit_Helper_Void ("void @__ada_files_flush_all()");
-  u32 status = Emit_Result ("load i32, ptr @__ada_exit_status\n");
-  Emit_Call_Void ("void @exit (i32 %s)", REG (status));
+  Emit_Helper_Void ("void %s()", Global ("__ada_sec_stack_drop"));
+  Emit_Helper_Void ("void %s()", Global ("__ada_files_flush_all"));
+  u32 status = Emit_Result ("load i32, ptr %s\n", Global ("__ada_exit_status"));
+  Emit_Call_Void ("void %s (i32 %s)", Global ("exit"), REG (status));
   Emit ("  ret i32 %s\n", REG (status));
   if (catches) {
     cg->function.block_terminated = true;
     Emit_Exception_Handler_Close (&unhandled);
-    Emit_Helper_Void ("void @__ada_report_unhandled()");
+    Emit_Helper_Void ("void %s()", Global ("__ada_report_unhandled"));
     Emit ("  unreachable\n");
   }
   Emit_Function_End ("");
   for (u32 i = 0; i < stub_count; i++) {
-    Definition_Open ();
-    Emit_Definition_Close ("define linkonce_odr void @%.*s___fin() {\n  ret void\n}\n",
-                           (int) stubs[i].length, stubs[i].data);
+    const char *named = Arena_Format ("%.*s___fin", (int) stubs[i].length, stubs[i].data);
+    Emit_Definition (named, LINKAGE_SHARED, "define linkonce_odr void @%s()", named);
+    Emit_Definition_Close (" {\n  ret void\n}\n");
   }
   Emit_Compiler_Support_Used ();
 
@@ -101970,9 +102202,11 @@ void Lower_Extern_Declarations (Node *node) {
               not Symbol_Emission_Of (symbol)->extern_emitted and
               not Foreign_Field (symbol, locator)) {
             Symbol_Emission_Of (symbol)->extern_emitted = true;
+            Item_Open (Get_Emitted_Name (symbol), RUNTIME_KIND_EXTERNAL_OBJECT, "");
             Emit_Global_Reference (symbol);
             Emit (" = external global %s\n",
                   Spell_Type (To_Representation (symbol->type).type));
+            Item_Close ();
           }
         }
       }
@@ -102012,9 +102246,11 @@ void Lower_Extern_Visible_Part (Node_List *visible, bool *emitted_header) {
           continue;
         if (not Symbol_Emission_Of (symbol)->extern_emitted) {
           Symbol_Emission_Of (symbol)->extern_emitted = true;
+          Item_Open (Get_Emitted_Name (symbol), RUNTIME_KIND_EXTERNAL_OBJECT, "");
           Emit_Global_Reference (symbol);
           Emit (" = external global %s\n",
                 Spell_Type (To_Representation (symbol->type).type));
+          Item_Close ();
         }
         Symbol *cell = Renaming_Field (symbol, address_slot)
                          ? Renaming_Field (symbol, address_slot)
@@ -102023,8 +102259,10 @@ void Lower_Extern_Visible_Part (Node_List *visible, bool *emitted_header) {
             Symbol_Emission_Of (cell)->extern_emitted)
           continue;
         Symbol_Emission_Of (cell)->extern_emitted = true;
+        Item_Open (Get_Emitted_Name (cell), RUNTIME_KIND_EXTERNAL_OBJECT, "");
         Emit_Global_Reference (cell);
         Emit (" = external global ptr\n");
+        Item_Close ();
       }
     }
 
@@ -102043,6 +102281,7 @@ void Lower_Extern_Visible_Part (Node_List *visible, bool *emitted_header) {
       Symbol *object = Single_Declaration_Object (declaration);
       if (not object or Symbol_Emission_Of (object)->extern_emitted) continue;
       Symbol_Emission_Of (object)->extern_emitted = true;
+      Item_Open (Get_Emitted_Name (object), RUNTIME_KIND_EXTERNAL_OBJECT, "");
       Emit_Global_Reference (object);
       if (declaration->kind == NK_TASK_SPECIFICATION or
           Record_Size_Is_Dynamic (object->type))
@@ -102050,6 +102289,7 @@ void Lower_Extern_Visible_Part (Node_List *visible, bool *emitted_header) {
       else
         Emit (" = external global [%u x i8]\n",
               Size_Of (object->type) ? Size_Of (object->type) : 1);
+      Item_Close ();
     }
   }
 }
@@ -102153,22 +102393,23 @@ void Emit_Value_Magnitude_Accumulate (const char *result,
                                       const char *addend,
                                       const char *magnitude_type_name) {
   Emit_Stemmed (result,
-                "  %%$_product_pair = call {%s, i1} @llvm.umul.with.overflow.%s(%s %%%s, %s %s)\n"
+                "  %%$_product_pair = call {%s, i1} %s(%s %%%s, %s %s)\n"
                 "  %%$_product = extractvalue {%s, i1} %%$_product_pair, 0\n"
                 "  %%$_product_lost = extractvalue {%s, i1} %%$_product_pair, 1\n",
-                magnitude_type_name, magnitude_type_name, magnitude_type_name, accumulator,
-                magnitude_type_name, radix,
-                magnitude_type_name, magnitude_type_name);
+                magnitude_type_name,
+                Global (Arena_Format ("llvm.umul.with.overflow.%s", magnitude_type_name)),
+                magnitude_type_name, accumulator, magnitude_type_name, radix, magnitude_type_name,
+                magnitude_type_name);
   if (addend)
     Emit_Stemmed (result,
                   "  %%$_sum_pair = call {%s, "
-                  "i1} @llvm.uadd.with.overflow.%s(%s %%$_product, %s %%%s)\n"
+                  "i1} %s(%s %%$_product, %s %%%s)\n"
                   "  %%$ = extractvalue {%s, i1} %%$_sum_pair, 0\n"
                   "  %%$_sum_lost = extractvalue {%s, i1} %%$_sum_pair, 1\n"
-                  "  %%$_step_lost = or i1 %%$_product_lost, %%$_sum_lost\n",
-                  magnitude_type_name, magnitude_type_name, magnitude_type_name,
-                  magnitude_type_name, addend,
-                  magnitude_type_name, magnitude_type_name);
+                  "  %%$_step_lost = or i1 %%$_product_lost, %%$_sum_lost\n", magnitude_type_name,
+                  Global (Arena_Format ("llvm.uadd.with.overflow.%s", magnitude_type_name)),
+                  magnitude_type_name, magnitude_type_name, addend, magnitude_type_name,
+                  magnitude_type_name);
   else
     Emit_Stemmed (result,
                   "  %%$ = or %s %%$_product, 0\n"
@@ -102287,6 +102528,9 @@ void Emit_Numeric_Value (const Numeric_Image_Flavor *flavor) {
   const char *index_type_name   = Spell_Type (index_representation.type);
   const char *value_type_name   = Spell_Type (value_representation);
 
+  Item_Open (Slice_Of_Text (Arena_Format ("__ada_%s_value", Numeric_Image_Noun (flavor))),
+             RUNTIME_KIND_LARGE_ROUTINE,
+             Arena_Format ("%s (" FAT_PTR_TYPE ")", value_type_name));
   Emit ("; ---- %s'VALUE: based literals, underlines, exponent ----\n"
         "define linkonce_odr %s @__ada_%s_value(" FAT_PTR_TYPE " %%str)"
           ADA_MAY_RAISE " {\n"
@@ -102298,13 +102542,14 @@ void Emit_Numeric_Value (const Numeric_Image_Flavor *flavor) {
   const char *length =
     Emit_Named_Resize ("length_bt", "length", string_bound_representation, index_representation);
 
-  Emit ("  %%lead = call %s @__ada_count_leading_spaces(ptr %%buf, %s %%%s)\n"
-        "  %%trail = call %s @__ada_count_trailing_spaces(ptr %%buf, %s %%%s)\n"
+  Emit ("  %%lead = call %s %s(ptr %%buf, %s %%%s)\n"
+        "  %%trail = call %s %s(ptr %%buf, %s %%%s)\n"
         "  %%end = sub %s %%%s, %%trail\n"
         "  %%blank = icmp sge %s %%lead, %%end\n"
-        "  br i1 %%blank, label %%bad, label %%trimmed\n",
-        index_type_name, index_type_name, length, index_type_name, index_type_name, length,
-        index_type_name, length, index_type_name);
+        "  br i1 %%blank, label %%bad, label %%trimmed\n", index_type_name,
+        Global ("__ada_count_leading_spaces"), index_type_name, length, index_type_name,
+        Global ("__ada_count_trailing_spaces"), index_type_name, length, index_type_name, length,
+        index_type_name);
   Emit ("trimmed:\n"
         "  %%sign_at = getelementptr inbounds i8, ptr %%buf, %s %%lead\n"
         "  %%sign_c = load i8, ptr %%sign_at\n"
@@ -102362,9 +102607,7 @@ void Emit_Numeric_Value (const Numeric_Image_Flavor *flavor) {
   Emit_Value_Exponent ("ed", "decimal_exponent", "%d1_i", "d1_val", "10",
                        index_type_name, value_type_name, flavor);
 
-  Emit_Verbatim (
-    "bad:\n"
-    RAISE_RUNTIME_EXCEPTION ("bad_value", "constraint_error"));
+  Emit_Runtime_Rows (RUNTIME_ROWS (RAISE_RUNTIME_ROW ("bad:\n", "bad_value", "constraint_error")));
   Emit_Function_End ("\n");
 }
 
@@ -102378,14 +102621,18 @@ void Emit_External_Declarations () {
   for (u32 i = 0; i < Count_Of (External_Declarations); i++)
     if (External_Declarations[i].audience == EXTERNAL_FOR_EVERY_TARGET
         or External_Declarations[i].audience == target)
-      Emit_Verbatim (External_Declarations[i].text);
+      Emit_Runtime_Rows (RUNTIME_ROWS (RUNTIME_DECLARATION (External_Declarations[i].name,
+                                                            External_Declarations[i].text)));
 }
 
 void Emit_Runtime_Library_Numbers () {
   Emit ("; ---- the C library's numbers, as the target's headers spell them\n");
-  for (u32 i = 0; i < C_LIBRARY_NUMBER_COUNT; i++)
+  for (u32 i = 0; i < C_LIBRARY_NUMBER_COUNT; i++) {
+    Item_Open (Slice_Of_Text (Arena_Format ("__ada_c.%s", C_Library_Number_Names[i])),
+               RUNTIME_KIND_OBJECT, "i32");
     Emit ("@__ada_c.%s = linkonce_odr constant i32 %u\n",
           C_Library_Number_Names[i], Target_C_Library_Number (i));
+  }
 }
 
 u32 Target_C_Library_Number (u32 number) {
@@ -102401,14 +102648,14 @@ u32 Target_C_Library_Number (u32 number) {
 void Emit_Runtime_Word_Division () {
   const char *division = Target.architecture->wide_by_word_division;
   if (not division) return;
-  Emit_Verbatim (Runtime_Word_Division_Head_Text);
+  Emit_Runtime_Rows (Runtime_Word_Division_Head_Text);
   Emit ("  %%lower = call { i64, i64 } asm %s(i64 %%low, i64 %%upper_rest, i64 %%divisor)\n",
         division);
-  Emit_Verbatim (Runtime_Word_Division_Tail_Text);
+  Emit_Runtime_Rows (Runtime_Word_Division_Tail_Text);
 }
 
 void Emit_Runtime_Extended_Power () {
-  if (Target_Has_Extended_Float ()) Emit_Verbatim (Runtime_Extended_Power_Text);
+  if (Target_Has_Extended_Float ()) Emit_Runtime_Rows (Runtime_Extended_Power_Text);
 }
 
 void Emit_Runtime_Value_Attribute () {
@@ -102419,7 +102666,7 @@ void Emit_Runtime_Value_Attribute () {
        flavor_kind++)
     Emit_Numeric_Value (&Numeric_Image_Flavor_Table[flavor_kind]);
 
-  Emit_Verbatim (Runtime_Real_Value_Head_Text);
+  Emit_Runtime_Rows (Runtime_Real_Value_Head_Text);
   Emit_Fat_Pointer_Extractvalue_Named ("str", "data", "fv_low", "fv_high",
                                        string_bound_representation);
   Emit ("  %%fv_span = sub %s %%fv_high, %%fv_low\n"
@@ -102434,12 +102681,14 @@ void Emit_Runtime_Value_Attribute () {
         "  %%fv_j = phi i64 [ 0, %%entry ], [ %%fv_nj, %%fv_cont ]\n"
         "  %%fv_d = icmp sge i64 %%fv_i, %%%s\n"
         "  br i1 %%fv_d, label %%fv_clend, label %%fv_body\n", length_name, length_name);
-  Emit_Verbatim (Runtime_Real_Value_Body_Text);
+  Emit_Runtime_Rows (Runtime_Real_Value_Body_Text);
   Emit_Function_End ("\n");
-  Emit_Verbatim (Runtime_Real_Value_Text);
+  Emit_Runtime_Rows (Runtime_Real_Value_Text);
 }
 
 void Emit_Power_Function (const char *name, bool checked, const char *type_name) {
+  Item_Open (Slice_Of_Text (Arena_Format ("__ada_%s", name)), RUNTIME_KIND_ROUTINE,
+             Arena_Format ("%s (%s, %s)", type_name, type_name, type_name));
   Emit ("define linkonce_odr %s @__ada_%s (%s %%base, %s %%exp)%s {\n"
         "entry:\n", type_name, name, type_name, type_name,
         checked ? ADA_MAY_RAISE : " nounwind willreturn memory(none)");
@@ -102447,9 +102696,8 @@ void Emit_Power_Function (const char *name, bool checked, const char *type_name)
     Emit ("  %%negative = icmp slt %s %%exp, 0\n"
           "  br i1 %%negative, label %%no_value, label %%start\n"
           "no_value:  ; a negative exponent has no integer value\n", type_name);
-    Emit_Verbatim (
-      RAISE_RUNTIME_EXCEPTION ("exc_negative", "constraint_error")
-      "start:\n");
+    Emit_Runtime_Rows (RUNTIME_ROWS (RAISE_RUNTIME_ROW ("", "exc_negative", "constraint_error")));
+    Emit ("start:\n");
   }
   const char *head = checked ? "start" : "entry";
   Emit ("  %%is_zero = icmp eq %s %%exp, 0\n"
@@ -102466,12 +102714,13 @@ void Emit_Power_Function (const char *name, bool checked, const char *type_name)
         "  br i1 %%odd, label %%multiply, label %%square\n"
         "multiply:\n", type_name, head, type_name, head, type_name, head, type_name, type_name);
   if (checked)
-    Emit ("  %%pair_r = call {%s, i1} @llvm.smul.with.overflow.%s(%s %%result,"
+    Emit ("  %%pair_r = call {%s, i1} %s(%s %%result,"
           " %s %%b)\n"
           "  %%product = extractvalue {%s, i1} %%pair_r, 0\n"
           "  %%over_r = extractvalue {%s, i1} %%pair_r, 1\n"
-          "  br i1 %%over_r, label %%overflow, label %%square\n",
-          type_name, type_name, type_name, type_name, type_name, type_name);
+          "  br i1 %%over_r, label %%overflow, label %%square\n", type_name,
+          Global (Arena_Format ("llvm.smul.with.overflow.%s", type_name)), type_name, type_name,
+          type_name, type_name);
   else
     Emit ("  %%product = mul %s %%result, %%b\n"
           "  br label %%square\n", type_name);
@@ -102483,14 +102732,15 @@ void Emit_Power_Function (const char *name, bool checked, const char *type_name)
         "  br i1 %%spent, label %%exit, label %%step\n"
         "step:\n", type_name, type_name, type_name);
   if (checked) {
-    Emit ("  %%pair_b = call {%s, i1} @llvm.smul.with.overflow.%s(%s %%b,"
+    Emit ("  %%pair_b = call {%s, i1} %s(%s %%b,"
           " %s %%b)\n"
           "  %%next_b = extractvalue {%s, i1} %%pair_b, 0\n"
           "  %%over_b = extractvalue {%s, i1} %%pair_b, 1\n"
           "  br i1 %%over_b, label %%overflow, label %%loop\n"
-          "overflow:\n", type_name, type_name, type_name, type_name, type_name, type_name);
-    Emit_Verbatim (RAISE_RUNTIME_EXCEPTION ("exc_overflow",
-                                            "constraint_error"));
+          "overflow:\n", type_name,
+          Global (Arena_Format ("llvm.smul.with.overflow.%s", type_name)), type_name, type_name,
+          type_name, type_name);
+    Emit_Runtime_Rows (RUNTIME_ROWS (RAISE_RUNTIME_ROW ("", "exc_overflow", "constraint_error")));
   } else
     Emit ("  %%next_b = mul %s %%b, %%b\n"
           "  br label %%loop\n", type_name);
@@ -102501,6 +102751,8 @@ void Emit_Power_Function (const char *name, bool checked, const char *type_name)
 
 void Emit_Modular_Power_Function (const char *name, const char *type_name,
                                   const char *wide) {
+  Item_Open (Slice_Of_Text (Arena_Format ("__ada_%s", name)), RUNTIME_KIND_ROUTINE,
+             Arena_Format ("%s (%s, %s, %s)", type_name, type_name, type_name, type_name));
   Emit ("define linkonce_odr %s @__ada_%s (%s %%base, %s %%exp, %s %%modulus)"
         " nounwind willreturn memory(none) {\n"
         "entry:\n"
@@ -102554,6 +102806,8 @@ void Emit_Runtime_Exponentiation () {
 
 void Emit_Space_Run_Counter (const char *end_noun, bool backwards,
                              const char *index_type_name) {
+  Item_Open (Slice_Of_Text (Arena_Format ("__ada_count_%s_spaces", end_noun)),
+             RUNTIME_KIND_ROUTINE, Arena_Format ("%s (ptr, %s)", index_type_name, index_type_name));
   Emit ("define linkonce_odr %s @__ada_count_%s_spaces(ptr nocapture readonly"
         " %%d, %s %%len) nounwind willreturn memory(argmem: read) {\n"
         "entry:\n", index_type_name, end_noun, index_type_name);
@@ -102587,31 +102841,33 @@ void Emit_Runtime_String_Trim () {
 }
 
 void Emit_Runtime_Storage () {
-  Emit_Verbatim (Runtime_Heap_Text);
+  Emit_Runtime_Rows (Runtime_Heap_Text);
 
-  Emit_Verbatim (HEAP_CACHE_RUNTIME);
+  Emit_Runtime_Rows (RUNTIME_ROWS (HEAP_CACHE_RUNTIME));
 
-  Emit_Verbatim (COLLECTION_RESERVATION_RUNTIME);
+  Emit_Runtime_Rows (RUNTIME_ROWS (COLLECTION_RESERVATION_RUNTIME));
 
-  Emit_Verbatim (
+  Emit_Runtime_Rows (
     Pool_Detects_Double_Free ()
-      ? COLLECTION_POOL_RUNTIME (POOL_SCRUB_CHECKED, POOL_CARVE_CHECKED,
-                                 POOL_EXTEND_CHECKED, POOL_GUARD_CHECKED,
-                                 POOL_MARK_CHECKED, POOL_ERRONEOUS_CHECKED,
-                                 ADA_MAY_RAISE)
-      : COLLECTION_POOL_RUNTIME ("", "", "", "", "", "", " nounwind"));
-  Emit_Verbatim (
+      ? RUNTIME_ROWS (COLLECTION_POOL_RUNTIME (POOL_ERRONEOUS_REFERENCES, POOL_SCRUB_CHECKED,
+                                               POOL_CARVE_CHECKED, POOL_EXTEND_CHECKED,
+                                               POOL_GUARD_CHECKED, POOL_MARK_CHECKED,
+                                               POOL_ERRONEOUS_CHECKED, ADA_MAY_RAISE))
+      : RUNTIME_ROWS (COLLECTION_POOL_RUNTIME ("", "", "", "", "", "", "", " nounwind")));
+  Emit_Runtime_Rows (
     Pool_Detects_Double_Free ()
-      ? INLINE_REGION_RUNTIME (INLINE_REGION_GUARD_CHECKED,
-                               POOL_ERRONEOUS_CHECKED, ADA_MAY_RAISE)
-      : INLINE_REGION_RUNTIME ("", "", " nounwind"));
+      ? RUNTIME_ROWS (INLINE_REGION_RUNTIME (POOL_ERRONEOUS_REFERENCES,
+                                             INLINE_REGION_GUARD_CHECKED,
+                                             POOL_ERRONEOUS_CHECKED, ADA_MAY_RAISE))
+      : RUNTIME_ROWS (INLINE_REGION_RUNTIME ("", "", "", " nounwind")));
 
-  Emit_Verbatim (OWNERSHIP_STATS_RUNTIME LOCK_WORD_WAIT_RUNTIME);
-  Emit_Verbatim (COLLECTION_CHAIN_RUNTIME);
-  Emit_Verbatim (COLLECTION_BUDGET_RUNTIME);
+  Emit_Runtime_Rows (RUNTIME_ROWS (OWNERSHIP_STATS_RUNTIME LOCK_WORD_WAIT_RUNTIME));
+  Emit_Runtime_Rows (RUNTIME_ROWS (COLLECTION_CHAIN_RUNTIME));
+  Emit_Runtime_Rows (RUNTIME_ROWS (COLLECTION_BUDGET_RUNTIME));
 }
 
 void Emit_Runtime_Spin_Hint () {
+  Item_Open (S ("__ada_cpu_relax"), RUNTIME_KIND_ROUTINE, "void ()");
   Emit ("define linkonce_odr void @__ada_cpu_relax() alwaysinline nounwind {\n"
         "  call void asm sideeffect \"%s\", \"~{memory}\"()\n"
         "  ret void\n"
@@ -102622,7 +102878,7 @@ void Emit_Runtime_Compiler_Support () {
   Chosen_Compiler_Support chosen[COMPILER_SUPPORT_KINDS];
   Target_Compiler_Supports (chosen);
   for (u32 i = 0; i < COMPILER_SUPPORT_KINDS; i++)
-    if (chosen[i].calls) Emit_Verbatim (chosen[i].support->text);
+    if (chosen[i].calls) Emit_Runtime_Rows (chosen[i].support->text);
 }
 
 void Emit_Compiler_Support_Used () {
@@ -102637,41 +102893,42 @@ void Emit_Compiler_Support_Used () {
   for (u32 i = 0, written = 0; i < COMPILER_SUPPORT_KINDS; i++)
     for (u32 j = 0; j < chosen[i].support->routine_count; j++)
       if (Compiler_Support_Introduced (&chosen[i], j))
-        Emit ("%sptr @%s", written++ ? ", " : "", chosen[i].support->routines[j].name);
+        Emit ("%sptr %s", written++ ? ", " : "", Global (chosen[i].support->routines[j].name));
   Emit ("], section \"llvm.metadata\"\n");
 }
 
 void Emit_Runtime_Personality () {
   const Unwind_Model *model = Target_Unwind_Model ();
-  Emit_Verbatim (model->personality_search);
+  Emit_Runtime_Rows (model->personality_search);
   if (not model->personality_install) return;
-  Emit ("  call void @_Unwind_SetGR(ptr %%context, " C_INT_TYPE " %u, " PTR_INT_TYPE " %%object)\n"
-        "  call void @_Unwind_SetGR(ptr %%context, " C_INT_TYPE " %u, " PTR_INT_TYPE " 0)\n",
-        Target.architecture->exception_register, Target.architecture->selector_register);
-  Emit_Verbatim (model->personality_install);
+  Emit ("  call void %s(ptr %%context, " C_INT_TYPE " %u, " PTR_INT_TYPE " %%object)\n"
+        "  call void %s(ptr %%context, " C_INT_TYPE " %u, " PTR_INT_TYPE " 0)\n",
+        Global ("_Unwind_SetGR"), Target.architecture->exception_register,
+        Global ("_Unwind_SetGR"), Target.architecture->selector_register);
+  Emit_Runtime_Rows (model->personality_install);
 }
 
 void Emit_Runtime_Owned_Walk () {
   if (not Target_Walks_Its_Own_Unwind ()) return;
-  Emit_Verbatim (Runtime_Unwind_Path_Text);
-  Emit_Verbatim (Runtime_Unwind_Leap_Text);
-  Emit_Verbatim (Runtime_Unwind_Prepare_Text);
-  Emit_Verbatim (Runtime_Unwind_Tables_Text);
-  Emit_Verbatim (Runtime_Unwind_Frame_Rules_Text);
-  Emit_Verbatim (Runtime_Unwind_Record_Text);
+  Emit_Runtime_Rows (Runtime_Unwind_Path_Text);
+  Emit_Runtime_Rows (Runtime_Unwind_Leap_Text);
+  Emit_Runtime_Rows (Runtime_Unwind_Prepare_Text);
+  Emit_Runtime_Rows (Runtime_Unwind_Tables_Text);
+  Emit_Runtime_Rows (Runtime_Unwind_Frame_Rules_Text);
+  Emit_Runtime_Rows (Runtime_Unwind_Record_Text);
 }
 
 void Emit_Runtime_Raise () {
-  Emit_Verbatim (Runtime_Raise_Report_Text);
-  Emit_Verbatim (Target_Unwind_Model ()->raise_definitions);
-  Emit_Verbatim (ADA_RAISE_HEAD_TEXT);
+  Emit_Runtime_Rows (Runtime_Raise_Report_Text);
+  Emit_Runtime_Rows (Target_Unwind_Model ()->raise_definitions);
+  Emit_Runtime_Rows (RUNTIME_ROWS (ADA_RAISE_HEAD_TEXT));
   if (Target_Walks_Its_Own_Unwind ())
-    Emit_Verbatim (Runtime_Owned_Raise_Text);
-  Emit_Verbatim (Target_Unwind_Model ()->raise);
-  Emit_Verbatim (Runtime_Reraise_Text);
+    Emit_Runtime_Rows (Runtime_Owned_Raise_Text);
+  Emit_Runtime_Rows (Target_Unwind_Model ()->raise);
+  Emit_Runtime_Rows (Runtime_Reraise_Text);
   Emit_Runtime_Personality ();
   Emit_Runtime_Owned_Walk ();
-  Emit_Verbatim (Runtime_Current_Exception_Text);
+  Emit_Runtime_Rows (Runtime_Current_Exception_Text);
 }
 
 void Emit_Runtime_Occurrences () {
@@ -102680,40 +102937,41 @@ void Emit_Runtime_Occurrences () {
   const char    *length;
   char           high[64];
 
-  Emit_Verbatim (Runtime_Occurrences_Text);
+  Emit_Runtime_Rows (Runtime_Occurrences_Text);
   #define RUNTIME_OCCURRENCE_TEXT_ROW(name, text) \
     Emit_Runtime_C_String (name, text);
   RUNTIME_OCCURRENCE_TEXT_LIST (RUNTIME_OCCURRENCE_TEXT_ROW)
   #undef RUNTIME_OCCURRENCE_TEXT_ROW
 
-  Emit_Verbatim (Runtime_Occurrence_Write_Text);
+  Emit_Runtime_Rows (Runtime_Occurrence_Write_Text);
   Emit_Fat_Pointer_Extractvalue_Named ("message", "data", "low", "high",
                                        string_bound_representation);
   const char *low_64  = Emit_Named_Resize ("low",  "low64",  string_bound_representation, wide);
   const char *high_64 = Emit_Named_Resize ("high", "high64", string_bound_representation, wide);
   Emit ("  %%span = sub i64 %%%s, %%%s\n"
         "  %%length = add i64 %%span, 1\n"
-        "  call void @__ada_pend_text(ptr %%data, i64 %%length)\n"
+        "  call void %s(ptr %%data, i64 %%length)\n"
         "  ret void\n"
-        "}\n\n", high_64, low_64);
+        "}\n\n", high_64, low_64, Global ("__ada_pend_text"));
 
-  Emit_Verbatim (Runtime_Occurrence_Capture_Text);
+  Emit_Runtime_Rows (Runtime_Occurrence_Capture_Text);
   length = Emit_Named_Resize ("length", "length_bt", wide, string_bound_representation);
   snprintf (high, sizeof high, "%%%s", length);
   Emit_Image_Slice_Return ("ptr %name", high, string_bound_representation);
 
-  Emit_Verbatim (Runtime_Occurrence_Name_Text);
+  Emit_Runtime_Rows (Runtime_Occurrence_Name_Text);
   length = Emit_Named_Resize ("length", "length_bt", wide, string_bound_representation);
   snprintf (high, sizeof high, "%%%s", length);
   Emit_Image_Slice_Return ("ptr %data", high, string_bound_representation);
 
-  Emit_Verbatim (Runtime_Exception_Information_Text);
+  Emit_Runtime_Rows (Runtime_Exception_Information_Text);
   length = Emit_Named_Resize ("written", "written_bt", wide, string_bound_representation);
   snprintf (high, sizeof high, "%%%s", length);
   Emit_Image_Slice_Return ("ptr %buffer", high, string_bound_representation);
 }
 
 void Emit_Runtime_C_String (const char *name, const char *text) {
+  Item_Open (Slice_Of_Text (name), RUNTIME_KIND_OBJECT, "");
   Emit ("@%s = linkonce_odr constant [%u x i8] c\"", name,
         (unsigned) strlen (text) + 1);
   for (const char *scan = text; *scan; scan++) {
@@ -102741,17 +102999,19 @@ void Emit_Numeric_Image (const Numeric_Image_Flavor *flavor,
   const char *index_type_name = Spell_Type (Numeric_Image_Representation (flavor).type);
   const char *below           = flavor->is_unsigned ? "ult" : "slt";
   int         capacity        = flavor->capacity;
+  Item_Open (Slice_Of_Text (Arena_Format ("__ada_%s_image", Numeric_Image_Noun (flavor))),
+             RUNTIME_KIND_ROUTINE, Arena_Format (FAT_PTR_TYPE " (%s)", index_type_name));
   Emit ("define linkonce_odr " FAT_PTR_TYPE " @__ada_%s_image(%s %%val)"
           ADA_MAY_RAISE " {\n"
         "entry:\n"
-        "  %%buf = call ptr @__ada_sec_stack_alloc(iPTR %d)\n"
+        "  %%buf = call ptr %s(iPTR %d)\n"
         "  %%neg = icmp %s %s %%val, 0\n"
         "  %%negated = sub %s 0, %%val\n"
         "  %%mag = select i1 %%neg, %s %%negated, %s %%val"
         "  ; magnitude, read unsigned\n"
         "  br label %%digit\n",
-        Numeric_Image_Noun (flavor), index_type_name, capacity, below, index_type_name,
-        index_type_name, index_type_name, index_type_name);
+        Numeric_Image_Noun (flavor), index_type_name, Global ("__ada_sec_stack_alloc"), capacity,
+        below, index_type_name, index_type_name, index_type_name, index_type_name);
   Emit ("digit:\n"
         "  %%rest = phi %s [ %%mag, %%entry ], [ %%quotient, %%digit ]\n"
         "  %%above = phi i64 [ %d, %%entry ], [ %%at, %%digit ]\n"
@@ -102780,8 +103040,8 @@ void Emit_Numeric_Image (const Numeric_Image_Flavor *flavor,
   Emit_Image_Slice_Return ("ptr %start", high, string_bound_representation);
 }
 
-void Emit_Real_Image (const char *head, Representation string_bound_representation) {
-  Emit_Verbatim (head);
+void Emit_Real_Image (const Runtime_Row *head, Representation string_bound_representation) {
+  Emit_Runtime_Rows (head);
   const char *length = Emit_Named_Resize ("len64", "len_bt",
                                           Make_Integer_Representation (64, false),
                                           string_bound_representation);
@@ -102810,6 +103070,9 @@ void Emit_Width_Null_Range_Guard (const char *index_type_name, bool is_unsigned)
 
 void Emit_Numeric_Width (const Numeric_Image_Flavor *flavor) {
   const char *wide_type_name = Spell_Type (Numeric_Image_Representation (flavor).type);
+  Item_Open (Slice_Of_Text (Arena_Format ("__ada_%s_width", Numeric_Image_Noun (flavor))),
+             RUNTIME_KIND_ROUTINE,
+             Arena_Format ("%s (%s, %s)", wide_type_name, wide_type_name, wide_type_name));
   Emit ("; ---- %s'WIDTH: digits of the wider magnitude, plus the"
         " sign column ----\n"
         "define linkonce_odr %s @__ada_%s_width(%s %%lo, %s %%hi)"
@@ -102818,15 +103081,17 @@ void Emit_Numeric_Width (const Numeric_Image_Flavor *flavor) {
         wide_type_name);
   Emit_Width_Null_Range_Guard (wide_type_name, flavor->is_unsigned);
   if (flavor->is_unsigned)
-    Emit ("  %%mag = call %s @llvm.umax.%s(%s %%lo, %s %%hi)\n"
-          "  br label %%loop\n", wide_type_name, wide_type_name, wide_type_name, wide_type_name);
+    Emit ("  %%mag = call %s %s(%s %%lo, %s %%hi)\n"
+          "  br label %%loop\n", wide_type_name,
+          Global (Arena_Format ("llvm.umax.%s", wide_type_name)), wide_type_name, wide_type_name);
   else
-    Emit ("  %%alo = call %s @llvm.abs.%s(%s %%lo, i1 false)\n"
-          "  %%ahi = call %s @llvm.abs.%s(%s %%hi, i1 false)\n"
-          "  %%mag = call %s @llvm.umax.%s(%s %%alo, %s %%ahi)\n"
-          "  br label %%loop\n", wide_type_name, wide_type_name, wide_type_name, wide_type_name,
-          wide_type_name, wide_type_name, wide_type_name, wide_type_name, wide_type_name,
-          wide_type_name);
+    Emit ("  %%alo = call %s %s(%s %%lo, i1 false)\n"
+          "  %%ahi = call %s %s(%s %%hi, i1 false)\n"
+          "  %%mag = call %s %s(%s %%alo, %s %%ahi)\n"
+          "  br label %%loop\n", wide_type_name,
+          Global (Arena_Format ("llvm.abs.%s", wide_type_name)), wide_type_name, wide_type_name,
+          Global (Arena_Format ("llvm.abs.%s", wide_type_name)), wide_type_name, wide_type_name,
+          Global (Arena_Format ("llvm.umax.%s", wide_type_name)), wide_type_name, wide_type_name);
   Emit ("loop:\n"
         "  %%m = phi %s [ %%mag, %%start ], [ %%nm, %%step ]\n"
         "  %%d = phi %s [ 1, %%start ], [ %%nd, %%step ]\n"
@@ -102840,12 +103105,14 @@ void Emit_Numeric_Width (const Numeric_Image_Flavor *flavor) {
         "  %%width = add nuw nsw %s %%d, 1  ; sign or leading space\n"
         "  ret %s %%width\n", wide_type_name, wide_type_name, wide_type_name, wide_type_name);
   Emit_Verbatim ("}\n\n");
+  Item_Close ();
 }
 
 void Emit_Runtime_Character_Names () {
   const char *names[CHARACTER_NAME_CODES] = { 0 };
   for (u32 i = 0; i < Count_Of (Nongraphic_Character_Names); i++)
     names[Nongraphic_Character_Names[i].value] = Nongraphic_Character_Names[i].name;
+  Item_Open (S ("__ada_character_names"), RUNTIME_KIND_OBJECT, CHARACTER_NAME_TABLE);
   Emit ("; ---- the names of the nongraphic characters, by code: a length, then\n"
         ";      the name, or nothing for a graphic character ----\n"
         "@__ada_character_names = linkonce_odr constant " CHARACTER_NAME_TABLE " [");
@@ -102867,7 +103134,7 @@ void Emit_Runtime_Image_Attributes () {
   char           row[32];
   snprintf (row, sizeof row, "{ptr, %s}", index_type_name);
 
-  Emit_Verbatim (Runtime_Integer_Image_Text);
+  Emit_Runtime_Rows (Runtime_Integer_Image_Text);
   for (Numeric_Image_Flavor_Kind flavor_kind = 0; flavor_kind < NUMERIC_IMAGE_FLAVOR_COUNT;
        flavor_kind++)
     Emit_Numeric_Image (&Numeric_Image_Flavor_Table[flavor_kind], string_bound_representation);
@@ -102877,8 +103144,10 @@ void Emit_Runtime_Image_Attributes () {
   Emit_Real_Image (Runtime_Fixed_Binary_Image_Text, string_bound_representation);
 
   Emit_Runtime_Character_Names ();
-  Emit_Verbatim (Runtime_Character_Image_Text);
+  Emit_Runtime_Rows (Runtime_Character_Image_Text);
 
+  Item_Open (S ("__ada_enum_image"), RUNTIME_KIND_ROUTINE,
+             Arena_Format (FAT_PTR_TYPE " (ptr, %s, %s)", index_type_name, index_type_name));
   Emit ("; ---- Enumeration'IMAGE: the table row for POS ----\n"
         "define linkonce_odr " FAT_PTR_TYPE
         " @__ada_enum_image(ptr nocapture readonly %%tab, %s %%n, %s %%pos)"
@@ -102905,7 +103174,10 @@ void Emit_Runtime_Image_Attributes () {
     Emit_Image_Slice_Return ("ptr %data", high, string_bound_representation);
   }
 
-  Emit_Verbatim (Runtime_Folded_Compare_Text);
+  Emit_Runtime_Rows (Runtime_Folded_Compare_Text);
+  Item_Open (S ("__ada_enum_value"), RUNTIME_KIND_ROUTINE,
+             Arena_Format ("%s (ptr, %s, ptr, %s)", index_type_name, index_type_name,
+                           index_type_name));
   Emit ("; ---- Enumeration'VALUE: the position of the matching row,"
         " or -1 ----\n"
         "define linkonce_odr %s @__ada_enum_value(ptr nocapture readonly %%tab,"
@@ -102931,16 +103203,17 @@ void Emit_Runtime_Image_Attributes () {
                                          Pick_Size_Representation ());
   Emit ("  br i1 %%exact, label %%bytes, label %%folded\n"
         "bytes:\n"
-        "  %%rb = call " C_INT_TYPE " @memcmp (ptr %%s, ptr %%d, iPTR %%%s)\n"
+        "  %%rb = call " C_INT_TYPE " %s (ptr %%s, ptr %%d, iPTR %%%s)\n"
         "  br label %%verdict\n"
         "folded:\n"
         "  %%rf = call " C_INT_TYPE
-        " @__ada_folded_compare (ptr %%s, ptr %%d, iPTR %%%s)\n"
+        " %s (ptr %%s, ptr %%d, iPTR %%%s)\n"
         "  br label %%verdict\n"
         "verdict:\n"
         "  %%r = phi " C_INT_TYPE " [ %%rb, %%bytes ], [ %%rf, %%folded ]\n"
         "  %%same = icmp eq " C_INT_TYPE " %%r, 0\n"
-        "  br i1 %%same, label %%found, label %%next\n", bytes, bytes);
+        "  br i1 %%same, label %%found, label %%next\n", Global ("memcmp"), bytes,
+        Global ("__ada_folded_compare"), bytes);
   Emit ("next:\n"
         "  %%ni = add nsw %s %%i, 1\n"
         "  br label %%loop\n"
@@ -102950,6 +103223,9 @@ void Emit_Runtime_Image_Attributes () {
         "  ret %s -1\n", index_type_name, index_type_name, index_type_name);
   Emit_Verbatim ("}\n\n");
 
+  Item_Open (S ("__ada_enum_width"), RUNTIME_KIND_ROUTINE,
+             Arena_Format ("%s (ptr, %s, %s, %s)", index_type_name, index_type_name,
+                           index_type_name, index_type_name));
   Emit ("; ---- Enumeration'WIDTH: the widest image over the subtype's"
         " own range ----\n"
         "define linkonce_odr %s @__ada_enum_width(ptr nocapture readonly %%tab,"
@@ -102981,6 +103257,9 @@ void Emit_Runtime_Image_Attributes () {
         index_type_name);
   Emit_Verbatim ("}\n\n");
 
+  Item_Open (S ("__ada_character_width"), RUNTIME_KIND_ROUTINE,
+             Arena_Format ("%s (%s, %s, i64)", index_type_name, index_type_name,
+                           index_type_name));
   Emit ("; ---- the predefined character types' 'WIDTH: the quoted image, the\n"
         ";      hexadecimal one past what the elements hold, or the longest\n"
         ";      name of a nongraphic character in the range ----\n"
@@ -103007,7 +103286,7 @@ void Emit_Runtime_Image_Attributes () {
         "  %%over = or i1 %%done, %%past\n"
         "  br i1 %%over, label %%exit, label %%step\n"
         "step:\n"
-        "  %%row = getelementptr " CHARACTER_NAME_TABLE ", ptr @__ada_character_names,"
+        "  %%row = getelementptr " CHARACTER_NAME_TABLE ", ptr %s,"
         " i64 0, %s %%i\n"
         "  %%size8 = load i8, ptr %%row\n"
         "  %%size = zext i8 %%size8 to %s\n"
@@ -103017,12 +103296,11 @@ void Emit_Runtime_Image_Attributes () {
         "  br label %%loop\n"
         "exit:\n"
         "  ret %s %%w\n"
-        "}\n\n",
+        "}\n\n", index_type_name, index_type_name, index_type_name, index_type_name,
         index_type_name, index_type_name, index_type_name, index_type_name, index_type_name,
         index_type_name, index_type_name, index_type_name, index_type_name, index_type_name,
-        index_type_name, index_type_name, index_type_name, index_type_name, index_type_name,
-        index_type_name, index_type_name, index_type_name, index_type_name, index_type_name,
-        index_type_name, index_type_name);
+        index_type_name, Global ("__ada_character_names"), index_type_name, index_type_name,
+        index_type_name, index_type_name, index_type_name, index_type_name, index_type_name);
   for (Numeric_Image_Flavor_Kind flavor_kind = 0; flavor_kind < NUMERIC_IMAGE_FLAVOR_COUNT;
        flavor_kind++)
     Emit_Numeric_Width (&Numeric_Image_Flavor_Table[flavor_kind]);
@@ -103047,21 +103325,6 @@ size_t Live_Global_Name_Mark (const char *text, size_t length, size_t from,
   return i;
 }
 
-bool Next_Global_Name (const char *text, size_t length, size_t *at,
-                       Slice *name) {
-  while (*at < length) {
-    const char *found = memchr (text + *at, '@', length - *at);
-    if (not found) return false;
-    size_t mark = (size_t) (found - text);
-    if ((*at = Live_Global_Name_Mark (text, length, *at, mark)) != mark)
-      continue;
-    *at   = Scan_Global_Name (text, length, mark + 1);
-    *name = (Slice){ found + 1, (u32) (*at - mark - 1) };
-    if (name->length) return true;
-  }
-  return false;
-}
-
 size_t Scan_Global_Name (const char *text, size_t length, size_t start) {
   size_t end = start;
   if (start < length and text[start] == '"') {
@@ -103074,262 +103337,222 @@ size_t Scan_Global_Name (const char *text, size_t length, size_t start) {
   return end;
 }
 
-Slice Get_Global_Name (const char *line, size_t length) {
-  size_t at = 0;
-  Slice  name;
-  return Next_Global_Name (line, length, &at, &name) ? name : Empty_Slice;
+size_t Item_Side_Length (Item_Side side) {
+  return side == ITEM_IN_THE_PRELUDE ? cg->module.prelude.length
+       : side == ITEM_IN_THE_MODULE  ? cg->module.text.length
+                                     : cg->module.string_const_size;
 }
 
-bool Line_Begins_With (const char *line, size_t length,
-                       const char *word) {
-  size_t word_length = strlen (word);
-  return length >= word_length and memcmp (line, word, word_length) == 0;
+void Open_Item_On (Item_Side side, Slice name, u8 facts, const char *profile) {
+  Close_Item_On (side);
+  Vector_Push (cg->module.items,
+               ((Emitted_Item){ .name = name, .profile = profile, .facts = facts,
+                                .in_the_module = side != ITEM_IN_THE_PRELUDE,
+                                .pending       = side == ITEM_AMONG_THE_CONSTANTS,
+                                .at            = Item_Side_Length (side) }));
+  cg->module.open_item[side] = cg->module.items.count;
+  if (side != ITEM_IN_THE_PRELUDE and name.length)
+    Name_Index_Slot_With (&cg->module.referenced_names, name, 0, Slices_Equal);
 }
 
-bool Weak_Definition_Line (const char *line, size_t length) {
-  size_t at = 0;
-
-  if (Line_Begins_With (line, length, "declare")) return true;
-  if (Line_Begins_With (line, length, "define ")) {
-    at = 7;
-  } else {
-    const char *equals = memchr (line, '=', length);
-    if (not equals) return false;
-    at = (size_t) (equals - line) + 1;
-    while (at < length and line[at] == ' ') at++;
-  }
-  for (u32 i = 0; i < Count_Of (Weak_Linkage_Spellings); i++)
-    if (Line_Begins_With (line + at, length - at, Weak_Linkage_Spellings[i]))
-      return true;
-  return false;
+void Close_Item_On (Item_Side side) {
+  u32 *open = &cg->module.open_item[side];
+  if (not *open) return;
+  Emitted_Item *item = &cg->module.items.items[*open - 1];
+  item->length       = Item_Side_Length (side) - item->at;
+  cg->module.closed_item[side] = *open;
+  *open                        = 0;
 }
 
-Runtime_Prelude_Item *Partition_Runtime_Prelude (const char           *text,
-                                                 size_t                length,
-                                                 bool                  weak_only,
-                                                 Runtime_Prelude_Item *items,
-                                                 u32                  *item_count,
-                                                 u32                  *item_capacity) {
-  u32 count = *item_count;
-
-  size_t      item_start    = 0;
-  size_t      position      = 0;
-  Runtime_Prelude_Item pending       = { 0 };
-  bool                 in_definition = false;
-
-  while (position < length) {
-    const char *line        = text + position;
-    const char *newline     = memchr (line, '\n', length - position);
-    size_t      line_length = newline ? (size_t) (newline - line) + 1
-                                      : length - position;
-    bool        close_here  = false;
-
-    if (in_definition) {
-      pending.labels += line_length > 1 and line[line_length - 2] == ':' and
-                        line[0] != ' ' and line[0] != ';';
-      if (line[0] == '}') {
-        in_definition = false;
-        close_here    = true;
-      }
-    } else if ((line[0] == ' ' or line[0] == '\t')
-               and count > *item_count and item_start == position) {
-      items[count - 1].length += line_length;
-      position += line_length;
-      item_start = position;
-      continue;
-    } else if (line[0] == '\n' or line[0] == ';') {
-    } else if (Line_Begins_With (line, line_length, "define") or
-               Line_Begins_With (line, line_length, "declare") or line[0] == '@') {
-      in_definition = Line_Begins_With (line, line_length, "define");
-      close_here    = not in_definition;
-      pending       = (Runtime_Prelude_Item){
-        .line     = line,
-        .weak     = Weak_Definition_Line (line, line_length),
-        .defines  = in_definition or Module_Line_Defines_Global (line, line_length),
-        .linkonce = Line_Begins_With (line, line_length, "define linkonce_odr ") };
-      for (size_t at = 0; at + 9 <= line_length and not pending.noinline; at++)
-        pending.noinline = memcmp (line + at, " noinline", 9) == 0;
-      if (pending.weak or not weak_only)
-        pending.defined_name = Get_Global_Name (line, line_length);
-    } else {
-      pending    = (Runtime_Prelude_Item){ 0 };
-      close_here = true;
-    }
-
-    position += line_length;
-    if (not close_here) continue;
-
-    while (position < length and text[position] == '\n') position++;
-
-    items = Arena_Grow (items, count, count + (size_t) 1, item_capacity, sizeof *items, 256);
-    pending.text   = text + item_start;
-    pending.length = position - item_start;
-    items[count++] = pending;
-    item_start     = position;
-    pending        = (Runtime_Prelude_Item){ 0 };
-  }
-
-  if (item_start < length) {
-    items = Arena_Grow (items, count, count + (size_t) 1, item_capacity, sizeof *items, 256);
-    items[count++] = (Runtime_Prelude_Item){
-      .text   = text + item_start,
-      .length = length - item_start,
-    };
-  }
-
-  *item_count = count;
-  return items;
+void Note_Reference_On (Item_Side side, Slice name) {
+  Vector_Push (cg->module.references, ((Emitted_Reference){ name, cg->module.open_item[side] }));
+  if (side != ITEM_IN_THE_PRELUDE)
+    Name_Index_Slot_With (&cg->module.referenced_names, name, 0, Slices_Equal);
 }
 
-Slice_Chain Find_Prelude_Index (Runtime_Prelude_Item *items, u32 count) {
-  Slice_Chain index = { 0 };
-  for (u32 i = 0; i < count; i++)
-    Slice_Chain_Append (&index, items[i].defined_name);
-  return index;
+void Emit_State_Word (Type_State_Key key, const char *type) {
+  Emit_String_Object (TYPE_STATE_NAME (key), RUNTIME_KIND_OBJECT,
+                      " = internal global %s zeroinitializer\n", type);
 }
 
-void Mark_Prelude_Name (Slice name, const Slice_Chain *index,
-                        Runtime_Prelude_Item *items, u32 *worklist,
-                        u32 *worklist_count, bool apart) {
-  For_Each_Named (index, name, item) {
-    bool *seen = apart ? &items[item].apart : &items[item].written;
-    if (Slices_Equal (items[item].defined_name, name) and not *seen) {
-      *seen                         = true;
-      worklist[(*worklist_count)++] = item;
-    }
-  }
+void String_Constant_Open (const char *name, u8 facts) {
+  Open_Item_On (ITEM_AMONG_THE_CONSTANTS, Slice_Of_Text (Arena_Format ("%s", name)), facts, "");
+  cg->module.items.items[cg->module.items.count - 1].within
+    = cg->module.open_item[ITEM_IN_THE_MODULE];
 }
 
-void Mark_Prelude_Items_Referenced (const char *text, size_t length,
-                                    const Slice_Chain *index,
-                                    Runtime_Prelude_Item *items,
-                                    u32 *worklist,
-                                    u32 *worklist_count, bool apart) {
-  Slice              name;
-  size_t             start;
-  const Target_Word *word;
-  for (size_t at = 0; Next_Global_Name (text, length, &at, &name); )
-    Mark_Prelude_Name (name, index, items, worklist, worklist_count, apart);
-  for (size_t at = 0; (word = Next_Target_Word (text, length, &at, &start)); ) {
-    const char *spelled = Spell_Target_Word (word, Target_Pointer_Bits ());
-    if (spelled[0] == '@')
-      Mark_Prelude_Name (Slice_Of_Text (spelled + 1), index, items, worklist, worklist_count,
-                         apart);
-  }
+void Emit_Object_Opening (Symbol *symbol, const char *suffix, Linkage linkage) {
+  Emit_Object_Named (Arena_Format ("%c%s%s", GLOBAL_SIGIL, Spell_Symbol (symbol), suffix),
+                     linkage);
 }
 
-void Note_Module_References (const Slice_Chain *dormant,
-                             Runtime_Prelude_Item *items,
-                             u32 *worklist, u32 *worklist_count) {
-  Module_Emitter_State *module = &cg->module;
-  Slice                 name;
-  for (size_t *at = &module->references_noted;
-       Next_Global_Name (module->text.text, module->text.length, at, &name); ) {
-    size_t where   = (size_t) (name.data - module->text.text);
-    bool   library = module->library_zone_begin and
-                     where >= module->library_zone_begin and
-                     (not module->library_zone_end or
-                      where < module->library_zone_end);
-    u32   *noted   = Name_Index_Find_Exact (&module->referenced_names, name);
-    if (not noted) {
-      noted = Name_Index_Slot_With (&module->referenced_names,
-                                    Arena_Duplicate_Slice (name), 0,
-                                    Slices_Equal);
-      if (dormant)
-        Mark_Prelude_Name (name, dormant, items, worklist, worklist_count,
-                           false);
-    }
-    *noted |= library ? REFERENCED_BY_LIBRARY : REFERENCED_BY_PROGRAM;
-  }
-  module->references_noted = module->text.length;
-  for (; dormant and module->required_names_noted < module->required_names.count;
-       module->required_names_noted++)
-    Mark_Prelude_Name (module->required_names.items[module->required_names_noted], dormant,
-                       items, worklist, worklist_count, false);
+void Emit_Object_Named (const char *spelled, Linkage linkage) {
+  Item_Open (Slice_Of_Text (spelled + 1), Linkages[linkage].facts, "");
+  Emit ("%s = %s", spelled, Linkages[linkage].spelling);
 }
 
-bool Module_Line_Defines_Global (const char *line, size_t length) {
-  if (line[0] != '@') return false;
-  const char *equals = memchr (line, '=', length);
-  if (not equals) return false;
-  size_t at = (size_t) (equals - line) + 1;
-  while (at < length and line[at] == ' ') at++;
-  return not Line_Begins_With (line + at, length - at, "external ");
+void Emit_External_Table (const char *spelled) {
+  Emit_Declaration (spelled + 1, "%s = external constant ptr\n", spelled);
 }
 
-void Collect_Module_Defined_Names (const char *module, size_t length,
-                                   Name_Index *names) {
-  size_t position = 0;
-  while (position < length) {
-    const char *line        = module + position;
-    const char *newline     = memchr (line, '\n', length - position);
-    size_t      line_length = newline ? (size_t) (newline - line) + 1
-                                      : length - position;
-    if (Line_Begins_With (line, line_length, "define") or
-        Module_Line_Defines_Global (line, line_length)) {
-      Slice name = Get_Global_Name (line, line_length);
-      if (name.data) Name_Index_Insert_Exact (names, name, (u32) position);
-    }
-    position += line_length;
-  }
+Item_Side Side_Written_To () {
+  return cg->ir.output == &cg->module.prelude ? ITEM_IN_THE_PRELUDE : ITEM_IN_THE_MODULE;
 }
 
-Slice Leading_Type (const char *text) {
-  while (*text == ' ') text++;
-  const char *end = text;
-  for (int depth = 0; *end and (depth or not strchr (" ,)", *end)); end++)
-    depth += (strchr ("{[<(", *end) != NULL) - (strchr ("}]>)", *end) != NULL);
-  return (Slice){ text, (u32) (end - text) };
+void Item_Open (Slice name, u8 facts, const char *profile) {
+  Open_Item_On (Side_Written_To (), name, facts, profile);
 }
 
-Slice Trailing_Type (const char *text, const char *end) {
-  while (end > text and end[-1] == ' ') end--;
-  const char *start = end;
-  for (int depth = 0; start > text and (depth or start[-1] != ' '); start--)
-    depth += (strchr ("}]>)", start[-1]) != NULL) - (strchr ("{[<(", start[-1]) != NULL);
-  return (Slice){ start, (u32) (end - start) };
+void Item_Close () {
+  Close_Item_On (Side_Written_To ());
 }
 
-const char *Spell_Definition_Profile (const char *line) {
-  const char *lowered = Spell_Target_Words (Arena_Format ("%.*s", (int) strcspn (line, "\n"),
-                                                          line), Target_Pointer_Bits ());
-  const char *name    = strchr (lowered, '@');
-  const char *after   = name ? lowered + Scan_Global_Name (lowered, strlen (lowered),
-                                                           (size_t) (name - lowered) + 1) : NULL;
-  if (not after) return "";
-  if (lowered[0] == '@') {
-    const char *kind = strstr (after, " global ") ?: strstr (after, " constant ");
-    Slice       type = kind ? Leading_Type (strchr (kind + 1, ' ')) : Empty_Slice;
-    return Arena_Format ("%.*s", (int) type.length, type.data);
-  }
-  Slice       result  = Trailing_Type (lowered, name);
-  Text_Buffer profile = { 0 };
-  Buffer_Printf (&profile, "%.*s (", (int) result.length, result.data);
-  int         depth   = 0;
-  const char *segment = after + 1;
-  for (const char *at = segment; *after == '(' and *at; at++) {
-    depth += (strchr ("{[<(", *at) != NULL) - (strchr ("}]>)", *at) != NULL);
-    if (depth >= 0 and (depth > 0 or *at != ',')) continue;
-    Slice type = Leading_Type (segment);
-    if (type.length)
-      Buffer_Printf (&profile, "%s%.*s", segment == after + 1 ? "" : ", ", (int) type.length,
-                     type.data);
-    if (depth < 0) break;
-    segment = at + 1;
-  }
-  Buffer_Append_Text (&profile, ")");
-  const char *spelled = Arena_Format ("%s", profile.Data);
-  Buffer_Free (&profile);
+void Prelude_Item_Open (const char *name, u8 facts) {
+  Open_Item_On (ITEM_IN_THE_PRELUDE, Slice_Of_Text (name), facts, "");
+}
+
+void Prelude_Reference (const char *name) {
+  Note_Reference_On (ITEM_IN_THE_PRELUDE, Slice_Of_Text (name));
+}
+
+void Closed_Item_Ends_Here () {
+  Item_Side     side = Side_Written_To ();
+  Emitted_Item *item = &cg->module.items.items[cg->module.closed_item[side] - 1];
+  item->length       = Item_Side_Length (side) - item->at;
+}
+
+void Note_Reference (Slice name) {
+  Note_Reference_On (Side_Written_To (), name);
+}
+
+const char *Global (const char *name) {
+  const char *spelled = Arena_Format ("%c%s", GLOBAL_SIGIL, name);
+  Note_Reference (Slice_Of_Text (spelled + 1));
   return spelled;
 }
 
-void Check_Runtime_Replacement (const Runtime_Prelude_Item *runtime, const char *replacement) {
-  Slice name = runtime->defined_name;
+const char *Global_Of (Slice name) {
+  return Global (Arena_Format ("%.*s", (int) name.length, name.data));
+}
+
+const char *Elaboration_Flag_Of (Slice mangled) {
+  return Global (Arena_Format ("%.*s.elab", (int) mangled.length, mangled.data));
+}
+
+const char *Global_Of_Symbol (Symbol *symbol, const char *suffix) {
+  return Global (Arena_Format ("%s%s", Spell_Symbol (symbol), suffix));
+}
+
+Slice Next_Listed_Name (const char **list) {
+  const char *name = *list + strspn (*list, " @");
+  size_t      size = strcspn (name, " ");
+  *list = name + size;
+  return (Slice){ name, (u32) size };
+}
+
+void Emit_Runtime_Rows (const Runtime_Row *rows) {
+  Output_Buffer *resumed = cg->ir.output;
+  bool           lazily  = resumed != &cg->module.prelude;
+  cg->ir.output = &cg->module.prelude;
+  for (; rows and rows->text; rows++) {
+    if (not (rows->facts & ITEM_CONTINUES))
+      Item_Open (rows->name ? Slice_Of_Text (rows->name) : Empty_Slice, rows->facts,
+                 rows->profile);
+    Slice name;
+    for (const char *list = rows->references; (name = Next_Listed_Name (&list)).length; )
+      Note_Reference (Target_Word_Spelled (name)
+                        ? Slice_Of_Text (Target_Unwind_Model ()->personality) : name);
+    if (lazily) Output_Write (&cg->module.prelude, rows->text, strlen (rows->text));
+    else        Emit_Verbatim (rows->text);
+    if (not rows->name and not (rows->facts & ITEM_CONTINUES)) Item_Close ();
+  }
+  if (lazily) Item_Close ();
+  cg->ir.output = resumed;
+}
+
+const Runtime_Row *Lower_Runtime_Rows (const Runtime_Row *rows, u32 word_bits) {
+  u32 count = 0;
+  while (rows[count].text) count++;
+  Runtime_Row *lowered = Arena_Allocate ((count + 1) * sizeof *lowered);
+  for (u32 i = 0; i <= count; i++) {
+    lowered[i] = rows[i];
+    if (rows[i].text) lowered[i].text = Spell_Target_Words (rows[i].text, word_bits);
+  }
+  return lowered;
+}
+
+const char *Spell_Runtime_Rows (const Runtime_Row *rows) {
+  Text_Buffer text = { 0 };
+  for (; rows and rows->text; rows++) Buffer_Append_Text (&text, rows->text);
+  const char *spelled = Arena_Format ("%s", text.Data ? text.Data : "");
+  Buffer_Free (&text);
+  return spelled;
+}
+
+Item_Graph Graph_Of_Items (Emitted_Item *items, u32 count, Emitted_Reference *references,
+                           u32 reference_count) {
+  Item_Graph graph = { .items           = items,
+                       .count           = count,
+                       .first_reference = Arena_Allocate ((count + 3) * sizeof (u32)),
+                       .references      = Arena_Allocate ((reference_count + 1)
+                                                          * sizeof *references),
+                       .worklist        = Arena_Allocate ((count + 1) * sizeof (u32)),
+                       .lent            = Arena_Allocate (count + 1) };
+  u32 *first = graph.first_reference;
+  memset (first, 0, (count + 3) * sizeof (u32));
+  for (u32 i = 0; i < count; i++) Slice_Chain_Append (&graph.names, items[i].name);
+  for (u32 i = 0; i < reference_count; i++) first[references[i].item + 2]++;
+  for (u32 i = 2; i < count + 3; i++) first[i] += first[i - 1];
+  for (u32 i = 0; i < reference_count; i++)
+    graph.references[first[references[i].item + 1]++] = references[i];
+  return graph;
+}
+
+void Reach_Item_Named (Item_Graph *graph, Slice name, bool apart) {
+  For_Each_Named (&graph->names, name, item) {
+    bool *seen = apart ? &graph->items[item].apart : &graph->items[item].written;
+    if (Slices_Equal (graph->items[item].name, name) and not *seen) {
+      *seen                            = true;
+      graph->worklist[graph->queued++] = item;
+    }
+  }
+}
+
+void Reach_Items_Referenced (Item_Graph *graph, bool apart) {
+  memset (graph->lent, 0, graph->count + 1);
+  for (u32 taken = 0; taken < graph->queued; taken++) {
+    u32 owner  = graph->worklist[taken] + 1;
+    u32 within = graph->items[owner - 1].within;
+    for (u32 i = graph->first_reference[owner]; i < graph->first_reference[owner + 1]; i++)
+      Reach_Item_Named (graph, graph->references[i].name, apart);
+    if (not within or graph->lent[within]) continue;
+    graph->lent[within] = true;
+    for (u32 i = graph->first_reference[within]; i < graph->first_reference[within + 1]; i++)
+      Reach_Item_Named (graph, graph->references[i].name, apart);
+  }
+}
+
+bool Item_Is_Kept_By_Reference (const Emitted_Item *item, size_t zone_begin, size_t zone_end) {
+  return item->in_the_module ? (item->facts & ITEM_WEAK) and item->at >= zone_begin
+                               and item->at < zone_end
+                             : item->name.length > 0;
+}
+
+const char *Spell_Symbol_Profile (Symbol *symbol) {
+  if (not Is_Subprogram (symbol)) return Spell_Type (To_Representation (symbol->type).type);
+  cg->ir.spelling_a_profile = true;
+  const char *formals       = Spell_Formal_Parameter_List (symbol, false);
+  cg->ir.spelling_a_profile = false;
+  return Arena_Format ("%s %s", Spell_Return_Representation (symbol), formals);
+}
+
+void Check_Runtime_Replacement (const Emitted_Item *runtime) {
+  Slice name = runtime->name;
   for (u32 i = 0; i < cg->module.exported_definitions.count; i++) {
     Symbol *symbol = cg->module.exported_definitions.items[i];
     if (not Slices_Equal (Get_Emitted_Name (symbol), name)) continue;
-    const char *ours   = Spell_Definition_Profile (runtime->line);
-    const char *theirs = Spell_Definition_Profile (replacement);
+    const char *ours   = Spell_Target_Words (runtime->profile, Target_Pointer_Bits ());
+    const char *theirs = Spell_Symbol_Profile (symbol);
     if (strcmp (ours, theirs) != 0)
       Reject_At (symbol->location, "exported name '%.*s' replaces the runtime's definition of "
                                    "that symbol, whose profile is '%s', with one whose profile "
@@ -103379,7 +103602,7 @@ const char *Spell_Target_Word (const Target_Word *word, u32 word_bits) {
       return word->spellings[Target.architecture->unwind_tables
                              == UNWIND_TABLES_ARM_EXCEPTION_INDEX];
     case TARGET_WORD_BY_UNWIND_MODEL:
-      return Target_Unwind_Model ()->personality;
+      return Arena_Format ("%c%s", GLOBAL_SIGIL, Target_Unwind_Model ()->personality);
   }
   return word->spellings[0];
 }
@@ -103404,145 +103627,179 @@ const char *Spell_Target_Words (const char *text, u32 word_bits) {
   return spelled;
 }
 
-void Write_Target_Words (FILE *destination, const char *text, size_t length) {
+size_t Write_Target_Words (FILE *destination, const char *text, size_t length) {
   Output_Clear (&cg->scratch.lowered);
   Lower_Target_Words (&cg->scratch.lowered, text, length, Target_Pointer_Bits ());
-  fwrite (cg->scratch.lowered.text, 1, cg->scratch.lowered.length, destination);
+  return fwrite (cg->scratch.lowered.text, 1, cg->scratch.lowered.length, destination);
 }
 
-void Write_Module_Lines_Reconciled (FILE       *destination,
-                                    const char *text, size_t length,
-                                    Name_Index *defined,
-                                    Name_Index *declared) {
-  size_t position  = 0;
-  size_t unwritten = 0;
-  while (position < length) {
-    const char *line        = text + position;
-    const char *newline     = memchr (line, '\n', length - position);
-    size_t      line_length = newline ? (size_t) (newline - line) + 1 : length - position;
-    bool        drop        = false;
-    if (Line_Begins_With (line, line_length, "declare") or
-        (line[0] == '@' and not Module_Line_Defines_Global (line, line_length))) {
-      Slice name = Get_Global_Name (line, line_length);
-      if (name.data)
-        drop = Name_Index_Find_Exact (defined, name) != NULL or
-               not Name_Index_Insert_Exact (declared, name, 0);
-    }
-    if (drop) {
-      Write_Target_Words (destination, text + unwritten, position - unwritten);
-      unwritten = position + line_length;
-    }
-    position += line_length;
-  }
-  Write_Target_Words (destination, text + unwritten, length - unwritten);
+void Note_Apart_Range (u64 at, u64 length) {
+  File_Range *last = Runtime_Apart.ranges.length
+                     ? (File_Range *) (Runtime_Apart.ranges.text + Runtime_Apart.ranges.length) - 1
+                     : NULL;
+  if (last and last->at + last->length == at) last->length += length;
+  else if (length)
+    Output_Write (&Runtime_Apart.ranges, (const char *) &(File_Range){ at, length },
+                  sizeof (File_Range));
 }
 
-void Write_Module_With_Reachable_Runtime (FILE       *destination,
-                                          const char *prelude,
-                                          size_t      prelude_length,
-                                          const char *module,
-                                          size_t      module_length,
-                                          size_t      zone_begin,
-                                          size_t      zone_end,
-                                          const char *roots,
-                                          size_t      roots_length,
-                                          Name_Index *referenced) {
-  if (not prelude) prelude_length = 0;
-  if (not module)  module_length  = zone_begin = zone_end = 0;
+void ALI_Write_Runtime_Apart (FILE *out) {
+  if (not Runtime_Apart.kept) return;
+  const File_Range *ranges = (const File_Range *) Runtime_Apart.ranges.text;
+  for (u32 i = 0; i < Runtime_Apart.ranges.length / sizeof *ranges; i++)
+    fprintf (out, "RA T %llu %llu\n", (unsigned long long) ranges[i].at,
+             (unsigned long long) ranges[i].length);
+  for (u32 f = 0; f < Count_Of (Runtime_Apart_Lists); f++)
+    for (const char *named = Runtime_Apart_Lists[f].names->text;
+         named < Runtime_Apart_Lists[f].names->text + Runtime_Apart_Lists[f].names->length;
+         named += strlen (named) + 1)
+      fprintf (out, "RA %s %s\n", Runtime_Apart_Lists[f].tag, named);
+}
 
-  u32 count = 0, capacity = 0;
-  Runtime_Prelude_Item *items =
-    Partition_Runtime_Prelude (prelude, prelude_length, false,
-                               NULL, &count, &capacity);
-  u32 prelude_count = count;
-  items = Partition_Runtime_Prelude (module + zone_begin,
-                                     zone_end - zone_begin, true,
-                                     items, &count, &capacity);
-  Slice_Chain index = Find_Prelude_Index (items, count);
+bool ALI_Take_Runtime_Apart (void *context, char **field, u32 count) {
+  bool          *matches = context;
+  ALI_Line_Kind  kind    = ALI_Line_Kind_Of (field[0]);
+  if (kind == ALI_LINE_V or kind == ALI_LINE_T) return *matches = ALI_Record_Matches (field, count);
+  if (kind != ALI_LINE_RA or count < 3) return true;
+  if (count > 3) Note_Apart_Range (strtoull (field[2], NULL, 10), strtoull (field[3], NULL, 10));
+  for (u32 f = 0; count == 3 and f < Count_Of (Runtime_Apart_Lists); f++)
+    if (strcmp (field[1], Runtime_Apart_Lists[f].tag) == 0)
+      Output_Write (Runtime_Apart_Lists[f].names, field[2], strlen (field[2]) + 1);
+  return true;
+}
 
-  u32 *worklist = count ? Arena_Allocate (count * sizeof *worklist) : NULL;
-  u32  queued   = 0, taken = 0;
+bool Runtime_Apart_Facts_Of (const char *ir_path) {
+  if (Runtime_Apart.path and strcmp (Runtime_Apart.path, ir_path) == 0)
+    return Runtime_Apart.ranges.length > 0;
+  char  *ali_path = ALI_Path_For_Output (ir_path);
+  size_t size     = 0;
+  char  *text     = Read_File (ali_path, &size);
+  bool   matches  = false;
+  free (ali_path);
+  free (Runtime_Apart.path);
+  Runtime_Apart.path = Format_Alloc ("%s", ir_path);
+  Output_Clear (&Runtime_Apart.ranges);
+  for (u32 f = 0; f < Count_Of (Runtime_Apart_Lists); f++)
+    Output_Clear (Runtime_Apart_Lists[f].names);
+  if (text) Scan_Word_Lines (text, size, ALI_Take_Runtime_Apart, &matches);
+  free (text);
+  return matches and Runtime_Apart.ranges.length > 0;
+}
 
+int Compare_Items_By_Place (const void *left, const void *right) {
+  const Emitted_Item *one = *(const Emitted_Item *const *) left;
+  const Emitted_Item *two = *(const Emitted_Item *const *) right;
+  if (one->in_the_module != two->in_the_module) return one->in_the_module ? 1 : -1;
+  if (one->at != two->at) return one->at < two->at ? -1 : 1;
+  return one < two ? -1 : one > two;
+}
+
+void Write_Module_With_Reachable_Runtime (FILE *destination, size_t zone_begin,
+                                          size_t zone_end) {
+  Emitted_Item *items = cg->module.items.items;
+  u32           count = cg->module.items.count;
+  Item_Graph    graph = Graph_Of_Items (items, count, cg->module.references.items,
+                                        cg->module.references.count);
   for (u32 i = 0; i < count; i++)
-    if (not items[i].defined_name.data) {
-      items[i].written   = true;
-      worklist[queued++] = i;
+    if (not Item_Is_Kept_By_Reference (&items[i], zone_begin, zone_end)) {
+      items[i].written               = true;
+      graph.worklist[graph.queued++] = i;
     }
+  for (u32 i = graph.first_reference[0]; i < graph.first_reference[1]; i++)
+    Reach_Item_Named (&graph, graph.references[i].name, false);
+  for (u32 i = 0; i < cg->module.required_names.count; i++)
+    Reach_Item_Named (&graph, cg->module.required_names.items[i], false);
+  Reach_Items_Referenced (&graph, false);
 
-  u32 roots_by = zone_begin < zone_end ? REFERENCED_BY_PROGRAM : ~0u;
-  for (u32 i = 0; i < referenced->capacity; i++)
-    if (referenced->entries[i].name.data and referenced->entries[i].value & roots_by)
-      Mark_Prelude_Name (referenced->entries[i].name, &index, items, worklist, &queued, false);
-  if (roots_length)
-    Mark_Prelude_Items_Referenced (roots, roots_length, &index, items,
-                                   worklist, &queued, false);
-  while (taken < queued) {
-    u32 item = worklist[taken++];
-    Mark_Prelude_Items_Referenced (items[item].text, items[item].length,
-                                   &index, items, worklist, &queued, false);
-  }
-
-  Name_Index defined = { 0 };
-  Collect_Module_Defined_Names (module, module_length, &defined);
-  for (u32 i = 0; i < prelude_count; i++)
-    if (items[i].defined_name.data and
-        Name_Index_Find_Exact (&defined, items[i].defined_name)) {
+  Name_Index defined = { 0 }, declared = { 0 };
+  for (u32 i = 0; i < count; i++)
+    if (items[i].in_the_module and items[i].written and items[i].facts & ITEM_DEFINES
+        and items[i].name.length)
+      Name_Index_Insert_Exact (&defined, items[i].name, i);
+  for (u32 i = 0; i < count; i++)
+    if (not items[i].in_the_module and items[i].written and items[i].name.length
+        and Name_Index_Find_Exact (&defined, items[i].name)) {
       items[i].written = false;
-      if (items[i].defines)
-        Check_Runtime_Replacement (&items[i],
-                                   module + *Name_Index_Find_Exact (&defined,
-                                                                    items[i].defined_name));
+      if (items[i].facts & ITEM_DEFINES) Check_Runtime_Replacement (&items[i]);
     }
 
-  Name_Index declared = { 0 };
-  for (u32 i = 0; i < prelude_count; i++)
-    if (items[i].written) {
-      const char *idle = Idle_Text_Of (&items[i], &index, items);
-      Write_Target_Words (destination, idle ? idle : items[i].text,
-                          idle ? strlen (idle) : items[i].length);
-      if (items[i].defined_name.data)
-        Name_Index_Insert_Exact (&declared, items[i].defined_name, 0);
+  graph.queued = 0;
+  for (u32 i = 0; i < count; i++)
+    if (not items[i].in_the_module and items[i].written
+        and (items[i].apart = Runtime_Apart_Item (&items[i])))
+      graph.worklist[graph.queued++] = i;
+  bool stands_apart = graph.queued > 0;
+  Reach_Items_Referenced (&graph, true);
+
+  long written = ftell (destination);
+  free (Runtime_Apart.path);
+  Runtime_Apart.path = Format_Alloc ("%s", cg->module.destination_path);
+  Output_Clear (&Runtime_Apart.ranges);
+  for (u32 f = 0; f < Count_Of (Runtime_Apart_Lists); f++)
+    Output_Clear (Runtime_Apart_Lists[f].names);
+  stands_apart = stands_apart and written >= 0;
+  const Emitted_Item **order = Arena_Allocate ((count + 1) * sizeof *order);
+  for (u32 i = 0; i < count; i++) order[i] = &items[i];
+  qsort (order, count, sizeof *order, Compare_Items_By_Place);
+  for (u32 side = 0, i = 0; side < 2; side++) {
+    const Output_Buffer *buffer = side ? &cg->module.text : &cg->module.prelude;
+    size_t               cursor = 0;
+    for (; i <= count; i++) {
+      const Emitted_Item *item  = i < count and order[i]->in_the_module == side ? order[i] : NULL;
+      size_t              until = item ? item->at : buffer->length;
+      size_t between = Write_Target_Words (destination, buffer->text + cursor, until - cursor);
+      if (stands_apart and not side) Note_Apart_Range ((u64) written, between);
+      written += (long) between;
+      if (not item) break;
+      cursor = item->at + item->length;
+      bool names = item->name.length > 0;
+      bool keep  = item->written;
+      if (keep and names and not side) Name_Index_Insert_Exact (&declared, item->name, 0);
+      if (keep and names and side and not (item->facts & ITEM_DEFINES))
+        keep = not Name_Index_Find_Exact (&defined, item->name)
+               and Name_Index_Insert_Exact (&declared, item->name, 0);
+      if (not keep) continue;
+      const char *idle   = Idle_Text_Of (&graph, item);
+      const char *text   = idle ? idle : buffer->text + item->at;
+      size_t      length = idle ? strlen (idle) : item->length;
+      size_t      taken  = Write_Target_Words (destination, text, length);
+      written += (long) taken;
+      if (not stands_apart or side or not item->apart) continue;
+      Note_Apart_Range ((u64) written - taken, taken);
+      if (not names) continue;
+      Output_Buffer *named = not (item->facts & ITEM_DEFINES) ? &Runtime_Apart.declared
+                           : Runtime_Apart_Item (item)        ? &Runtime_Apart.chosen
+                                                              : &Runtime_Apart.defined;
+      Output_Write (named, item->name.data, item->name.length);
+      Output_Write (named, "", 1);
     }
-  fputs (Runtime_Prelude_End, destination);
-  if (zone_begin)
-    Write_Module_Lines_Reconciled (destination, module, zone_begin,
-                                   &defined, &declared);
-  for (u32 i = prelude_count; i < count; i++)
-    if (items[i].written)
-      Write_Module_Lines_Reconciled (destination, items[i].text,
-                                     items[i].length, &defined, &declared);
-  if (module_length > zone_end)
-    Write_Module_Lines_Reconciled (destination, module + zone_end,
-                                   module_length - zone_end, &defined,
-                                   &declared);
+    if (not side) written += fprintf (destination, "%s", Runtime_Prelude_End);
+  }
 }
 
 bool Module_Is_The_Whole_Program (void) {
   return cg->module.sees_the_whole_program and Listed_Native_Module_Count == 0;
 }
 
-bool Prelude_Name_Is_Written (Slice name, const Slice_Chain *index,
-                              const Runtime_Prelude_Item *items) {
-  For_Each_Named (index, name, item)
-    if (items[item].written and Slices_Equal (items[item].defined_name, name)) return true;
+bool Item_Named_Is_Written (const Item_Graph *graph, Slice name) {
+  For_Each_Named (&graph->names, name, item)
+    if (graph->items[item].written and Slices_Equal (graph->items[item].name, name)) return true;
   return false;
 }
 
-const char *Idle_Text_Of (const Runtime_Prelude_Item *item, const Slice_Chain *index,
-                          const Runtime_Prelude_Item *items) {
-  for (u32 i = 0; Module_Is_The_Whole_Program () and i < Count_Of (Runtime_Idle_Routines); i++)
-    if (Slices_Equal (item->defined_name, Slice_Of_Text (Runtime_Idle_Routines[i].routine)))
-      return Prelude_Name_Is_Written (Slice_Of_Text (Runtime_Idle_Routines[i].asker), index, items)
+const char *Idle_Text_Of (const Item_Graph *graph, const Emitted_Item *item) {
+  for (u32 i = 0; not item->in_the_module and Module_Is_The_Whole_Program ()
+                  and i < Count_Of (Runtime_Idle_Routines); i++)
+    if (Slices_Equal (item->name, Slice_Of_Text (Runtime_Idle_Routines[i].routine)))
+      return Item_Named_Is_Written (graph, Slice_Of_Text (Runtime_Idle_Routines[i].asker))
              ? NULL : Runtime_Idle_Routines[i].idle_text;
   return NULL;
 }
 
-bool Runtime_Apart_Item (const Runtime_Prelude_Item *item) {
-  Slice name = item->defined_name;
-  return item->linkonce and
-         (Compiler_Support_Named (name) or
-          (In_Runtime_Namespace (name) and
-           (item->noinline or item->labels >= RUNTIME_APART_LABELS)));
+bool Runtime_Apart_Item (const Emitted_Item *item) {
+  return (item->facts & RUNTIME_KIND_ROUTINE) == RUNTIME_KIND_ROUTINE and
+         (Compiler_Support_Named (item->name) or
+          (In_Runtime_Namespace (item->name) and item->facts & ITEM_APART));
 }
 
 bool Compiler_Support_Named (Slice name) {
@@ -103556,50 +103813,15 @@ bool Compiler_Support_Named (Slice name) {
   return false;
 }
 
-void Runtime_Apart_Gather (const char *text, size_t length,
-                           Output_Buffer *apart) {
-  u32 count = 0, capacity = 0, queued = 0, taken = 0;
-  Runtime_Prelude_Item *items =
-    Partition_Runtime_Prelude (text, length, false, NULL, &count, &capacity);
-  Slice_Chain index    = Find_Prelude_Index (items, count);
-  u32        *worklist = Arena_Allocate ((count + 1) * sizeof *worklist);
-  for (u32 i = 0; i < count; i++)
-    if ((items[i].apart = Runtime_Apart_Item (&items[i])))
-      worklist[queued++] = i;
-  while (taken < queued) {
-    u32 item = worklist[taken++];
-    Mark_Prelude_Items_Referenced (items[item].text, items[item].length,
-                                   &index, items, worklist, &queued, true);
-  }
-  for (u32 i = 0; queued and i < count; i++) {
-    const char *at     = items[i].text;
-    bool        chosen = items[i].apart and Runtime_Apart_Item (&items[i]);
-    size_t      lead   = chosen ? (size_t) (items[i].line - at) : 0;
-    if (chosen) {
-      Output_Write (apart, at, lead);
-      Output_Write (apart, "define weak_odr ", 16);
-      lead += strlen ("define linkonce_odr ");
-    }
-    if (items[i].apart or not items[i].defined_name.data)
-      Output_Write (apart, at + lead, items[i].length - lead);
-  }
-}
-
-const char *Spell_Elaboration_Roots (size_t *length) {
+void Note_Elaboration_Roots () {
   Compute_Elaboration_Order ();
-  u32         order_count = Elaboration_Order_Length ();
-  Text_Buffer roots       = { 0 };
+  u32 order_count = Elaboration_Order_Length ();
   for (u32 i = 0; i < order_count; i++) {
     Slice call = Spell_Elaboration_Call (i);
     if (call.length)
-      Buffer_Printf (&roots, " @%.*s___elab\n", (int) call.length, call.data);
+      Vector_Push (cg->module.required_names,
+                   Slice_Of_Text (Arena_Format ("%.*s___elab", (int) call.length, call.data)));
   }
-  char *spelled = Arena_Allocate (roots.Length + 1);
-  if (roots.Length) memcpy (spelled, roots.Data, roots.Length);
-  spelled[roots.Length] = '\0';
-  *length               = roots.Length;
-  Buffer_Free (&roots);
-  return spelled;
 }
 
 void Report_Stranded_Library_Elaborations () {
@@ -103638,17 +103860,9 @@ void Code_Generator_Finish () {
     zone_begin = cg->module.library_zone_begin;
     zone_end   = cg->module.library_zone_end;
   }
-  size_t      roots_length = 0;
-  const char *roots        = Spell_Elaboration_Roots (&roots_length);
-  if (cg->module.dynamic_library_roots) {
-    roots        = Arena_Format ("%s%s", roots, cg->module.dynamic_library_roots);
-    roots_length = strlen (roots);
-  }
-  Note_Module_References (NULL, NULL, NULL, NULL);
-  Write_Module_With_Reachable_Runtime (
-    cg->module.destination, cg->module.prelude.text, cg->module.prelude.length,
-    cg->module.text.text, cg->module.text.length, zone_begin, zone_end,
-    roots, roots_length, &cg->module.referenced_names);
+  Item_Close ();
+  Note_Elaboration_Roots ();
+  Write_Module_With_Reachable_Runtime (cg->module.destination, zone_begin, zone_end);
 
   if (cg->debug.info) Debug_Write_Metadata ();
   Flush_Module_Metadata ();
@@ -103685,16 +103899,15 @@ void Spell_Linux_Kernel_Parts (Runtime_Profile *profile) {
   const Linux_Kernel_Interface *kernel = Target_Linux_Kernel ();
   profile->system_calls = Linux_System_Calls_Text ();
   profile->clock        = kernel->long_bits == Width_64 ? NULL : Runtime_Kernel_Clock_Text;
-  profile->memory       = Spell_Target_Words (Runtime_Kernel_Memory_Text, kernel->long_bits);
+  profile->memory       = Lower_Runtime_Rows (Runtime_Kernel_Memory_Text, kernel->long_bits);
 }
 
 void Emit_Runtime_Group (u8 group, const Runtime_Profile *profile) {
   for (u32 i = 0; i < Count_Of (Runtime_Helpers); i++) {
     const Runtime_Helper *helper = &Runtime_Helpers[i];
-    const char           *text   = helper->text ? helper->text : profile->parts[helper->part];
     if (helper->group != group) continue;
     if (helper->emit) helper->emit ();
-    else if (text)    Emit_Verbatim (text);
+    else Emit_Runtime_Rows (helper->text ? helper->text : profile->parts[helper->part]);
     if (helper->epilogue != RUNTIME_EPILOGUE_NONE)
       Emit_Void_Function_Epilogue (helper->epilogue == RUNTIME_EPILOGUE_BRANCH);
   }
@@ -103787,13 +104000,7 @@ void Lower_Compilation_Unit (Node *node) {
   }
   cg->module.pending_extern_symbols.count = 0;
 
-  if (cg->module.string_const_size > 0) {
-    Emit ("\n; String constants\n");
-    Output_Write (cg->ir.output, cg->module.string_const_buffer,
-                  cg->module.string_const_size);
-    Emit ("\n");
-    cg->module.string_const_size = 0;
-  }
+  Flush_String_Constants (true);
 
   if (unit and unit->kind == NK_PROCEDURE_BODY and unit->symbol
       and unit->symbol->kind == SYMBOL_PROCEDURE
@@ -103806,20 +104013,38 @@ void Lower_Compilation_Unit (Node *node) {
   }
 }
 
+Slice Mangled_Name_Less_Its_Serial (Slice mangled) {
+  size_t end = mangled.length;
+  while (end > 0 and mangled.data[end - 1] >= '0' and mangled.data[end - 1] <= '9') end--;
+  if (end < 2 or end == mangled.length or mangled.data[end - 1] != 's'
+      or mangled.data[end - 2] != '_')
+    return mangled;
+  return (Slice){ .data = mangled.data, .length = end - 2 };
+}
+
 void Apply_Published_Frame_Layout_Entry (Symbol *unit_symbol, Catalog_Entry *entry) {
   if (not unit_symbol or not unit_symbol->scope) return;
   if (not entry or entry->frame_slots.count == 0) return;
   Scope *scope = unit_symbol->scope;
-  For_Each_Frame_Symbol (scope, symbol) {
-    if (not symbol) continue;
-    Slice mangled = Symbol_Mangle_Name (symbol);
-    for (u32 i = 0; i < entry->frame_slots.count; i++)
-      if (Slices_Match (entry->frame_slots.items[i].name, mangled)) {
+  bool  *taken = Arena_Allocate (entry->frame_slots.count * sizeof (bool));
+  memset (taken, 0, entry->frame_slots.count * sizeof (bool));
+  for (u32 by_stem = 0; by_stem < 2; by_stem++)
+    For_Each_Frame_Symbol (scope, symbol) {
+      if (not symbol or symbol->frame_offset_assigned) continue;
+      Slice mangled = Symbol_Mangle_Name (symbol);
+      if (by_stem) mangled = Mangled_Name_Less_Its_Serial (mangled);
+      for (u32 i = 0; i < entry->frame_slots.count; i++) {
+        Slice recorded = entry->frame_slots.items[i].name;
+        if ((by_stem and taken[i])
+            or not Slices_Match (by_stem ? Mangled_Name_Less_Its_Serial (recorded) : recorded,
+                                 mangled))
+          continue;
         symbol->frame_offset          = entry->frame_slots.items[i].offset;
         symbol->frame_offset_assigned = true;
+        taken[i]                      = true;
         break;
       }
-  }
+    }
   if (entry->frame_size > 0) scope->frame_size = entry->frame_size;
 
   scope->frame_layout_from_library = true;
@@ -104693,6 +104918,7 @@ void ALI_Write (FILE *out, ALI_Info *ali) {
     ALI_Write_Restriction_Usage (out, ALI_LINE_RS, &Partition_Configured.imposed);
   ALI_Write_Restriction_Usage (out, ALI_LINE_RV, &Partition_Configured.used);
   ALI_Write_Tagged_Demand (out);
+  ALI_Write_Runtime_Apart (out);
   ALI_Write_Tag_Layouts (out);
   ALI_Write_Fact_Uses (out, ali);
 
@@ -110457,7 +110683,9 @@ void Load_Library_Unit_Source (Slice name, Unit_Source given) {
           if (exported and exported->type and
               Slices_Match (exported->name, S("ADDRESS"))) {
             Copy_Geometry (exported->type, Semantics->type_address);
-            Set_Integer_Bounds (exported->type, INT64_MIN, INT64_MAX);
+            Set_Integer_Bounds (exported->type,
+                                Bound_Of (Semantics->type_address, BOUND_LOW)->integer_value,
+                                Bound_Of (Semantics->type_address, BOUND_HIGH)->integer_value);
             if (not Semantics->type_address->base_type and
                 exported->type != Semantics->type_address)
               Semantics->type_address->base_type = exported->type;
@@ -111813,6 +112041,7 @@ void Compile_Pass (const char *const   *input_paths,
 
   cg                               = Arena_Allocate (sizeof (Code_Generator));
   cg->module.destination           = module.stream;
+  cg->module.destination_path      = output_path;
   cg->ir.output                    = &cg->module.text;
   cg->ir.temp_id                   = NO_REGISTER + 1;
   cg->ir.label_id                  = 1;
@@ -111888,8 +112117,10 @@ void Compile_Pass (const char *const   *input_paths,
 
   bool        kept      = output_path and output_kind == COMPILE_OUTPUT_KEPT;
   char       *ali_path  = kept ? ALI_Path_For_Output (output_path) : NULL;
+  Runtime_Apart.kept    = kept;
   const char *unwritten = Error_Count > 0 ? NULL
                         : Publish_Compilation (&module, ali_path, &table, unit_count);
+  Runtime_Apart.kept    = false;
   Artifact_Abandon (&module);
   if (unwritten)
     Report_Driver_Error ("cannot write '%s': %s", unwritten, strerror (errno));
@@ -112367,7 +112598,8 @@ void Write_Key_Departure (Text_Buffer *out, const Parameter_Info *formal,
     Buffer_Append_Text (out, ".PARTITION then\n    raise STANDARD.CONSTRAINT_ERROR;\n"
                              "  end if;\n");
   }
-  Buffer_Append_Text (out, "  STANDARD.NATURAL'OUTPUT (" REMOTE_CALL_PARAMS "'ACCESS, ");
+  Buffer_Append_Text (out, "  " REMOTE_SUPPORT_UNIT ".OBJECT_KEY'OUTPUT (" REMOTE_CALL_PARAMS
+                           "'ACCESS, ");
   Buffer_Append_Upper (out, formal->name);
   Buffer_Append_Text (out, ".KEY);\n");
 }
@@ -113083,7 +113315,7 @@ char *Write_Objects_Unit (const Surveyed_Unit *unit, u32 ordinal) {
     "  function EXPORTED (FROM : access " REMOTE_SUPPORT_UNIT ".STREAM) return REFERENCE;\n"
     "  type STUB is new %s with record\n"
     "    PARTITION    : STANDARD.INTEGER;\n"
-    "    KEY          : STANDARD.NATURAL;\n"
+    "    KEY          : " REMOTE_SUPPORT_UNIT ".OBJECT_KEY;\n"
     "    ASYNCHRONOUS : STANDARD.BOOLEAN;\n"
     "  end record;\n%s"
     "end %s;\n",
@@ -113098,7 +113330,8 @@ char *Write_Objects_Unit (const Surveyed_Unit *unit, u32 ordinal) {
     "  function TAKE (FROM : access " REMOTE_SUPPORT_UNIT ".STREAM; ROOT : STANDARD.POSITIVE;\n"
     "                 ASYNCHRONOUS : STANDARD.BOOLEAN) return REFERENCE is\n"
     "    PARTITION : constant STANDARD.INTEGER := STANDARD.INTEGER'INPUT (FROM);\n"
-    "    KEY       : constant STANDARD.NATURAL := STANDARD.NATURAL'INPUT (FROM);\n"
+    "    KEY       : constant " REMOTE_SUPPORT_UNIT ".OBJECT_KEY :=\n"
+    "      " REMOTE_SUPPORT_UNIT ".OBJECT_KEY'INPUT (FROM);\n"
     "  begin\n"
     "    if PARTITION = 0 then\n"
     "      return null;\n"
@@ -113854,7 +114087,7 @@ void Binder_Switch_Apply (const char *text) {
 void Buffer_Reserve (Text_Buffer *buffer, size_t extra) {
   size_t wanted = Checked_Sum (buffer->Length, Checked_Sum (extra, 1));
   if (buffer->Data and wanted <= buffer->Capacity) return;
-  buffer->Capacity             = Grown_Capacity (buffer->Capacity, wanted, 256, SIZE_MAX);
+  buffer->Capacity             = Grown_Capacity (buffer->Capacity, wanted, 256, PTRDIFF_MAX);
   buffer->Data                 = Allocated (realloc (buffer->Data, buffer->Capacity));
   buffer->Data[buffer->Length] = '\0';
 }
@@ -116958,7 +117191,7 @@ char *Dap_Backend_In_Directory (const char *directory, const char *name) {
   return NULL;
 }
 
-unsigned Dap_Backend_Version (const char *command) {
+bool Dap_Backend_Runs (const char *command, unsigned *version) {
   Text_Buffer line = {0};
 #ifdef _WIN32
   Buffer_Append_Text (&line, "\"");
@@ -116968,16 +117201,22 @@ unsigned Dap_Backend_Version (const char *command) {
 #ifdef _WIN32
   Buffer_Append_Text (&line, "\"");
 #endif
-  FILE    *child   = line.Data ? popen (line.Data, "r") : NULL;
-  unsigned version = 0;
-  char     text[256];
+  FILE *child = line.Data ? popen (line.Data, "r") : NULL;
+  char  text[256];
+  *version = 0;
   while (child and fgets (text, sizeof text, child)) {
     const char *at = strstr (text, "version ");
-    if (at and version == 0) version = (unsigned) strtoul (at + 8, NULL, 10);
+    if (at and *version == 0) *version = (unsigned) strtoul (at + 8, NULL, 10);
   }
-  if (child) pclose (child);
+  int status = child ? pclose (child) : -1;
   Buffer_Free (&line);
-  return version;
+  return child and not DAP_BACKEND_NEVER_RAN (status);
+}
+
+const char *Dap_Backend_Missing_Advice (void) {
+  return Dap_Backend_That_Never_Ran
+           ? Arena_Format (DAP_BACKEND_NEVER_RAN_FORMAT, Dap_Backend_That_Never_Ran)
+           : DAP_BACKEND_MISSING_ADVICE;
 }
 
 void Dap_Backend_Consider (char **best, unsigned *best_version, char *candidate) {
@@ -116986,7 +117225,12 @@ void Dap_Backend_Consider (char **best, unsigned *best_version, char *candidate)
     free (candidate);
     return;
   }
-  unsigned version = Dap_Backend_Version (candidate);
+  unsigned version = 0;
+  if (not Dap_Backend_Runs (candidate, &version)) {
+    free (Dap_Backend_That_Never_Ran);
+    Dap_Backend_That_Never_Ran = candidate;
+    return;
+  }
   if (not *best or version > *best_version) {
     free (*best);
     *best         = candidate;
@@ -117167,7 +117411,7 @@ int Run_Debug_Adapter (int argc, char *argv[]) {
 
   char *command = Dap_Backend_Command ();
   if (not command)
-    return Dap_Refuse (DAP_BACKEND_MISSING_ADVICE);
+    return Dap_Refuse (Dap_Backend_Missing_Advice ());
 
   int          to_child = -1, from_child = -1;
   Host_Process child    = Dap_Spawn_Backend (command, &to_child, &from_child);
@@ -117612,7 +117856,7 @@ void Repl_Command_Delete (Repl *repl, char *argument) {
 bool Repl_Start_Backend (Repl *repl) {
   char *command = Dap_Backend_Command ();
   if (not command) {
-    fprintf (stderr, "%s.\n", DAP_BACKEND_MISSING_ADVICE);
+    fprintf (stderr, "%s.\n", Dap_Backend_Missing_Advice ());
     return false;
   }
   Host_Process backend = Dap_Spawn_Backend (command, &repl->to_backend, &repl->from_backend);
@@ -120252,7 +120496,22 @@ bool Llvm_C_Api_Bind (Llvm_C_Api *api, void *library, char *reason, size_t reaso
   for (size_t i = 0; i < Count_Of (Llvm_C_Api_Symbols); i++) {
     const char *name = Llvm_C_Api_Symbol_Name (&Llvm_C_Api_Symbols[i]);
     if (Llvm_C_Api_Symbols[i].feature or Host_Library_Symbol (library, name)) continue;
-    snprintf (reason, reason_size, "libLLVM found but lacks %s (too old? need LLVM 17+)", name);
+    if (Llvm_C_Api_Symbols[i].named_for_the_target)
+      snprintf (reason, reason_size,
+                "libLLVM found but it was built without the %s code generator (it lacks %s)",
+                Target.architecture->llvm_backend, name);
+    else
+      snprintf (reason, reason_size, "libLLVM found but lacks %s (too old? need LLVM 17+)", name);
+    Host_Library_Close (library);
+    return false;
+  }
+  unsigned major = 0, minor = 0, patch = 0;
+  void (*version_of) (unsigned *, unsigned *, unsigned *) =
+    (void (*) (unsigned *, unsigned *, unsigned *)) Host_Library_Symbol (library, "LLVMGetVersion");
+  if (version_of) version_of (&major, &minor, &patch);
+  if (major < LLVM_OLDEST_MAJOR) {
+    snprintf (reason, reason_size, "libLLVM found but lacks what LLVM %d has: it is LLVM %u.%u.%u",
+              LLVM_OLDEST_MAJOR, major, minor, patch);
     Host_Library_Close (library);
     return false;
   }
@@ -120341,7 +120600,7 @@ bool Native_Backend_Read_Module (void *context, const char *path, const char *la
       Report_Driver_Error ("IR parse: %s", *message ? *message : "unknown");
     return false;
   }
-  return true;
+  return Native_Backend_Verify (*module, "it was read");
 }
 
 void Native_Backend_Restamp_Thread_Locals (void *module, u32 models, int model) {
@@ -120860,35 +121119,33 @@ bool Runtime_Object_Apart (const Native_Target *host, const char *ir_path, const
       not Native_Backend_Llvm_Api.Buffer_From_Text or
       not Native_Backend_Llvm_Api.Named_Function)
     return true;
-  size_t        size    = 0;
-  char         *ir      = Read_File_Within (ir_path, SIZE_MAX, &size);
-  const char   *program = ir ? strstr (ir, Runtime_Prelude_End) : NULL;
-  Output_Buffer runtime = { 0 };
-  if (program) Runtime_Apart_Gather (ir, (size_t) (program - ir), &runtime);
+  if (not Runtime_Apart_Facts_Of (ir_path)) return true;
+  size_t            size    = 0;
+  char             *ir      = Read_File_Within (ir_path, SIZE_MAX, &size);
+  Output_Buffer     runtime = { 0 };
+  const File_Range *ranges  = (const File_Range *) Runtime_Apart.ranges.text;
+  for (u32 i = 0; ir and i < Runtime_Apart.ranges.length / sizeof *ranges; i++)
+    if (ranges[i].at <= size and ranges[i].length <= size - ranges[i].at)
+      Output_Write (&runtime, ir + ranges[i].at, ranges[i].length);
   free (ir);
   if (not runtime.length) return true;
   Argument_List chosen = { 0 }, owned = { 0 }, kept = { 0 };
   u64           digest = Content_Digest (CONTENT_DIGEST_SEED, runtime.text);
-  for (const char *line = runtime.text, *newline; line; line = newline ? newline + 1 : NULL) {
-    newline = strchr (line, '\n');
-    size_t length   = newline ? (size_t) (newline - line) : strlen (line);
-    bool   declared = Line_Begins_With (line, length, "declare ");
-    if (not declared and not Line_Begins_With (line, length, "define "))
-      continue;
-    Slice name     = Get_Global_Name (line, length);
-    char *named    = Format_Alloc ("%.*s", (int) name.length, name.data);
-    void *function = Native_Backend_Llvm_Api.Named_Function (module, named);
-    bool  defined  = function and
-                     not Native_Backend_Llvm_Api.Is_Declaration (function);
-    int            linkage = defined ? Native_Backend_Llvm_Api.Linkage (function) : 3;
-    bool           weak    = linkage == 2 or linkage == 3;
-    Argument_List *list    = declared  ? (defined and weak ? &kept : NULL)
-      : not weak  ? &owned
-      : Line_Begins_With (line, length, "define weak_odr ") ? &chosen : NULL;
-    if (list) Argument_List_Add (list, named);
-    if (list == &owned) digest = Content_Digest (digest, named);
-    free (named);
-  }
+  const __typeof__ (Runtime_Apart_Lists[0]) *facts = Runtime_Apart_Lists;
+  for (u32 f = 0; f < Count_Of (Runtime_Apart_Lists); f++)
+    for (const char *named = facts[f].names->text;
+         named < facts[f].names->text + facts[f].names->length; named += strlen (named) + 1) {
+      void *function = Native_Backend_Llvm_Api.Named_Function (module, named);
+      bool  defined  = function and
+                       not Native_Backend_Llvm_Api.Is_Declaration (function);
+      int            linkage = defined ? Native_Backend_Llvm_Api.Linkage (function) : 3;
+      bool           weak    = linkage == 2 or linkage == 3;
+      Argument_List *list    = facts[f].declared ? (defined and weak ? &kept : NULL)
+        : not weak       ? &owned
+        : facts[f].apart ? &chosen : NULL;
+      if (list) Argument_List_Add (list, named);
+      if (list == &owned or list == &chosen) digest = Content_Digest (digest, named);
+    }
   char *path      = Backend_Cache_Path (host, "runtime", digest);
   char *companion = Backend_Cache_Companion (exe_path, "runtime");
   bool  present   = Backend_Cache_Take (path, companion), built = true;
@@ -120900,6 +121157,7 @@ bool Runtime_Object_Apart (const Native_Target *host, const char *ir_path, const
     void       *buffer  = Native_Backend_Text_In_Layout (layout, runtime.text, runtime.length,
                                                          "runtime");
     if (not Native_Backend_Llvm_Api.Parse_Ir (context, buffer, &apart, &message)) {
+      Runtime_Apart_Relink (apart, &chosen, true);
       Runtime_Apart_Relink (apart, &owned, false);
       built = present = Rewrite_Thread_Locals (apart, false) and
               Native_Backend_Optimize (apart, NULL, "elim-avail-extern") and
@@ -121114,16 +121372,20 @@ bool Pure_Link_Uses_Elsewhere (void *function, Name_Index *replaced) {
 }
 
 const char *Pure_Platform_Source (void) {
-  return Spell_Target_Words (Arena_Format ("%s%s%s%s", PURE_PLATFORM_SYSTEM_CALLS,
-                                           Pure_Platform_Text, Pure_Heap_Text, Pure_Rounding_Text),
-                             Target_Pointer_Bits ());
+  const Runtime_Row *const texts[] = { PURE_PLATFORM_ROWS };
+  const char              *source  = "";
+  for (u32 i = 0; i < Count_Of (texts); i++)
+    source = Arena_Format ("%s%s", source, Spell_Runtime_Rows (texts[i]));
+  return Spell_Target_Words (source, Target_Pointer_Bits ());
 }
 
-void *Pure_Platform_Parse (void *context) {
+void *Pure_Platform_Parse (void *context, const char *layout) {
   char       *message  = NULL;
   void       *platform = NULL;
   const char *text     = Pure_Platform_Source ();
-  void       *buffer   = Native_Backend_Llvm_Api.Buffer_From_Text (text, strlen (text), "platform");
+  void       *buffer   = layout and *layout
+    ? Native_Backend_Text_In_Layout (layout, text, strlen (text), "platform")
+    : Native_Backend_Llvm_Api.Buffer_From_Text (text, strlen (text), "platform");
   if (not Native_Backend_Llvm_Api.Parse_Ir (context, buffer, &platform, &message))
     return platform;
   Report_Driver_Error ("platform module: %s", message ? message : "unknown");
@@ -121132,28 +121394,28 @@ void *Pure_Platform_Parse (void *context) {
 }
 
 void Pure_Platform_Facts (void *module, Name_Index *provided, Name_Index *used) {
-  const char           *source = Pure_Platform_Source ();
-  Runtime_Prelude_Item *items  = NULL;
-  u32                   count  = 0, capacity = 0, queued = 0;
-  items = Partition_Runtime_Prelude (source, strlen (source), false, items, &count, &capacity);
-  Slice_Chain index    = Find_Prelude_Index (items, count);
-  u32        *worklist = Arena_Allocate ((count + 1) * sizeof *worklist);
-  for (u32 i = 0; i < count; i++) {
-    Slice name = items[i].defined_name;
-    bool  kept = name.data and items[i].defines;
-    for (u32 t = 0; kept and t < Count_Of (Pure_Tasking_Functions); t++)
-      if (Slices_Equal (name, Slice_Of_Text (Pure_Tasking_Functions[t]))) {
-        void *wanted = Native_Backend_Llvm_Api.Named_Function (module, Pure_Tasking_Functions[t]);
-        kept = wanted and not Native_Backend_Llvm_Api.Is_Declaration (wanted);
-      }
-    if (not kept) continue;
-    Name_Index_Insert_Exact (provided, name, items[i].weak);
-    Mark_Prelude_Items_Referenced (items[i].text, items[i].length, &index, items, worklist, &queued,
-                                   false);
-  }
-  for (u32 i = 0; i < count; i++)
-    if (items[i].written and not items[i].defines)
-      Name_Index_Insert_Exact (used, items[i].defined_name, 0);
+  const Runtime_Row *const texts[]  = { PURE_PLATFORM_ROWS };
+  Name_Index               declared = { 0 };
+  for (u32 i = 0; i < Count_Of (texts); i++)
+    for (const Runtime_Row *row = texts[i]; row->text; row++)
+      if (row->name and not (row->facts & ITEM_DEFINES))
+        Name_Index_Insert_Exact (&declared, Slice_Of_Text (row->name), 0);
+  bool kept = false;
+  for (u32 i = 0; i < Count_Of (texts); i++)
+    for (const Runtime_Row *row = texts[i]; row->text; row++) {
+      Slice name = row->name ? Slice_Of_Text (row->name) : Empty_Slice;
+      if (not (row->facts & ITEM_CONTINUES)) kept = name.length and row->facts & ITEM_DEFINES;
+      for (u32 t = 0; kept and name.length and t < Count_Of (Pure_Tasking_Functions); t++)
+        if (Slices_Equal (name, Slice_Of_Text (Pure_Tasking_Functions[t]))) {
+          void *wanted = Native_Backend_Llvm_Api.Named_Function (module, Pure_Tasking_Functions[t]);
+          kept = wanted and not Native_Backend_Llvm_Api.Is_Declaration (wanted);
+        }
+      if (not kept) continue;
+      if (name.length) Name_Index_Insert_Exact (provided, name, (row->facts & ITEM_WEAK) != 0);
+      Slice named;
+      for (const char *list = row->references; (named = Next_Listed_Name (&list)).length; )
+        if (Name_Index_Find_Exact (&declared, named)) Name_Index_Insert_Exact (used, named, 0);
+    }
 }
 
 bool Pure_Platform_Join (void *context, void *module, bool demanded,
@@ -121163,7 +121425,7 @@ bool Pure_Platform_Join (void *context, void *module, bool demanded,
 
 #ifdef PURE_IMPORT_LIBRARY
   for (u32 i = 0; i < Count_Of (Pure_Import_Declarations); i++)
-    Name_Index_Insert_Exact (&provided, Pure_Import_Name (Pure_Import_Declarations[i]), 0);
+    Name_Index_Insert_Exact (&provided, Slice_Of_Text (Pure_Import_Declarations[i]), 0);
 #endif
 
   Name_Index supplied = { 0 };
@@ -121230,7 +121492,8 @@ bool Pure_Platform_Join (void *context, void *module, bool demanded,
        Pure_Platform_Apart (module, &provided, &used)))
     return true;
 #endif
-  void *platform = Pure_Platform_Parse (context);
+  void *platform = Pure_Platform_Parse (context,
+                                        Native_Backend_Llvm_Api.Module_Layout_Text (module));
   if (not platform) return false;
   for (u32 t = 0; t < Count_Of (Pure_Tasking_Functions); t++) {
     void *offered = Native_Backend_Llvm_Api.Named_Function (platform, Pure_Tasking_Functions[t]);
@@ -121292,7 +121555,7 @@ bool Pure_Platform_Object (const Native_Target *host, const char *exe_path,
   bool  present   = Backend_Cache_Take (path, companion);
   if (not present) {
     void *context  = Native_Backend_Llvm_Api.Context_Create ();
-    void *platform = Pure_Platform_Parse (context);
+    void *platform = Pure_Platform_Parse (context, NULL);
     present = platform and Backend_Cache_Build (host, platform, path, companion);
     if (platform) Native_Backend_Llvm_Api.Module_Dispose (platform);
     Native_Backend_Llvm_Api.Context_Dispose (context);
@@ -121568,11 +121831,6 @@ bool Pure_Link_Archive_Symbols (const unsigned char *bytes, size_t size, Name_In
 #endif
 
 #ifdef PURE_IMPORT_LIBRARY
-Slice Pure_Import_Name (const char *declaration) {
-  const char *name = strchr (declaration, '@') + 1;
-  return (Slice){ name, (u32) strcspn (name, " (") };
-}
-
 void Pure_Import_Header (FILE *file, const char *name, size_t size) {
   fprintf (file, "%-16s%-12s%-6s%-6s%-8s%-10zu`\n", name, "0", "0", "0", "644", size);
 }
@@ -121594,7 +121852,7 @@ bool Pure_Import_Library_Write (const char *path) {
   size_t dll   = strlen (PURE_IMPORT_LIBRARY);
   size_t names = 0;
   for (u32 i = 0; i < count; i++)
-    names += 2 * (Pure_Import_Name (Pure_Import_Declarations[i]).length + 1)
+    names += 2 * (Slice_Of_Text (Pure_Import_Declarations[i]).length + 1)
              + sizeof PURE_IMPORT_PREFIX - 1;
   size_t table  = 4 + 8 * (size_t) count + names;
   size_t member = PURE_ARCHIVE_HEADER_BYTES + table + (table & 1);
@@ -121606,7 +121864,7 @@ bool Pure_Import_Library_Write (const char *path) {
   Pure_Import_Big_Endian (file, 2 * count);
   size_t offset = PURE_ARCHIVE_MAGIC_BYTES + member;
   for (u32 i = 0; i < count; i++) {
-    Slice  name = Pure_Import_Name (Pure_Import_Declarations[i]);
+    Slice  name = Slice_Of_Text (Pure_Import_Declarations[i]);
     size_t data = name.length + 1 + dll + 1;
     size_t body = PURE_IMPORT_OBJECT_BYTES + data;
     Pure_Import_Big_Endian (file, (u32) offset);
@@ -121614,13 +121872,13 @@ bool Pure_Import_Library_Write (const char *path) {
     offset += PURE_ARCHIVE_HEADER_BYTES + body + (body & 1);
   }
   for (u32 i = 0; i < count; i++) {
-    Slice name = Pure_Import_Name (Pure_Import_Declarations[i]);
+    Slice name = Slice_Of_Text (Pure_Import_Declarations[i]);
     fprintf (file, "%.*s%c" PURE_IMPORT_PREFIX "%.*s%c", (int) name.length, name.data, 0,
              (int) name.length, name.data, 0);
   }
   if (table & 1) fputc ('\n', file);
   for (u32 i = 0; i < count; i++) {
-    Slice  name = Pure_Import_Name (Pure_Import_Declarations[i]);
+    Slice  name = Slice_Of_Text (Pure_Import_Declarations[i]);
     size_t data = name.length + 1 + dll + 1;
     size_t body = PURE_IMPORT_OBJECT_BYTES + data;
     Pure_Import_Header (file, PURE_IMPORT_LIBRARY "/", body);
@@ -121899,14 +122157,17 @@ const char *Linux_Register_Text (Linux_Register_Source source,
   return "";
 }
 
-const char *Linux_System_Calls_Text (void) {
+const Runtime_Row *Linux_System_Calls_Text (void) {
   const Linux_Kernel_Interface *kernel  = Target_Linux_Kernel ();
   bool                          flagged = kernel->error_convention == LINUX_ERROR_FLAG_REGISTER;
-  Text_Buffer                   text    = { 0 };
-  Buffer_Printf (&text, "; ---- the kernel's system calls, one instruction "
-                        "each, every argument and result a 64-bit word "
-                        "narrowed to the kernel's registers ----\n");
+  Runtime_Row                  *rows    = Arena_Allocate ((LINUX_SYSTEM_CALL_COUNT + 3)
+                                                         * sizeof *rows);
+  rows[0] = (Runtime_Row){ NULL, 0, "", "",
+                           "; ---- the kernel's system calls, one instruction "
+                           "each, every argument and result a 64-bit word "
+                           "narrowed to the kernel's registers ----\n" };
   for (u32 i = 0; i < LINUX_SYSTEM_CALL_COUNT; i++) {
+    Text_Buffer text = { 0 };
     const Linux_Call_Shape *shape = &Linux_Call_Shapes[kernel->register_bits == Width_32
                                                          ? Linux_System_Calls[i].on_32_bit_registers
                                                          : LINUX_CALL_SHAPE_WORDS];
@@ -121943,11 +122204,15 @@ const char *Linux_System_Calls_Text (void) {
                    "  %%r = select i1 %%failed, i64 %%signed, i64 %%unsigned\n"
                    "  ret i64 %%r\n}\n",
                    cell ? "load i64, ptr %result" : "zextPTR iPTR %word to i64");
+    rows[i + 1] = (Runtime_Row){
+      Arena_Format ("__ada_sys_%s", Linux_System_Calls[i].name), RUNTIME_KIND_ROUTINE,
+      "i64 (i64, i64, i64, i64, i64, i64)", "",
+      Spell_Target_Words (Arena_Format ("%s", text.Data), kernel->register_bits) };
+    Buffer_Free (&text);
   }
-  const char *spelled = Spell_Target_Words (Arena_Format ("%s\n", text.Data),
-                                            kernel->register_bits);
-  Buffer_Free (&text);
-  return spelled;
+  rows[LINUX_SYSTEM_CALL_COUNT + 1] = (Runtime_Row){ NULL, 0, "", "", "\n" };
+  rows[LINUX_SYSTEM_CALL_COUNT + 2] = (Runtime_Row) RUNTIME_ROWS_END;
+  return rows;
 }
 
 bool Tool_Named (const char *path, const char *driver) {

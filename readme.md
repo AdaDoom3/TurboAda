@@ -9,12 +9,12 @@
 ## News
 *Notable changes between releases:*
 ### v1.8
-- New targets added including x86, WebAssembly, SPARC, VxWorks, and INTEGRITY
+- New targets added including *x86*, *MIPS*, *SPARC*, *VxWorks*, etc
 - Full Ada 2022 support:
-  - *"Zero-overhead"* tagged types
+  - "Zero-overhead" tagged types
   - Storage pools/subpools
   - Optional objects (`null or`)
-  - Annex E (*Distributed systems / Remote Procedures*) 
+  - Annex E (Distributed systems) 
 ### v1.6-1.7
 - Ownership model for access types similar to Rust: move, borrow, and "last use" semantics ([see manual for details](https://github.com/AdaDoom3/TurboAda/blob/main/turboada-manual.md#48-allocators))
 - Generalized case statements and expressions ([AI22-0153-1](https://docs.google.com/document/d/1BcrkFXejfc8JS6CtWgwS81XQ5rsCRmNEtuEJ4aT5KKc/edit?tab=t.0#heading=h.jkzlqjr4ytjw))

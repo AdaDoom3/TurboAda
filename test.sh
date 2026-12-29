@@ -368,7 +368,12 @@ with one more ../) starts
 and then has HERE (its directory), ADA83 (the compiler, absolute), WORK
 (an empty directory removed on exit) and \`timed compile|run|SECONDS CMD',
 which caps CMD at the suite's limit or at SECONDS.  A script that does not
-source the library still gets ADA83 and TMPDIR from the harness.
+source the library still gets ADA83 and TMPDIR from the harness.  One whose
+partitions must reach each other starts \`scenario partitions', and is not
+applicable on a host where the partitions of a program have nowhere to
+meet (Windows).  One that builds for a processor the host's LLVM may not
+generate code for calls \`generates_code_or_unavailable LOG' on the log of
+a build that failed, and is unavailable when that is why.
 
 Benchmark modes, reached as \`$SELF bench MODE'.  The programs are embedded
 in this script; bench/README.md describes the harness.
@@ -406,6 +411,10 @@ To compare two builds, keep the old binary and name it:
   cp bin-*/ta /tmp/before && make && ./$SELF bench compare /tmp/before
 
 Environment:
+  MALLOC_MMAP_THRESHOLD_, MALLOC_TRIM_THRESHOLD_
+                     set to one megabyte unless given, so that the C library
+                     hands a large freed block back at once on every host
+                     and a test that measures memory measures the program
   ADA83              compiler to test (default: bin-<platform>/ta, rebuilt
                      with make when it is missing or older than turboada.c or turboada.h)
   OPT                the flag ACATS tests link with (default: -O2); under
@@ -549,11 +558,17 @@ host_tool(){
 tool_version(){
     "$1" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -1 | grep . || echo 0
 }
+tool_starts(){
+    local rc=0
+    "$1" --version >/dev/null 2>&1 </dev/null || rc=$?
+    [ "$rc" -lt 126 ]
+}
+
 host_tool_newest(){
     local name found d best='' best_version=-1 version
     for name; do
         while IFS= read -r found; do
-            [ -n "$found" ] || continue
+            [ -n "$found" ] && tool_starts "$found" || continue
             version=$(tool_version "$found")
             [ "$version" -gt "$best_version" ] && { best=$found; best_version=$version; }
         done < <(type -aP "$name" 2>/dev/null)
@@ -562,7 +577,7 @@ host_tool_newest(){
         [ -n "$d" ] || continue
         for name; do
             for found in "$d/$name" "$d/$name.exe"; do
-                [ -x "$found" ] || continue
+                [ -x "$found" ] && tool_starts "$found" || continue
                 version=$(tool_version "$found")
                 [ "$version" -gt "$best_version" ] && { best=$found; best_version=$version; }
             done
@@ -667,6 +682,9 @@ find_compiler(){
     done
     return 1
 }
+
+export MALLOC_MMAP_THRESHOLD_=${MALLOC_MMAP_THRESHOLD_:-1048576}
+export MALLOC_TRIM_THRESHOLD_=${MALLOC_TRIM_THRESHOLD_:-1048576}
 
 TESTS_ZIP_CORPORA='acats/report.adb acats42/SUPPORT acats42-machine-dependent/CE acats42-other-compilers/CXB'
 
@@ -874,7 +892,16 @@ work_dir(){
     trap '[ "${KEEP_WORK:-0}" = 1 ] || rm -rf "$WORK"' EXIT
 }
 
+partitions_meet(){ [ "$TA_HOST" != windows ]; }
+
+generates_code_or_unavailable(){
+    ! grep -q 'libLLVM found but it was built without' "$1" ||
+        { echo "N/A: $(grep -m1 -o 'libLLVM found but it was built without[^(]*' "$1")"; exit 77; }
+}
+
 scenario(){
+    [ "${1:-}" != partitions ] || partitions_meet ||
+        { echo "N/A: the partitions of a program have nowhere to meet on this system"; exit 78; }
     HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[1]}")" && pwd)
     TA_SUITE=${TA_SUITE:-repro}
     ADA83=$(find_compiler) || ADA83=${ADA83:-$TA_ROOT/bin-$TA_HOST/ta}
@@ -1551,7 +1578,7 @@ item_debug(){
     fi
 }
 
-ACATS42_UNCLAIMED_ANNEXES=$([ "$TA_HOST" != windows ] || echo E)
+ACATS42_UNCLAIMED_ANNEXES=$(partitions_meet || echo E)
 ACATS42_LEGACY_MAINS='AD7001C0 AD7001D0 B38103C3 B38103E0 B63009C3 B73004B0 B83003B0
 B83004B0 B83004C2 B83004D0 B83024F0 B83E01E0 B83E01F0 B86001A1 B95020B2 BA1001A0 BA1010A0
 BA1010B0 BA1010C0 BA1010D0 BA1010E0 BA1010F0 BA1010G0 BA1010H0 BA1010I0 BA1010J0 BA1010K0
@@ -1767,6 +1794,10 @@ acats42_stage(){
         return 0
     fi
     cp "$TA_ROOT"/acats42-support/*.ada "$dir/"
+    for key in $ACATS42_UNCLAIMED_ANNEXES; do
+        staged=$(sed "s/^\( *Validating_Annex_$key *: *constant Boolean *:= *\)True/\1False/" "$dir/impdef.ada") &&
+            printf '%s\n' "$staged" > "$dir/impdef.ada"
+    done
     while IFS=$'\t' read -r key path; do
         base=${path##*/} extension=${path##*.}
         base=${base%.*} extension=${extension^^}
@@ -2284,10 +2315,18 @@ save_logs(){
     done < <(awk -F'\t' '$3 == "fail" || $3 == "open"' "$dir.rows")
 }
 
+work_leaf(){
+    if [ ${#1} -le 64 ]
+    then printf '%s\n' "$1"
+    else printf '%s-%s\n' "${1:0:48}" "$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
+    fi
+}
+
 run_item(){
     local suite=${1%%:*} name=${1#*:} started rc=0 rows
     started=$(now_ms)
-    ITEM_DIR=$TA_WORK/$suite/$name TA_SUITE=$suite TA_ROWS=$TA_WORK/$suite/$name.rows
+    ITEM_DIR=$TA_WORK/$suite/$(work_leaf "$name") TA_SUITE=$suite
+    TA_ROWS=$ITEM_DIR.rows
     export ITEM_DIR TA_SUITE TA_ROWS
     read -r TA_T_COMPILE TA_T_RUN TA_T_ITEM <<<"$(timeout_for "$suite" all)"
     export TA_T_COMPILE TA_T_RUN TA_T_ITEM

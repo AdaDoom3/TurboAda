@@ -440,9 +440,9 @@ on Compile_Command (Target, Architecture, Configuration, Output, Resource)
        & " " & Joined (Paths, " ")
 end Compile_Command
 
-on Build_Compiler (Here, Target, Architecture, Folder, Cpus, Resource)
-  set Memory        to Folder & "/.configuration"
-  set Output        to Folder & "/" & Executable of Target
+on Build_Compiler (Here, Target, Architecture, Folder_Path, Cpus, Resource)
+  set Memory        to Folder_Path & "/.configuration"
+  set Output        to Folder_Path & "/" & Executable of Target
   set Remembered    to ""
   set Rejected      to {}
   set First_Failure to ""
@@ -450,7 +450,7 @@ on Build_Compiler (Here, Target, Architecture, Folder, Cpus, Resource)
   try
     set Remembered to Perform (Here, "cat " & Memory)
   end try
-  Perform (Here, "mkdir -p staging " & Folder)
+  Perform (Here, "mkdir -p staging " & Folder_Path)
   repeat with Configuration in Configurations (Target, Architecture, Cpus,        ¬
                                                Remembered)
     set Name_Of to Spelling of Configuration
@@ -511,7 +511,7 @@ on Build_Compiler (Here, Target, Architecture, Folder, Cpus, Resource)
                              & " Homebrew now?", "brew install zig")
 end Build_Compiler
 
-on Pack_Extension (Here, Folder)
+on Pack_Extension (Here, Folder_Path)
   if not Succeeds (Here, "command -v node") then
     Halt ("node is needed to fold the compiler's tables into the extension.",     ¬
           "Install it, for example with brew install node, then run this"         ¬
@@ -519,7 +519,7 @@ on Pack_Extension (Here, Folder)
   end if
   Stage ("packing turboada.vsix")
   Perform (Here, "rm -rf staging/vsix"                                            ¬
-               & " && mkdir -p staging/vsix/extension/syntaxes " & Folder         ¬
+               & " && mkdir -p staging/vsix/extension/syntaxes " & Folder_Path    ¬
                & " && cp turboada-icon.png turboada-logo.png"                     ¬
                & " staging/vsix/extension/")
   if not Succeeds (Here, "cp turboada-manual.md staging/vsix/extension/") then
@@ -528,9 +528,9 @@ on Pack_Extension (Here, Folder)
   Perform (Here, Split_Bundle)
   Perform (Here, "node staging/vsix/extension/fold-tables.js"                     ¬
                & " staging/vsix/extension turboada.h")
-  Perform (Here, "rm -f staging/vsix/extension/fold-tables.js " & Folder          ¬
+  Perform (Here, "rm -f staging/vsix/extension/fold-tables.js " & Folder_Path     ¬
                & "/turboada.vsix && cd staging/vsix && zip -qr "                  ¬
-               & quoted form of (Here & "/" & Folder & "/turboada.vsix")          ¬
+               & quoted form of (Here & "/" & Folder_Path & "/turboada.vsix")     ¬
                & " .")
   Perform (Here, "rm -rf staging/vsix")
 end Pack_Extension
@@ -555,9 +555,9 @@ on Write_Big_Integer (File_Handle, Value)
 end Write_Big_Integer
 
 on Write_Big_Short (File_Handle, Value)
-  set Short to Value mod 65536
-  if Short > 32767 then set Short to Short - 65536
-  write Short to File_Handle as small integer
+  set Half_Word to Value mod 65536
+  if Half_Word > 32767 then set Half_Word to Half_Word - 65536
+  write Half_Word to File_Handle as small integer
 end Write_Big_Short
 
 on Write_Little_Integer (File_Handle, Value)
@@ -582,8 +582,8 @@ on File_Length (Here, Path_Name)
   return (Perform (Here, "wc -c < " & Path_Name)) as integer
 end File_Length
 
-on Write_Ico (Here, Folder)
-  set File_Handle to Open_Fresh (Here & "/" & Folder & "/turboada-icon.ico")
+on Write_Ico (Here, Folder_Path)
+  set File_Handle to Open_Fresh (Here & "/" & Folder_Path & "/turboada-icon.ico")
   set Data_Offset to 6 + 16 * (count of Icon_Ladder)
   try
     Write_Big_Short (File_Handle, 0)
@@ -609,10 +609,10 @@ on Write_Ico (Here, Folder)
   close access File_Handle
 end Write_Ico
 
-on Write_Icns (Here, Folder)
+on Write_Icns (Here, Folder_Path)
   set Source_Path   to Here & "/" & Icon_Source
   set Source_Length to File_Length (Here, Icon_Source)
-  set Icns_Path     to Here & "/" & Folder & "/turboada-icon.icns"
+  set Icns_Path     to Here & "/" & Folder_Path & "/turboada-icon.icns"
   set Icns_Length   to Source_Length + 16
   set Data_Length   to Icns_Length + 4
   set Chunk         to Look_Up (Icns_Chunks, Big_Number (Source_Path, 17))
@@ -626,8 +626,8 @@ on Write_Icns (Here, Folder)
     write (read (POSIX file Source_Path) as data) to File_Handle
   end try
   close access File_Handle
-  Perform (Here, "mkdir -p " & Folder & "/__MACOSX")
-  set File_Handle to Open_Fresh (Here & "/" & Folder & "/__MACOSX/._ta")
+  Perform (Here, "mkdir -p " & Folder_Path & "/__MACOSX")
+  set File_Handle to Open_Fresh (Here & "/" & Folder_Path & "/__MACOSX/._ta")
   try
     repeat with Field in {333319, 131072}
       Write_Big_Integer (File_Handle, Field)
@@ -659,13 +659,13 @@ on Write_Icns (Here, Folder)
   close access File_Handle
 end Write_Icns
 
-on Write_Artwork (Here, Target, Architecture, Folder)
+on Write_Artwork (Here, Target, Architecture, Folder_Path)
   if Artwork of Target is "icns" then
-    Write_Icns (Here, Folder)
+    Write_Icns (Here, Folder_Path)
   else if Artwork of Target is "ico" then
-    Write_Ico (Here, Folder)
+    Write_Ico (Here, Folder_Path)
     Write_Text (Here & "/staging/icon.rc",                                        ¬
-                "1 ICON \"" & Here & "/" & Folder & "/turboada-icon.ico\""        ¬
+                "1 ICON \"" & Here & "/" & Folder_Path & "/turboada-icon.ico\""   ¬
               & linefeed)
     Perform (Here, "rm -f staging/turboada-icon.o; for compiler in "              ¬
                  & Architecture & "-w64-mingw32-windres windres"                  ¬
@@ -673,8 +673,8 @@ on Write_Artwork (Here, Target, Architecture, Folder)
                  & " && $compiler staging/icon.rc -O coff"                        ¬
                  & " -o staging/turboada-icon.o && break; done; true")
   else
-    Perform (Here, "cp " & Icon_Source & " " & Folder & "/")
-    Write_Text (Here & "/" & Folder & "/turboada.desktop",                        ¬
+    Perform (Here, "cp " & Icon_Source & " " & Folder_Path & "/")
+    Write_Text (Here & "/" & Folder_Path & "/turboada.desktop",                   ¬
                 Joined ({"[Desktop Entry]",                                       ¬
                          "Type=Application",                                      ¬
                          "Name=TurboAda",                                         ¬
@@ -687,7 +687,7 @@ on Write_Artwork (Here, Target, Architecture, Folder)
   end if
 end Write_Artwork
 
-on Place_Libraries (Here, Target, Architecture, Folder)
+on Place_Libraries (Here, Target, Architecture, Folder_Path)
   if Shared of Target is "" then
     return Platform of Target & " programs load no bundled libraries."
   end if
@@ -700,17 +700,17 @@ on Place_Libraries (Here, Target, Architecture, Folder)
          & " libraries built for " & Architecture & "."
   end if
   Perform (Here, "unzip -qoj " & Libraries_Zip & " " & Shared of Target           ¬
-               & " -d " & Folder & " || test $? -eq 11")
+               & " -d " & Folder_Path & " || test $? -eq 11")
   return "Unpacked the " & Platform of Target & " libraries programs load"        ¬
-       & " into " & Folder & "."
+       & " into " & Folder_Path & "."
 end Place_Libraries
 
-on Build_Example (Here, Target, Architecture, Folder)
+on Build_Example (Here, Target, Architecture, Folder_Path)
   if not Succeeds (Here, "test -f " & Asset_Archive) then
     return Asset_Archive & " is missing: " & Game & " ships as source only."
   end if
   if not Runs_Here (Target, Architecture) then
-    Perform (Here, "cp " & Asset_Archive & " " & Folder & "/")
+    Perform (Here, "cp " & Asset_Archive & " " & Folder_Path & "/")
     return "Cross package: " & Game & " is not built; " & Example                 ¬
          & " ships as source and asset zip; the built compiler cannot run"        ¬
          & " here."
@@ -718,15 +718,15 @@ on Build_Example (Here, Target, Architecture, Folder)
   Stage ("building " & Game & " from " & Example & ".ada")
   set Portable_Cpu to Look_Up (Portable_Cpu_Of, Host_Architecture)
   if Portable_Cpu is "" then set Portable_Cpu to "generic"
-  Perform (Here, "unzip -qo " & Asset_Archive & " -d " & Folder                   ¬
-               & " && TA_TARGET_CPU=" & Portable_Cpu & " ./" & Folder             ¬
-               & "/ta --gnat -O2 " & Example & ".ada -o " & Folder & "/"          ¬
-               & Game & " && rm -f " & Folder & "/" & Game & ".native.ll "        ¬
-               & Folder & "/" & Game & ".native.ali")
+  Perform (Here, "unzip -qo " & Asset_Archive & " -d " & Folder_Path              ¬
+               & " && TA_TARGET_CPU=" & Portable_Cpu & " ./" & Folder_Path        ¬
+               & "/ta --gnat -O2 " & Example & ".ada -o " & Folder_Path & "/"     ¬
+               & Game & " && rm -f " & Folder_Path & "/" & Game & ".native.ll "   ¬
+               & Folder_Path & "/" & Game & ".native.ali")
   if Icon_Embed of Target is not "" then
-    Perform (Here, Replaced (Icon_Embed of Target, "{folder}", Folder))
+    Perform (Here, Replaced (Icon_Embed of Target, "{folder}", Folder_Path))
   end if
-  return "Built " & Folder & "/" & Game & "."
+  return "Built " & Folder_Path & "/" & Game & "."
 end Build_Example
 
 on Prove_Archive (Here, Target, Architecture, Archive)
@@ -784,19 +784,19 @@ on Prove_Archive (Here, Target, Architecture, Archive)
 end Prove_Archive
 
 on Make_Build (Here, Target, Architecture)
-  set Folder to Bin_Folder (Target, Architecture)
+  set Folder_Path to Bin_Folder (Target, Architecture)
   if Runs_Here (Target, Architecture) then Require_LLVM (Here)
-  set Report to Build_Compiler (Here, Target, Architecture, Folder,               ¬
+  set Report to Build_Compiler (Here, Target, Architecture, Folder_Path,          ¬
                                 {"native", "any"}, "")
-  Perform (Here, "cp " & Joined (Runtimes, " ") & " " & Folder & "/")
+  Perform (Here, "cp " & Joined (Runtimes, " ") & " " & Folder_Path & "/")
   return Joined ({Report, Place_Libraries (Here, Target, Architecture,            ¬
-                                           Folder)}, return)
+                                           Folder_Path)}, return)
 end Make_Build
 
 on Make_Package (Here, Target, Architecture)
   set Bin              to Bin_Folder (Target, Architecture)
-  set Folder           to "builds/bin-" & Platform of Target & "-" & Architecture
-  set Archive          to Folder & ".zip"
+  set Folder_Path      to "builds/bin-" & Platform of Target & "-" & Architecture
+  set Archive          to Folder_Path & ".zip"
   set Required_Library to Required of Target
   if Runs_Here (Target, Architecture) then Require_LLVM (Here)
   if Required_Library is not ""                                                   ¬
@@ -807,28 +807,28 @@ on Make_Package (Here, Target, Architecture)
           "Put one built for " & Architecture & " in " & Bin                      ¬
         & "/ and package again.")
   end if
-  Stage ("emptying " & Folder)
-  Perform (Here, "Kept=`cat " & Folder & "/.configuration 2>/dev/null`;"          ¬
-               & " rm -rf " & Folder & " && mkdir -p staging " & Folder           ¬
-               & " && { test -z \"$Kept\" || echo \"$Kept\" > " & Folder          ¬
+  Stage ("emptying " & Folder_Path)
+  Perform (Here, "Kept=`cat " & Folder_Path & "/.configuration 2>/dev/null`;"     ¬
+               & " rm -rf " & Folder_Path & " && mkdir -p staging " & Folder_Path ¬
+               & " && { test -z \"$Kept\" || echo \"$Kept\" > " & Folder_Path     ¬
                & "/.configuration; }")
-  Pack_Extension (Here, Folder)
-  Write_Artwork (Here, Target, Architecture, Folder)
-  set Report to Build_Compiler (Here, Target, Architecture, Folder,               ¬
+  Pack_Extension (Here, Folder_Path)
+  Write_Artwork (Here, Target, Architecture, Folder_Path)
+  set Report to Build_Compiler (Here, Target, Architecture, Folder_Path,          ¬
                                 {"baseline", "any"}, Resource of Target)
-  Perform (Here, "rm -f " & Folder & "/turboada-icon.ico && cp "                  ¬
+  Perform (Here, "rm -f " & Folder_Path & "/turboada-icon.ico && cp "             ¬
                & Joined (Runtimes, " ") & " " & Example & ".ada "                 ¬
-               & Folder & "/")
+               & Folder_Path & "/")
   set Notes to {Report}
-  set end of Notes to Place_Libraries (Here, Target, Architecture, Folder)
+  set end of Notes to Place_Libraries (Here, Target, Architecture, Folder_Path)
   if Required_Library is not "" then
     Perform (Here, "test ! -f " & Bin & "/" & Required_Library                    ¬
                  & " || cp " & Bin & "/" & Required_Library & " "                 ¬
-                 & Folder & "/")
+                 & Folder_Path & "/")
   end if
-  set end of Notes to Build_Example (Here, Target, Architecture, Folder)
+  set end of Notes to Build_Example (Here, Target, Architecture, Folder_Path)
   Stage ("packing " & Archive)
-  Perform (Here, "rm -f " & Archive & " && cd " & Folder                          ¬
+  Perform (Here, "rm -f " & Archive & " && cd " & Folder_Path                     ¬
                & " && zip -qr " & quoted form of (Here & "/" & Archive)           ¬
                & " . -x '.*'")
   Stage ("proving " & Archive)
@@ -841,9 +841,9 @@ on Make_Package (Here, Target, Architecture)
 end Make_Package
 
 on Make_Extension (Here, Target, Architecture)
-  set Folder to Bin_Folder (Target, Architecture)
-  Pack_Extension (Here, Folder)
-  return "Built " & Folder & "/turboada.vsix."
+  set Folder_Path to Bin_Folder (Target, Architecture)
+  Pack_Extension (Here, Folder_Path)
+  return "Built " & Folder_Path & "/turboada.vsix."
 end Make_Extension
 
 on Clean (Here)

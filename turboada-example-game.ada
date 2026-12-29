@@ -13,6 +13,7 @@ with Stream_IO;
 with Stream_Storage.Bounded;
 with Stream_Storage.Unbounded;
 with System;
+with System.Multiprocessors;
 with Text_IO;
 with Unchecked_Conversion;
 with Unchecked_Deallocation;
@@ -33157,7 +33158,7 @@ procedure Turbo_Engine is
 
   function Crew_Wanted return Crew_Size is
     (declare
-       Spare : Integer := Integer (SDL.SDL_GetNumLogicalCPUCores) / 2 - 1;
+       Spare : Integer := Integer (System.Multiprocessors.Number_Of_CPUs) / 2 - 1;
      begin
        (if Workers_Asked.Value >= 0 then Natural'Min (Crew_Most, Workers_Asked.Value)
         elsif Web_Asked.Value or Spare < 2 then 0

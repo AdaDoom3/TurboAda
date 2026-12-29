@@ -138,7 +138,7 @@ Command       = $(if $(word 2,$(BUILT_MACHINES)),\
                   $(LIPO) -create -output $(EXECUTABLE_PATH) $(SLICES),\
                   $(call Compile_To,$1,$(MACHINE),$(EXECUTABLE_PATH)))
 
-SOURCE_ERROR = turboada\.c:[0-9]+:[0-9]+: (fatal )?error
+SOURCE_ERROR = turboada\.[ch]:[0-9]+:[0-9]+: (fatal )?error
 ATTEMPT_LOG  = staging/attempt.log
 FAILURE_LOG  = staging/failure.log
 RUNS_HERE    = $(if $(RUNS),./$(EXECUTABLE_PATH) --version >/dev/null 2>&1,:)
@@ -655,7 +655,7 @@ help:
 	  'download Zig into zig/. $(LIBRARY_SOURCE) holds the libraries the API' \
 	  'units load (SDL3, OpenAL Soft, zlib, Opus) and the Windows LLVM-C.dll,' \
 	  'one folder per target and machine, unpacked beside the compiler;' \
-	  'bin-libraries.tsv states where each file came from.'
+	  '.github/libraries.sh states where each file came from.'
 
 clean: clean-test
 	rm -f $(LEFTOVERS)

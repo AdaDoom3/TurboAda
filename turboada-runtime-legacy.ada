@@ -16592,12 +16592,15 @@ package System.Partition_Interface is
   procedure Write_Subprogram (Into : access Stream; Item : in Subprogram_Reference);
   procedure Read_Subprogram (From : access Stream; Item : out Subprogram_Reference);
   procedure Read_Subprogram_Asynchronous (From : access Stream; Item : out Subprogram_Reference);
+  type Object_Key is range 0 .. 2 ** 62;
   procedure Write_Object (Into : access Stream; Item : Address);
-  function Found_Object (Partition : Integer; Key : Natural; Root : Positive) return Address;
-  function Kept_Object (Partition : Integer; Key : Natural; Root : Positive; Made : Address) return Address;
+  function Found_Object (Partition : Integer; Key : Object_Key; Root : Positive) return Address;
+  function Kept_Object (Partition : Integer; Key : Object_Key; Root : Positive; Made : Address)
+    return Address;
   function Exported (From : access Stream) return Address;
 end;
 with Ada.Unchecked_Conversion;
+with Ada.Unchecked_Deallocation;
 with System.Storage_Elements;
 package body System.Partition_Interface is
   use System.Storage_Elements;
@@ -16769,34 +16772,88 @@ package body System.Partition_Interface is
     end;
 
   --  A remote access-to-class-wide value travels as the partition that holds
-  --  the object it designates and the object's key there, its place among
-  --  the objects that partition has sent a reference to.  Here it is the
+  --  the object it designates and the object's key there.  Here it is the
   --  object's address in that partition and, in any other, the address of
   --  one stub object for each partition, key and designated root.
+  --  The partition that holds an object keeps it in a table from the first
+  --  reference it sends until the object is deallocated: the key is the
+  --  object's slot there and how many objects had the slot before it, so the
+  --  key of an object that is gone names nothing, whatever has its slot or
+  --  its address since.  The run-time system tells of each deallocation of
+  --  a limited tagged object in a program built as partitions.
   function Partition_Self return Integer;
   pragma Import (Llvm, Partition_Self, "__ada_partition_self");
   type Imported;
   type Imported_Access is access Imported;
   type Imported is record
       Partition : Integer;
-      Key       : Natural;
+      Key       : Object_Key;
       Root      : Positive;
       Item      : Address;
       Next      : Imported_Access;
     end record;
-  type Address_List is array (Positive range <>) of Address;
-  type Address_List_Access is access Address_List;
+  Slot_Limit : constant := 2 ** 31;
+  type Exported_Object is record
+      Item   : Address := Null_Address;
+      Before : Natural := 0;
+      Next   : Natural := 0;
+    end record;
+  type Export_List is array (Positive range <>) of Exported_Object;
+  type Export_List_Access is access Export_List;
+  type Slot_List is array (Natural range <>) of Natural;
+  type Slot_List_Access is access Slot_List;
+  procedure Free is new Ada.Unchecked_Deallocation (Export_List, Export_List_Access);
+  procedure Free is new Ada.Unchecked_Deallocation (Slot_List, Slot_List_Access);
+  Exported_Now : Natural := 0;
+  pragma Atomic (Exported_Now);
   protected Objects is
-    procedure Name (Item : Address; Partition : out Integer; Key : out Natural);
-    procedure Find (Partition : Integer; Key : Natural; Root : Natural; Made : Address; Item : out Address);
+    procedure Name (Item : Address; Partition : out Integer; Key : out Object_Key);
+    procedure Find (Partition : Integer; Key : Object_Key; Root : Natural; Made : Address;
+                    Item : out Address);
+    procedure Withdraw (Item : Address);
   private
     Imports : Imported_Access;
-    Exports : Address_List_Access := new Address_List (1 .. 16);
-    Count   : Natural := 0;
+    Exports : Export_List_Access := new Export_List (1 .. 16);
+    Buckets : Slot_List_Access   := new Slot_List'(0 .. 15 => 0);
+    Used    : Natural := 0;
+    Spare   : Natural := 0;
   end Objects;
   protected body Objects is
-    procedure Name (Item : Address; Partition : out Integer; Key : out Natural) is
-      Met : Imported_Access := Imports;
+    function Bucket_Of (Item : Address) return Natural is
+      begin
+        return Natural (To_Integer (Item) / 16 mod Integer_Address (Buckets'Length));
+      end;
+    procedure List (Slot : Positive) is
+      Bucket : constant Natural := Bucket_Of (Exports (Slot).Item);
+      begin
+        Exports (Slot).Next := Buckets (Bucket);
+        Buckets (Bucket)    := Slot;
+      end;
+    function Slot_Of (Item : Address) return Natural is
+      Slot : Natural := Buckets (Bucket_Of (Item));
+      begin
+        while Slot /= 0 and then Exports (Slot).Item /= Item loop
+          Slot := Exports (Slot).Next;
+        end loop;
+        return Slot;
+      end;
+    --  Every slot is taken when the table grows, so every one is listed again.
+    procedure Grow is
+      Grown : constant Export_List_Access := new Export_List (1 .. 2 * Used);
+      Wider : constant Slot_List_Access   := new Slot_List'(0 .. 2 * Used - 1 => 0);
+      begin
+        Grown (1 .. Used) := Exports.all;
+        Free (Exports);
+        Free (Buckets);
+        Exports := Grown;
+        Buckets := Wider;
+        for Slot in 1 .. Used loop
+          List (Slot);
+        end loop;
+      end;
+    procedure Name (Item : Address; Partition : out Integer; Key : out Object_Key) is
+      Met  : Imported_Access := Imports;
+      Slot : Natural;
       begin
         Partition := 0;
         Key       := 0;
@@ -16812,39 +16869,45 @@ package body System.Partition_Interface is
           return;
         end if;
         Partition := Partition_Self;
-        for I in 1 .. Count loop
-          if Exports (I) = Item then
-            Key := I;
-            return;
+        Slot      := Slot_Of (Item);
+        if Slot = 0 then
+          if Spare /= 0 then
+            Slot  := Spare;
+            Spare := Exports (Slot).Next;
+          else
+            if Used = Exports'Last then
+              Grow;
+            end if;
+            Used := Used + 1;
+            Slot := Used;
           end if;
-        end loop;
-        if Count = Exports'Last then
-          declare
-            Grown : constant Address_List_Access := new Address_List (1 .. 2 * Count);
-          begin
-            Grown (1 .. Count) := Exports.all;
-            Exports            := Grown;
-          end;
+          Exports (Slot).Item := Item;
+          List (Slot);
+          Exported_Now := Exported_Now + 1;
         end if;
-        Count           := Count + 1;
-        Exports (Count) := Item;
-        Key             := Count;
+        Key := Object_Key (Exports (Slot).Before) * Slot_Limit + Object_Key (Slot);
       end;
-    procedure Find (Partition : Integer; Key : Natural; Root : Natural; Made : Address; Item : out Address) is
-      Met : Imported_Access := Imports;
+    procedure Find (Partition : Integer; Key : Object_Key; Root : Natural; Made : Address;
+                    Item : out Address) is
+      Met  : Imported_Access  := Imports;
+      Slot : constant Natural := Natural (Key mod Slot_Limit);
       begin
         Item := Null_Address;
         if Partition = 0 then
           return;
         end if;
         if Partition = Partition_Self then
-          if Key not in 1 .. Count then
+          if Slot not in 1 .. Used or else Exports (Slot).Item = Null_Address
+            or else Object_Key (Exports (Slot).Before) /= Key / Slot_Limit
+          then
             raise Program_Error;
           end if;
-          Item := Exports (Key);
+          Item := Exports (Slot).Item;
           return;
         end if;
-        while Met /= null and then (Met.Partition /= Partition or else Met.Key /= Key or else Met.Root /= Root) loop
+        while Met /= null
+          and then (Met.Partition /= Partition or else Met.Key /= Key or else Met.Root /= Root)
+        loop
           Met := Met.Next;
         end loop;
         if Met = null and then Made /= Null_Address then
@@ -16855,25 +16918,61 @@ package body System.Partition_Interface is
           Item := Met.Item;
         end if;
       end;
+    procedure Withdraw (Item : Address) is
+      Slot   : constant Natural := Slot_Of (Item);
+      Bucket : constant Natural := Bucket_Of (Item);
+      Each   : Natural          := Buckets (Bucket);
+      Had    : Natural;
+      begin
+        if Slot = 0 then
+          return;
+        end if;
+        if Each = Slot then
+          Buckets (Bucket) := Exports (Slot).Next;
+        else
+          while Exports (Each).Next /= Slot loop
+            Each := Exports (Each).Next;
+          end loop;
+          Exports (Each).Next := Exports (Slot).Next;
+        end if;
+        Had                   := Exports (Slot).Before;
+        Exports (Slot).Item   := Null_Address;
+        Exports (Slot).Before := (if Had = Natural'Last then 0 else Had + 1);
+        Exports (Slot).Next   := Spare;
+        Spare                 := Slot;
+        Exported_Now          := Exported_Now - 1;
+      end;
   end Objects;
+  procedure Deallocated (Item : Address);
+  pragma Convention (C, Deallocated);
+  Deallocation_Hook : Address;
+  pragma Import (Llvm, Deallocation_Hook, "__ada_hook.object_deallocated");
+  procedure Deallocated (Item : Address) is
+    begin
+      if Exported_Now /= 0 then
+        Objects.Withdraw (Item);
+      end if;
+    end;
   procedure Write_Object (Into : access Stream; Item : Address) is
     Partition : Integer;
-    Key       : Natural;
+    Key       : Object_Key;
     begin
       Objects.Name (Item, Partition, Key);
       Integer'Output (Into, Partition);
-      Natural'Output (Into, Key);
+      Object_Key'Output (Into, Key);
     end;
   --  The object a reference read designates, if this partition holds it or
   --  has a stub for it already; and the stub kept for it, which is the one
   --  given unless another task kept one first.
-  function Found_Object (Partition : Integer; Key : Natural; Root : Positive) return Address is
+  function Found_Object (Partition : Integer; Key : Object_Key; Root : Positive)
+    return Address is
     Item : Address;
     begin
       Objects.Find (Partition, Key, Root, Null_Address, Item);
       return Item;
     end;
-  function Kept_Object (Partition : Integer; Key : Natural; Root : Positive; Made : Address) return Address is
+  function Kept_Object (Partition : Integer; Key : Object_Key; Root : Positive; Made : Address)
+    return Address is
     Item : Address;
     begin
       Objects.Find (Partition, Key, Root, Made, Item);
@@ -16882,9 +16981,11 @@ package body System.Partition_Interface is
   function Exported (From : access Stream) return Address is
     Item : Address;
     begin
-      Objects.Find (Partition_Self, Natural'Input (From), 0, Null_Address, Item);
+      Objects.Find (Partition_Self, Object_Key'Input (From), 0, Null_Address, Item);
       return Item;
     end;
+begin
+  Deallocation_Hook := Deallocated'Address;
 end;
 package System.Multiprocessors is
   pragma Preelaborate;
@@ -16934,6 +17035,9 @@ package body System.RPC is
   --  when its library-level objects are finalized, is the calls it is still
   --  executing.  A task about to wait there gives the processor away first,
   --  so a program the run-time system dispatches on one processor goes on.
+  --  Nothing here outlives its use: a connection is deallocated, and its
+  --  reader with it, once it has ended and nothing holds it, and a task of
+  --  the crew that has idled leaves and is deallocated.
 
   subtype Word is Interfaces.Unsigned_32;
   type Octets is array (Natural range <>) of Interfaces.Unsigned_8;
@@ -17323,7 +17427,6 @@ package body System.RPC is
   private
     Open : Boolean := True;
   end Wire;
-  type Link_Access is access Wire;
 
   protected body Wire is
     procedure Send (Kind : Frame_Kind; Number : Word; Data : Stream_Element_Array;
@@ -17344,6 +17447,120 @@ package body System.RPC is
       Open := False;
     end;
   end Wire;
+
+  --  A connection is its wire and the task that reads it.  Whatever names a
+  --  connection holds it: the task that made it, its reader, the route that
+  --  leads calls to it, a call sent on it and not answered yet, a call it
+  --  brought that is not executed yet.  The holds are counted apart from the
+  --  wire, so no task waits to hold a connection while a frame is written.
+  type Channel;
+  type Link_Access is access Channel;
+
+  --  What arrives on a connection, until it ends: then the calls waiting on
+  --  it fail and the calls executed for it are cancelled.
+  task type Reader (Via : Link_Access);
+  type Reader_Access is access Reader;
+
+  type Channel (Socket : Integer) is limited record
+    Line    : Wire (Socket);
+    Reader  : Reader_Access;
+    Holders : Natural := 1;
+  end record;
+
+  procedure Free is new Unchecked_Deallocation (Channel, Link_Access);
+  procedure Free is new Unchecked_Deallocation (Reader, Reader_Access);
+
+  protected Holds is
+    procedure Hold (Link : Link_Access);
+    procedure Release (Link : Link_Access; Unheld : out Boolean);
+  end Holds;
+
+  protected body Holds is
+    procedure Hold (Link : Link_Access) is
+    begin
+      Link.Holders := Link.Holders + 1;
+    end;
+    procedure Release (Link : Link_Access; Unheld : out Boolean) is
+    begin
+      Link.Holders := Link.Holders - 1;
+      Unheld       := Link.Holders = 0;
+    end;
+  end Holds;
+
+  --  A connection nothing holds has ended, and its reader is past its last
+  --  statement; it is deallocated once that task has terminated, by the
+  --  task that makes the next connection.
+  type Ended_Connection;
+  type Ended_Access is access Ended_Connection;
+  type Ended_Connection is record
+    Link : Link_Access;
+    Next : Ended_Access;
+  end record;
+  procedure Free is new Unchecked_Deallocation (Ended_Connection, Ended_Access);
+
+  protected Ended is
+    procedure Add (Last : Ended_Access);
+    procedure Take (Every : out Ended_Access);
+  private
+    First : Ended_Access;
+  end Ended;
+
+  protected body Ended is
+    procedure Add (Last : Ended_Access) is
+    begin
+      Last.Next := First;
+      First     := Last;
+    end;
+    procedure Take (Every : out Ended_Access) is
+    begin
+      Every := First;
+      First := null;
+    end;
+  end Ended;
+
+  procedure Let_Go (Link : in out Link_Access) is
+    Unheld : Boolean;
+  begin
+    if Link /= null then
+      Holds.Release (Link, Unheld);
+      if Unheld then
+        Ended.Add (new Ended_Connection'(Link => Link, Next => null));
+      end if;
+      Link := null;
+    end if;
+  end;
+
+  procedure Bury_The_Ended is
+    Each   : Ended_Access;
+    Next   : Ended_Access;
+    Server : Reader_Access;
+  begin
+    Ended.Take (Each);
+    while Each /= null loop
+      Next   := Each.Next;
+      Server := Each.Link.Reader;
+      if Server = null or else Server'Terminated then
+        Free (Server);
+        Free (Each.Link);
+        Free (Each);
+      else
+        Ended.Add (Each);
+      end if;
+      Each := Next;
+    end loop;
+  end;
+
+  --  What a caller holds of the connection it calls on, let go however the
+  --  call is left.
+  type Holding is new Standard.Limited_Controlled with record
+    Link : Link_Access;
+  end record;
+  procedure Finalize (Held : in out Holding);
+
+  procedure Finalize (Held : in out Holding) is
+  begin
+    Let_Go (Held.Link);
+  end;
 
   --  A call this partition is waiting on, listed until its answer comes or
   --  its caller leaves.
@@ -17458,7 +17675,7 @@ package body System.RPC is
     if Watch.Call /= null then
       Calls.Close (Watch.Call, Unanswered);
       if Unanswered then
-        Watch.Call.Via.Send (Cancellation, Watch.Call.Number, Nothing, Sent);
+        Watch.Call.Via.Line.Send (Cancellation, Watch.Call.Number, Nothing, Sent);
       end if;
     end if;
   end;
@@ -17595,96 +17812,197 @@ package body System.RPC is
     then abort
       Serving (Params'Access, Result'Access);
       if Work.Kind = Call then
-        Work.Via.Send (Reply, Work.Number, Unread (Result), Sent);
+        Work.Via.Line.Send (Reply, Work.Number, Unread (Result), Sent);
       end if;
     end select;
   exception
     when others =>
       if Work.Kind = Call then
-        Work.Via.Send (Failure, Work.Number, Nothing, Sent);
+        Work.Via.Line.Send (Failure, Work.Number, Nothing, Sent);
       end if;
   end;
 
   --  RM E.4(16): each call a partition receives is executed by a task of
-  --  its own, one of a crew that grows whenever a call finds none idle.
+  --  its own, one of a crew that grows whenever a call finds none idle.  A
+  --  task of the crew that has waited its idle time for a call leaves, and
+  --  the task that next hands a call over deallocates those that have
+  --  terminated.
   task type Worker;
   type Worker_Access is access Worker;
+  procedure Free is new Unchecked_Deallocation (Worker, Worker_Access);
+
+  type Hand;
+  type Hand_Access is access Hand;
+  type Hand is record
+    Worker : Worker_Access;
+    Next   : Hand_Access;
+  end record;
+  procedure Free is new Unchecked_Deallocation (Hand, Hand_Access);
+
+  Idle_Time : constant Duration := 1.0;
+
+  protected Crew is
+    procedure Enrol (Hired : Hand_Access);
+    procedure Leave;
+    function Thinned return Boolean;
+    procedure Dismiss (Gone : out Hand_Access);
+  private
+    First : Hand_Access;
+    Left  : Natural := 0;
+  end Crew;
+
+  protected body Crew is
+    procedure Enrol (Hired : Hand_Access) is
+    begin
+      Hired.Next := First;
+      First      := Hired;
+    end;
+    procedure Leave is
+    begin
+      Left := Left + 1;
+    end;
+    function Thinned return Boolean is
+    begin
+      return Left > 0;
+    end;
+    procedure Dismiss (Gone : out Hand_Access) is
+      Each   : Hand_Access := First;
+      Before : Hand_Access;
+      Next   : Hand_Access;
+    begin
+      Gone := null;
+      while Each /= null loop
+        Next := Each.Next;
+        if Each.Worker'Terminated then
+          if Before = null then
+            First := Next;
+          else
+            Before.Next := Next;
+          end if;
+          Each.Next := Gone;
+          Gone      := Each;
+          Left      := Left - 1;
+        else
+          Before := Each;
+        end if;
+        Each := Next;
+      end loop;
+    end;
+  end Crew;
 
   task body Worker is
     Mine : Job_Access;
   begin
     Independent;
-    loop
-      Jobs.Take (Mine);
-      Execute (Mine);
-      Jobs.Finish (Mine);
-      Free (Mine);
-    end loop;
+    begin
+      loop
+        select
+          Jobs.Take (Mine);
+        or
+          delay Idle_Time;
+          exit;
+        end select;
+        Execute (Mine);
+        Jobs.Finish (Mine);
+        Let_Go (Mine.Via);
+        Free (Mine);
+      end loop;
+    exception
+      when others =>
+        null;
+    end;
+    Crew.Leave;
   exception
     when others =>
       null;
   end Worker;
+
+  procedure Pay_Off_The_Idle is
+    Gone : Hand_Access;
+    Next : Hand_Access;
+  begin
+    Crew.Dismiss (Gone);
+    while Gone /= null loop
+      Next := Gone.Next;
+      Free (Gone.Worker);
+      Free (Gone);
+      Gone := Next;
+    end loop;
+  end;
 
   procedure Hand_Over (Via : Link_Access; Kind : Frame_Kind; Number : Word;
                        Data : Element_Block)
   is
     Work     : constant Job_Access := new Job;
     Unserved : Boolean;
-    Hired    : Worker_Access;
+    Hired    : Hand_Access;
   begin
+    if Via /= null then
+      Holds.Hold (Via);
+    end if;
     Work.Via    := Via;
     Work.Kind   := Kind;
     Work.Number := Number;
     Work.Data   := Data;
     Jobs.Offer (Work, Unserved);
     if Unserved then
-      Hired := new Worker;
+      Hired        := new Hand;
+      Hired.Worker := new Worker;
+      Crew.Enrol (Hired);
+    end if;
+    if Crew.Thinned then
+      Pay_Off_The_Idle;
     end if;
   end;
 
   --  The calls this partition makes go out on one connection for each
-  --  partition it calls.
+  --  partition it calls.  The connection a caller is given is held for it.
   type Route_Table is array (Partition_ID) of Link_Access;
 
   protected Routes is
-    function To (Partition : Partition_ID) return Link_Access;
+    procedure Take (Partition : Partition_ID; Kept : out Link_Access);
     procedure Adopt (Partition : Partition_ID; Offered : Link_Access; Kept : out Link_Access);
-    procedure Forget (Lost : Link_Access);
+    procedure Forget (Lost : Link_Access; Led : out Boolean);
   private
     Known : Route_Table := (others => null);
   end Routes;
 
   protected body Routes is
-    function To (Partition : Partition_ID) return Link_Access is
+    procedure Take (Partition : Partition_ID; Kept : out Link_Access) is
     begin
-      return Known (Partition);
+      Kept := Known (Partition);
+      if Kept /= null then
+        Holds.Hold (Kept);
+      end if;
     end;
     procedure Adopt (Partition : Partition_ID; Offered : Link_Access; Kept : out Link_Access) is
     begin
       if Known (Partition) = null then
         Known (Partition) := Offered;
+        Holds.Hold (Offered);
       end if;
       Kept := Known (Partition);
+      Holds.Hold (Kept);
     end;
-    procedure Forget (Lost : Link_Access) is
+    procedure Forget (Lost : Link_Access; Led : out Boolean) is
     begin
+      Led := False;
       for Partition in Known'Range loop
         if Known (Partition) = Lost then
           Known (Partition) := null;
+          Led               := True;
         end if;
       end loop;
     end;
   end Routes;
 
-  --  What arrives on a connection, until it ends: then the calls waiting on
-  --  it fail and the calls executed for it are cancelled.
-  task type Reader (Via : Link_Access);
-  type Reader_Access is access Reader;
-
   task body Reader is
     Head   : Header;
     Data   : Element_Block;
     Kind   : Frame_Kind;
+    Led    : Boolean;
+    Route  : Link_Access;
+    Mine   : Link_Access := Via;
   begin
     Independent;
     begin
@@ -17710,30 +18028,52 @@ package body System.RPC is
         null;
     end;
     Release (Data);
-    Routes.Forget (Via);
-    Via.Close;
+    Routes.Forget (Via, Led);
+    Via.Line.Close;
     Calls.Fail (Via);
     Jobs.Cancel (Via);
+    if Led then
+      Route := Via;
+      Let_Go (Route);
+    end if;
+    Let_Go (Mine);
   exception
     when others =>
       null;
   end Reader;
 
+  --  A connection is made held twice, for its reader and for the task that
+  --  makes it, which first deallocates the connections that have ended.  One
+  --  whose reader cannot be started is closed and let go again.
   function Connection (Socket : Integer) return Link_Access is
-    Made    : constant Link_Access   := new Wire (Socket);
-    Started : constant Reader_Access := new Reader (Made);
+    Made   : Link_Access;
+    Unread : Link_Access;
   begin
+    Bury_The_Ended;
+    Made := new Channel (Socket);
+    Holds.Hold (Made);
+    Made.Reader := new Reader (Made);
     return Made;
+  exception
+    when others =>
+      if Made /= null then
+        Made.Line.Close;
+        Unread := Made;
+        Let_Go (Unread);
+        Let_Go (Made);
+      end if;
+      raise;
   end;
 
   function Reach (Partition : Partition_ID) return Link_Access is
-    Known   : Link_Access := Routes.To (Partition);
+    Known   : Link_Access;
     Left    : Duration    := Patience;
     Name    : Octets (0 .. 105);
     Socket  : Integer;
     Ignored : Integer;
     Offered : Link_Access;
   begin
+    Routes.Take (Partition, Known);
     if Known /= null then
       return Known;
     elsif not Meeting then
@@ -17757,8 +18097,9 @@ package body System.RPC is
     Offered := Connection (Socket);
     Routes.Adopt (Partition, Offered, Known);
     if Known /= Offered then
-      Offered.Hang_Up;
+      Offered.Line.Hang_Up;
     end if;
+    Let_Go (Offered);
     return Known;
   end;
 
@@ -17783,6 +18124,7 @@ package body System.RPC is
       Take_The_Processor_Again;
       exit when Accepted < 0;
       Made := Connection (Accepted);
+      Let_Go (Made);
     end loop;
   exception
     when others =>
@@ -17853,16 +18195,18 @@ package body System.RPC is
       return;
     end if;
     declare
+      Held  : Holding;
       Mine  : aliased Pending_Call;
       Watch : Call_Watch;
       Kind  : Frame_Kind;
       Data  : Element_Block;
       Sent  : Boolean;
     begin
-      Mine.Via   := Reach (Partition);
+      Held.Link  := Reach (Partition);
+      Mine.Via   := Held.Link;
       Watch.Call := Mine'Unchecked_Access;
       Calls.Open (Watch.Call);
-      Mine.Via.Send (Call, Mine.Number, Unread (Params.all), Sent);
+      Mine.Via.Line.Send (Call, Mine.Number, Unread (Params.all), Sent);
       if not Sent then
         raise Communication_Error;
       end if;
@@ -17877,10 +18221,12 @@ package body System.RPC is
   end;
 
   procedure Do_APC (Partition : in Partition_ID; Params : access Params_Stream_Type) is
+    Held : Holding;
     Sent : Boolean;
   begin
     if Partition /= Here then
-      Reach (Partition).Send (Asynchronous_Call, 0, Unread (Params.all), Sent);
+      Held.Link := Reach (Partition);
+      Held.Link.Line.Send (Asynchronous_Call, 0, Unread (Params.all), Sent);
     elsif Serving /= null then
       Hand_Over (null, Asynchronous_Call, 0, Block_Of (Unread (Params.all)));
       Sent := True;
@@ -18801,18 +19147,20 @@ package body Ada.Interrupts is
   pragma Volatile_Components (Pending);
   pragma Volatile_Components (Pipe);
 
+  --  What the system gives for catching a signal and for telling the
+  --  server task of it, as this system's C library spells it: a signal a
+  --  program cannot catch is refused, the two ends of a pipe carry one byte
+  --  an interrupt, and Take and Give answer 1 when that byte went through.
   function Signal_Action (Signal : Integer; Action : System.Address) return System.Address;
-  pragma Import (C, Signal_Action, "signal");
-  function Query_Action (Signal : Integer; Action, Previous : System.Address) return Integer;
-  pragma Import (C, Query_Action, "sigaction");
+  pragma Import (Llvm, Signal_Action, "__ada_interrupt_catch");
+  function Refused (Signal : Integer) return Integer;
+  pragma Import (Llvm, Refused, "__ada_interrupt_reserved");
   function Make_Pipe (Ends : System.Address) return Integer;
-  pragma Import (C, Make_Pipe, "pipe");
-  function Read (Descriptor : Integer; Into : System.Address; Count : Long_Integer)
-    return Long_Integer;
-  pragma Import (C, Read, "read");
-  function Write (Descriptor : Integer; From : System.Address; Count : Long_Integer)
-    return Long_Integer;
-  pragma Import (C, Write, "write");
+  pragma Import (Llvm, Make_Pipe, "__ada_interrupt_pipe");
+  function Take (Descriptor : Integer; Into : System.Address) return Integer;
+  pragma Import (Llvm, Take, "__ada_interrupt_take");
+  function Give (Descriptor : Integer; From : System.Address) return Integer;
+  pragma Import (Llvm, Give, "__ada_interrupt_give");
   procedure Independent;
   pragma Import (Llvm, Independent, "__ada_task_independent");
 
@@ -18833,11 +19181,14 @@ package body Ada.Interrupts is
   pragma Convention (C, Release);
   procedure Catch (Signal : Integer) is
     Number  : aliased Character := Character'Val (Signal);
-    Written : Long_Integer;
+    Written : Integer;
+    Kept    : constant System.Address := Signal_Action (Signal, Catch'Address);
   begin
+    --  A C library that forgets a handler once it has called it (Windows)
+    --  is told it again; one that keeps it loses nothing by being told.
     if not Pending (Interrupt_Id (Signal)) then
       Pending (Interrupt_Id (Signal)) := True;
-      Written := Write (Pipe (1), Number'Address, 1);
+      Written := Give (Pipe (1), Number'Address);
     end if;
   end;
 
@@ -18868,7 +19219,7 @@ package body Ada.Interrupts is
     return Interrupt = 0 or else Interrupt = SIGKILL or else Interrupt = SIGSTOP
       or else Interrupt = SIGILL or else Interrupt = SIGTRAP or else Interrupt = SIGBUS
       or else Interrupt = SIGFPE or else Interrupt = SIGSEGV
-      or else Query_Action (Integer (Interrupt), System.Null_Address, System.Null_Address) /= 0;
+      or else Refused (Integer (Interrupt)) /= 0;
   end;
 
   procedure Require (Interrupt : Interrupt_Id) is
@@ -18986,7 +19337,7 @@ package body Ada.Interrupts is
   begin
     Independent;
     loop
-      if Read (Pipe (0), Number'Address, 1) = 1 then
+      if Take (Pipe (0), Number'Address) = 1 then
         Pending (Interrupt_Id (Character'Pos (Number))) := False;
         Handler := Table.Current (Interrupt_Id (Character'Pos (Number)));
         if Handler /= null then

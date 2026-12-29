@@ -82,6 +82,15 @@
   #endif
 #endif
 
+#undef MIPSEL
+#undef MIPSEB
+#undef PPC
+#undef mips
+#undef sparc
+#undef linux
+#undef unix
+#undef i386
+
 #define TURBOADA_PROGRAM_NAME  "ta"
 #define TURBOADA_VERSION_MAJOR 1
 #define TURBOADA_VERSION_MINOR 8
@@ -422,14 +431,6 @@ _Static_assert (541148225 == 0x20414441,
   #define WINDOWS_UNWIND_TABLES UNWIND_TABLES_WINDOWS_GNU
 #else
   #define WINDOWS_UNWIND_TABLES UNWIND_TABLES_WINDOWS
-#endif
-
-#ifdef _WIN32
-  #define ADA_MAIN_STDIO_BINARY                          \
-    "  call i32 @_setmode(i32 1, i32 32768)\n"           \
-    "  call i32 @_setmode(i32 2, i32 32768)\n"
-#else
-  #define ADA_MAIN_STDIO_BINARY ""
 #endif
 
 #define ADA_EH_CACHE_ENTRIES 128
@@ -4972,6 +4973,7 @@ struct Node {
       Node_List private_declarations;
       Node_List aspects;
       Location  declarative_part_end;
+      bool      was_rejected;
     } package_specification;
 
     struct {
@@ -14678,6 +14680,7 @@ typedef struct {
   u32                 bounds_const_id;
   Register_Spellings  register_spellings;
   bool                emit_at_line_start;
+  bool                spelling_a_profile;
   bool                emit_line_has_content;
   const char         *emit_line_start_function;
   int                 emit_line_start_line;
@@ -14725,6 +14728,95 @@ typedef struct {
   bool  is_named;
 } Described_Type;
 
+typedef enum {
+  ITEM_IN_THE_PRELUDE,
+  ITEM_IN_THE_MODULE,
+  ITEM_AMONG_THE_CONSTANTS,
+  ITEM_SIDE_COUNT
+} Item_Side;
+
+enum { ITEM_DEFINES = 1, ITEM_WEAK = 2, ITEM_LINKONCE = 4, ITEM_APART = 8, ITEM_CONTINUES = 16 };
+
+enum {
+  RUNTIME_KIND_ROUTINE             = ITEM_DEFINES | ITEM_WEAK | ITEM_LINKONCE,
+  RUNTIME_KIND_LARGE_ROUTINE       = RUNTIME_KIND_ROUTINE | ITEM_APART,
+  RUNTIME_KIND_LOCAL_ROUTINE       = ITEM_DEFINES | ITEM_WEAK,
+  RUNTIME_KIND_LARGE_LOCAL_ROUTINE = RUNTIME_KIND_LOCAL_ROUTINE,
+  RUNTIME_KIND_STRONG_ROUTINE      = ITEM_DEFINES,
+  RUNTIME_KIND_OBJECT              = ITEM_DEFINES | ITEM_WEAK,
+  RUNTIME_KIND_STRONG_OBJECT       = ITEM_DEFINES,
+  RUNTIME_KIND_EXTERNAL_OBJECT     = 0,
+  RUNTIME_KIND_DECLARATION         = ITEM_WEAK
+};
+
+#define RUNTIME_LINKAGE_ROUTINE        "linkonce_odr "
+#define RUNTIME_LINKAGE_LARGE_ROUTINE  "linkonce_odr "
+#define RUNTIME_LINKAGE_LOCAL_ROUTINE  "internal "
+#define RUNTIME_LINKAGE_STRONG_ROUTINE ""
+
+typedef struct {
+  const char *name;
+  u8          facts;
+  const char *profile;
+  const char *references;
+  const char *text;
+} Runtime_Row;
+
+#define RUNTIME_ROW(kind, name, profile, references, text)                     \
+  { name, RUNTIME_KIND_##kind, profile, references, text },
+#define RUNTIME_ROUTINE(kind, name, profile, references, text)                 \
+  RUNTIME_ROW (kind, name, profile, references, text "}\n\n")
+#define RUNTIME_DEFINED(kind, result, name, formals, attributes, references, text)   \
+  RUNTIME_ROUTINE (kind, name,                                                       \
+                   result " (" RUNTIME_FORMALS (RUNTIME_FORMAL_TYPE, RUNTIME_UNWRAP formals) ")", \
+                   references,                                                       \
+                   "define " RUNTIME_LINKAGE_##kind result " @" name "("            \
+                   RUNTIME_FORMALS (RUNTIME_FORMAL_WHOLE, RUNTIME_UNWRAP formals)   \
+                   ")" attributes " {\n" text)
+#define RUNTIME_UNWRAP(...)                __VA_ARGS__
+#define RUNTIME_FORMAL_TYPE(type, name)    type
+#define RUNTIME_FORMAL_WHOLE(type, name)   type " " name
+#define RUNTIME_FORMALS(paint, ...)                                               \
+  RUNTIME_FORMALS_PICK (__VA_ARGS__ __VA_OPT__ (,) 16, , 14, , 12, , 10, , 8, , 6, , 4, , 2, , 0) \
+    (paint __VA_OPT__ (,) __VA_ARGS__)
+#define RUNTIME_FORMALS_PICK(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, count, ...) \
+  RUNTIME_FORMALS_##count
+#define RUNTIME_FORMALS_0(paint)                   ""
+#define RUNTIME_FORMALS_2(paint, type, name)       paint (type, name)
+#define RUNTIME_FORMALS_4(paint, type, name, ...)                              \
+  paint (type, name) ", " RUNTIME_FORMALS_2 (paint, __VA_ARGS__)
+#define RUNTIME_FORMALS_6(paint, type, name, ...)                              \
+  paint (type, name) ", " RUNTIME_FORMALS_4 (paint, __VA_ARGS__)
+#define RUNTIME_FORMALS_8(paint, type, name, ...)                              \
+  paint (type, name) ", " RUNTIME_FORMALS_6 (paint, __VA_ARGS__)
+#define RUNTIME_FORMALS_10(paint, type, name, ...)                             \
+  paint (type, name) ", " RUNTIME_FORMALS_8 (paint, __VA_ARGS__)
+#define RUNTIME_FORMALS_12(paint, type, name, ...)                             \
+  paint (type, name) ", " RUNTIME_FORMALS_10 (paint, __VA_ARGS__)
+#define RUNTIME_FORMALS_14(paint, type, name, ...)                             \
+  paint (type, name) ", " RUNTIME_FORMALS_12 (paint, __VA_ARGS__)
+#define RUNTIME_FORMALS_16(paint, type, name, ...)                             \
+  paint (type, name) ", " RUNTIME_FORMALS_14 (paint, __VA_ARGS__)
+#define RUNTIME_DECLARATION(name, text) RUNTIME_ROW (DECLARATION, name, "", "", text)
+#define RUNTIME_MORE(references, text)  { NULL, ITEM_CONTINUES, "", references, text },
+#define RUNTIME_PROSE(text)             { NULL, 0, "", "", text },
+#define RUNTIME_ROWS_END                { 0 }
+#define RUNTIME_ROWS(...)               ((const Runtime_Row[]){ __VA_ARGS__ RUNTIME_ROWS_END })
+
+typedef struct {
+  Slice       name;
+  const char *profile;
+  size_t      at, length;
+  u32         within;
+  u8          facts;
+  bool        in_the_module, pending, written, apart;
+} Emitted_Item;
+
+typedef struct {
+  Slice name;
+  u32   item;
+} Emitted_Reference;
+
 typedef struct {
   FILE                                  *destination;
   Output_Buffer                          prelude;
@@ -14740,9 +14832,14 @@ typedef struct {
   Name_Index                             global_names;
   Name_Index                             emitted_extern_names;
   Name_Index                             dynamic_library_names;
-  const char                            *dynamic_library_roots;
+  const char                            *destination_path;
   Name_Index                             referenced_names;
-  size_t                                 references_noted;
+  Vector_Of (Emitted_Item)               items;
+  Vector_Of (Emitted_Reference)          references;
+  u32                                    open_item[ITEM_SIDE_COUNT];
+  u32                                    closed_item[ITEM_SIDE_COUNT];
+  u32                                    pending_items;
+  u32                                    references_noted;
   u32                                    c_math_cores;
   u32                                    runtime_type_counter;
   u32                                    enumeration_table_counter;
@@ -15258,24 +15355,40 @@ typedef struct {
   u32                instructions, instructions_at_open;
   u32                indent;
   bool               in_a_line, definition_open;
-  bool               self_call_pending;
+  size_t             self_call_at;
   Vector_Of (size_t) self_calls;
   bool               rendering_operands;
   Output_Buffer      operands, *operands_resume;
 } Emission_State;
 Emission_State Emitted;
 void Note_Line_Start     (const char *text, size_t length);
-void Definition_Open     ();
+typedef enum {
+  LINKAGE_STRONG,
+  LINKAGE_SHARED,
+  LINKAGE_INTERNAL,
+  LINKAGE_ONE_OF_MANY
+} Linkage;
+const struct {
+  const char *spelling;
+  u8          facts;
+} Linkages[] = { [LINKAGE_STRONG]      = { "",              RUNTIME_KIND_STRONG_ROUTINE },
+                 [LINKAGE_SHARED]      = { "linkonce_odr ", RUNTIME_KIND_ROUTINE },
+                 [LINKAGE_INTERNAL]    = { "internal ",     RUNTIME_KIND_LOCAL_ROUTINE },
+                 [LINKAGE_ONE_OF_MANY] = { "weak_odr ",     RUNTIME_KIND_STRONG_ROUTINE } };
+Linkage Unit_Linkage       ();
+Linkage Subprogram_Linkage (Symbol *symbol);
+void Definition_Open     (const char *name, Linkage linkage);
 void Definition_Close    ();
 void Note_Emitted_Text   (const char *text, size_t length);
 void Note_Dynamic_Alloca ();
-void Note_Self_Call      (Symbol *target);
+void Note_Self_Call      (Symbol *target, size_t callee_at);
 void Emit_Text_Impl      (const char *source_function, int source_line,
                           const char *text, size_t length);
 void Emit_Impl           (const char *source_function, int source_line, const char *format, ...)
        PRINTF_LIKE (3, 4);
 #define Emit(...) Emit_Impl (__func__, __LINE__, __VA_ARGS__)
-#define Emit_Definition(...)       (Definition_Open (), Emit (__VA_ARGS__))
+#define Emit_Definition(name, linkage, ...)                                   \
+  (Definition_Open ((name), (linkage)), Emit (__VA_ARGS__))
 #define Emit_Definition_Close(...) (Emit (__VA_ARGS__), Definition_Close ())
 void Emit_Verbatim_Impl           (const char *source_function, int source_line,
                                    const char *text);
@@ -15322,9 +15435,12 @@ u32 Emit_Call_Impl (Call_Form form, Call_Nature nature,
   ((void) Emit_Call (CALL_FORM_VOID,   CALL_OF_A_RAISING_HELPER, __VA_ARGS__))
 #define Emit_Raising_Result(...)                                              \
   Emit_Call         (CALL_FORM_RESULT, CALL_OF_A_RAISING_HELPER, __VA_ARGS__)
-#define Emit_Call_Void_Of(symbol, format, ...)                                \
-  Emit_Call_Void ("void @%s" format,                                          \
-                  Spell_Symbol (symbol) COMMA_ARGUMENTS (__VA_ARGS__))
+#define Emit_Call_Void_Of(symbol, suffix, format, ...)                        \
+  Emit_Call_Void ("void %s" format,                                           \
+                  Global_Of_Symbol ((symbol), (suffix)) COMMA_ARGUMENTS (__VA_ARGS__))
+#define Emit_Declaration(name, ...)                                           \
+  (Item_Open (Slice_Of_Text (name), RUNTIME_KIND_DECLARATION, ""), Emit (__VA_ARGS__),      \
+   Item_Close ())
 void        Operands_Begin ();
 const char *Operands_End   ();
 
@@ -15482,7 +15598,6 @@ void Emit_Void_Function_Epilogue (bool branch_to_done);
    Fat_Component_Forget_All ())
 void               Fat_Component_Forget_All      ();
 void               Emit_String_Const             (const char *format, ...);
-void               Emit_String_Const_Symbol_Name (Symbol *symbol);
 Register_Spelling  Register_Spelling_Of          (u32 reg);
 bool               Register_Name_Claim           (const char *name);
 Register_Spelling *Register_Spelling_Slot        (u32 reg);
@@ -15556,9 +15671,11 @@ bool Subprogram_Can_Be_Named_By_Another_Compilation (const Symbol *symbol);
 bool Symbol_Is_A_Protected_Unit                     (const Symbol *symbol);
 bool Symbol_Named_Under_A_Statement_Scope           (const Symbol *symbol);
 void Emit_Local_Reference                           (Symbol *symbol);
-#define Emit_Local_Frame_Slot(symbol, ...)                                     \
-  do { Frame_Slot_Begin (); Emit_Local_Reference (symbol); Emit (__VA_ARGS__); \
-       Frame_Slot_End (); } while (0)
+#define Emit_Local_Frame_Slot(symbol, ...)                                         \
+  do { Frame_Slot_Begin (); Note_Placed_As_The_Frame_Opens (symbol);               \
+       Emit_Local_Reference (symbol); Emit (__VA_ARGS__); Frame_Slot_End (); } while (0)
+void        Note_Placed_As_The_Frame_Opens   (Symbol *symbol);
+bool        Object_Is_Named_On_Every_Path    (Symbol *object);
 void        Emit_Global_Reference            (Symbol *symbol);
 u32         Emit_Symbol_Address              (Symbol *symbol);
 const char *Spell_Storage                    (Symbol *symbol);
@@ -16638,6 +16755,7 @@ struct Symbol_Emission {
   bool       elaboration_is_guarded;
   bool       unit_elaboration_flag;
   bool       unit_elaboration_flag_placed;
+  bool       placed_as_the_frame_opens;
   bool       collection_record_defined;
   bool       body_emitted;
   bool       separate_callee_noted;
@@ -17291,6 +17409,9 @@ Value       Lower_Entry_Call                     (Node *node, Symbol *symbol,
 void        Emit_Deallocated_Object_Finalization (Type *access_type,
                                                   Type *designated, u32 data);
 Type       *View_Freed_Through                   (Type *access_type);
+void        Emit_Deallocated_Object_Told         (Type *designated, u32 data);
+u32         Emit_Task_Reclaimed                  (u32 object);
+u32         Emit_Deallocated_Tasks_Reclaimed     (Type *designated, u32 data, u32 fat_value);
 Value       Lower_Unchecked_Deallocation         (Node *node);
 Value       Lower_Intrinsic_Assert               (Node_List actuals, Location at);
 Node       *Operation_Of_Actuals                 (Node *site, Token_Kind operator,
@@ -17888,6 +18009,7 @@ bool                   Task_Body_Completes_Directly ();
 void                   Emit_Deferred_Abort_Check    ();
 bool                   Counts_Real_Time             (Type *type);
 const Delay_Time_Base *Delay_Time_Base_Of           (Node *delay);
+const Delay_Time_Base *Shared_Delay_Time_Base       (Node_List *alternatives);
 u32                    Emit_Delay_Nanoseconds       (Node *delay);
 u32                    Emit_Delay_Deadline          (Node *delay);
 u32                    Emit_Entry_Call_Deadline     (Entry_Call_Wait wait);
@@ -18214,7 +18336,8 @@ typedef enum {
   COMPONENT_TASK_ACTIVATE,
   COMPONENT_TASK_WAIT,
   COMPONENT_TASK_JOIN,
-  COMPONENT_TASK_COMPLETE
+  COMPONENT_TASK_COMPLETE,
+  COMPONENT_TASK_RECLAIM
 } Component_Task_Operation_Kind;
 
 void         Emit_Component_Task_Operation          (Type *type, u32 base,
@@ -18833,6 +18956,8 @@ typedef enum {
 _Static_assert (COLLECTION_STORAGE_COUNT == 4,
                 "one row per way a collection holds its storage");
 
+#define OWNER_TAG_KEY 0x6F776E646F776E64ull
+
 Collection_Storage_Kind Classify_Collection_Storage           (Type *access_type);
 bool                    Collection_Needs_A_Chain              (Type *access_type);
 bool                    Emit_Collection_Pool_Name             (Type *access_type,
@@ -19049,6 +19174,8 @@ typedef void Container_Element_Visitor (Type *element, u32 base,
                                         void *context);
 bool               Collection_Carries_An_Owner_Tag  (Type *access_type);
 u32                Emit_Owner_Tag_Address           (Type *access_type, u32 payload);
+u32                Emit_Owner_Tag_Of                (u32 slot);
+u32                Emit_Owner_Of_Tag                (u32 tag);
 bool               Container_Holds_Owned_Seats      (Type *type);
 Type              *Seat_Designated                  (Type *access_type);
 void               Emit_Tag_Owned_Seat              (const Owned_Seat *seat, void *context);
@@ -19199,8 +19326,8 @@ void Emit_Library_Unconstrained_Array_Constant     (Symbol             *symbol,
                                                     const i128         *low,
                                                     const i128         *high,
                                                     i128                element_count,
-                                                    const char         *linkage);
-void Emit_Library_Descriptor                       (Symbol *symbol, const char *linkage,
+                                                    Linkage             linkage);
+void Emit_Library_Descriptor                       (Symbol *symbol, Linkage linkage,
                                                     const i128 *low, const i128 *high,
                                                     u32 dimensions,
                                                     Representation bound_representation);
@@ -19241,6 +19368,7 @@ const char    *Spell_Shared_Passive_Block    (Symbol *unit);
 const char    *Spell_Shared_Passive_Storage  (Symbol *member, Symbol *unit);
 void           Lower_Shared_Passive_Object   (Node *node, Symbol *symbol,
                                               const Object_Shape *shape);
+u32            Shared_Passive_Block_Alignment (void);
 void           Emit_Shared_Passive_Block     (Symbol *unit);
 void Emit_Default_Initialize_Composite             (Node               *node,
                                                     Symbol             *symbol,
@@ -19680,8 +19808,8 @@ typedef struct {
   const char *wrapper;
   u8          bits;
   u8          arity;
-  u32         cores;
-  const char *text;
+  u32                cores;
+  const Runtime_Row *text;
   const char *widened;
 } C_Math_Function;
 
@@ -22107,8 +22235,6 @@ bool   Global_Name_Admits            (char letter);
 size_t Scan_Global_Name              (const char *text, size_t length, size_t start);
 size_t Live_Global_Name_Mark         (const char *text, size_t length, size_t from,
                                       size_t at);
-bool   Next_Global_Name              (const char *text, size_t length, size_t *at,
-                                      Slice *name);
 
 void Emit_Image_Slice_Return     (const char *data_expression,
                                   const char *high_name,
@@ -22117,24 +22243,12 @@ void Emit_Numeric_Image          (const Numeric_Image_Flavor *flavor,
                                   Representation              string_bound_representation);
 void Emit_Numeric_Width          (const Numeric_Image_Flavor *flavor);
 void Emit_Numeric_Value          (const Numeric_Image_Flavor *flavor);
-void Emit_Real_Image             (const char *head, Representation string_bound_representation);
+void Emit_Real_Image             (const Runtime_Row *head,
+                                  Representation     string_bound_representation);
 void Emit_Enumeration_Row_Field  (const char *name, const char *row,
                                   const char *index, int field,
                                   const char *type, const char *index_type_name);
 void Emit_Width_Null_Range_Guard (const char *index_type_name, bool is_unsigned);
-
-typedef struct {
-  const char *text;
-  size_t      length;
-  Slice       defined_name;
-  const char *line;
-  bool        defines, weak, linkonce, noinline;
-  u32         labels;
-  bool        written;
-  bool        apart;
-} Runtime_Prelude_Item;
-
-#define RUNTIME_APART_LABELS 9
 
 typedef struct {
   const char *routine;
@@ -22149,54 +22263,86 @@ const Runtime_Idle_Routine Runtime_Idle_Routines[] = {
     "}\n"
     "\n" } };
 
-bool        Module_Is_The_Whole_Program (void);
-bool        Prelude_Name_Is_Written     (Slice name, const Slice_Chain *index,
-                                         const Runtime_Prelude_Item *items);
-const char *Idle_Text_Of                (const Runtime_Prelude_Item *item, const Slice_Chain *index,
-                                         const Runtime_Prelude_Item *items);
-
 const char Runtime_Prelude_End[] = "; ---- the program ----\n";
 
-Slice Get_Global_Name      (const char *line, size_t length);
-bool  Line_Begins_With     (const char *line, size_t length,
-                            const char *word);
-bool  Weak_Definition_Line (const char *line, size_t length);
+typedef struct {
+  u64 at, length;
+} File_Range;
 
-const char *const Weak_Linkage_Spellings[] =
-  { "linkonce_odr ", "internal ", "private " };
-Runtime_Prelude_Item *Partition_Runtime_Prelude     (const char           *text,
-                                                     size_t                length,
-                                                     bool                  weak_only,
-                                                     Runtime_Prelude_Item *items,
-                                                     u32                  *item_count,
-                                                     u32                  *item_capacity);
-Slice_Chain           Find_Prelude_Index            (Runtime_Prelude_Item *items,
-                                                     u32                   count);
-void                  Mark_Prelude_Name             (Slice name, const Slice_Chain *index,
-                                                     Runtime_Prelude_Item *items,
-                                                     u32 *worklist,
-                                                     u32 *worklist_count, bool apart);
-void                  Mark_Prelude_Items_Referenced (const char *text, size_t length,
-                                                     const Slice_Chain *index,
-                                                     Runtime_Prelude_Item *items,
-                                                     u32 *worklist,
-                                                     u32 *worklist_count, bool apart);
-enum { REFERENCED_BY_PROGRAM = 1, REFERENCED_BY_LIBRARY = 2 };
-void        Note_Module_References               (const Slice_Chain *dormant,
-                                                  Runtime_Prelude_Item *items,
-                                                  u32 *worklist, u32 *worklist_count);
-bool        Runtime_Apart_Item                   (const Runtime_Prelude_Item *item);
-bool        Compiler_Support_Named               (Slice name);
-void        Runtime_Apart_Gather                 (const char *text, size_t length,
-                                                  Output_Buffer *apart);
-bool        Module_Line_Defines_Global           (const char *line, size_t length);
-void        Collect_Module_Defined_Names         (const char *module, size_t length,
-                                                  Name_Index *names);
-Slice       Leading_Type                         (const char *text);
-Slice       Trailing_Type                        (const char *text, const char *end);
-const char *Spell_Definition_Profile             (const char *line);
-void        Check_Runtime_Replacement            (const Runtime_Prelude_Item *runtime,
-                                                  const char                 *replacement);
+typedef struct {
+  char         *path;
+  bool          kept;
+  Output_Buffer ranges, chosen, defined, declared;
+} Runtime_Apart_Facts;
+Runtime_Apart_Facts Runtime_Apart;
+
+const struct {
+  const char    *tag;
+  Output_Buffer *names;
+  bool           declared, apart;
+} Runtime_Apart_Lists[] = { { "L", &Runtime_Apart.declared, true,  false },
+                            { "D", &Runtime_Apart.defined,  false, false },
+                            { "C", &Runtime_Apart.chosen,   false, true  } };
+
+void Note_Apart_Range        (u64 at, u64 length);
+void ALI_Write_Runtime_Apart (FILE *out);
+bool ALI_Take_Runtime_Apart  (void *context, char **field, u32 count);
+bool Runtime_Apart_Facts_Of  (const char *ir_path);
+
+typedef struct {
+  Emitted_Item      *items;
+  u32                count;
+  Slice_Chain        names;
+  u32               *first_reference;
+  Emitted_Reference *references;
+  u32               *worklist;
+  u32                queued;
+  bool              *lent;
+} Item_Graph;
+
+size_t      Item_Side_Length            (Item_Side side);
+Item_Side   Side_Written_To             ();
+void        Open_Item_On                (Item_Side side, Slice name, u8 facts,
+                                         const char *profile);
+void        Close_Item_On               (Item_Side side);
+void        Note_Reference_On           (Item_Side side, Slice name);
+void        String_Constant_Open        (const char *name, u8 facts);
+void        Emit_State_Word             (Type_State_Key key, const char *type);
+void        Emit_Object_Opening         (Symbol *symbol, const char *suffix, Linkage linkage);
+void        Emit_Object_Named           (const char *spelled, Linkage linkage);
+void        Emit_External_Table         (const char *spelled);
+#define Emit_String_Object(name, facts, format, ...)                           \
+  (String_Constant_Open ((name), (facts)),                                     \
+   Emit_String_Const ("@%s" format, (name) COMMA_ARGUMENTS (__VA_ARGS__)))
+void        Item_Open                   (Slice name, u8 facts, const char *profile);
+void        Prelude_Item_Open           (const char *name, u8 facts);
+void        Prelude_Reference           (const char *name);
+void        Item_Close                  ();
+void        Closed_Item_Ends_Here       ();
+void        Note_Reference              (Slice name);
+enum { GLOBAL_SIGIL = '@' };
+const char *Global                      (const char *name);
+const char *Global_Of                   (Slice name);
+const char *Global_Of_Symbol            (Symbol *symbol, const char *suffix);
+const char *Elaboration_Flag_Of         (Slice mangled);
+Slice       Next_Listed_Name            (const char **list);
+void        Emit_Runtime_Rows           (const Runtime_Row *rows);
+const char *Spell_Runtime_Rows          (const Runtime_Row *rows);
+const Runtime_Row *Lower_Runtime_Rows   (const Runtime_Row *rows, u32 word_bits);
+Item_Graph  Graph_Of_Items              (Emitted_Item *items, u32 count,
+                                         Emitted_Reference *references, u32 reference_count);
+void        Reach_Item_Named            (Item_Graph *graph, Slice name, bool apart);
+void        Reach_Items_Referenced      (Item_Graph *graph, bool apart);
+bool        Item_Is_Kept_By_Reference   (const Emitted_Item *item, size_t zone_begin,
+                                         size_t zone_end);
+bool        Module_Is_The_Whole_Program (void);
+bool        Item_Named_Is_Written       (const Item_Graph *graph, Slice name);
+const char *Idle_Text_Of                (const Item_Graph *graph, const Emitted_Item *item);
+bool        Runtime_Apart_Item          (const Emitted_Item *item);
+bool        Compiler_Support_Named      (Slice name);
+const char *Spell_Symbol_Profile        (Symbol *symbol);
+void        Check_Runtime_Replacement   (const Emitted_Item *runtime);
+int         Compare_Items_By_Place      (const void *left, const void *right);
 
 typedef enum {
   TARGET_WORD_BY_POINTER_WIDTH,
@@ -22236,22 +22382,10 @@ const char        *Spell_Target_Word       (const Target_Word *word, u32 word_bi
 void               Lower_Target_Words      (Output_Buffer *into, const char *text, size_t length,
                                             u32 word_bits);
 const char        *Spell_Target_Words      (const char *text, u32 word_bits);
-void               Write_Target_Words      (FILE *destination, const char *text, size_t length);
-void        Write_Module_Lines_Reconciled        (FILE       *destination,
-                                                  const char *text, size_t length,
-                                                  Name_Index *defined,
-                                                  Name_Index *declared);
-void        Write_Module_With_Reachable_Runtime  (FILE       *destination,
-                                                  const char *prelude,
-                                                  size_t      prelude_length,
-                                                  const char *module,
-                                                  size_t      module_length,
-                                                  size_t      zone_begin,
-                                                  size_t      zone_end,
-                                                  const char *roots,
-                                                  size_t      roots_length,
-                                                  Name_Index *referenced);
-const char *Spell_Elaboration_Roots              (size_t *length);
+size_t             Write_Target_Words      (FILE *destination, const char *text, size_t length);
+void        Write_Module_With_Reachable_Runtime  (FILE *destination, size_t zone_begin,
+                                                  size_t zone_end);
+void        Note_Elaboration_Roots               ();
 void        Report_Stranded_Library_Elaborations ();
 void        Code_Generator_Finish                ();
 
@@ -22430,8 +22564,9 @@ const Task_Control_Block_Debug_Field Task_Control_Block_Debug_Fields[] = {
 #undef TASK_CONTROL_BLOCK_DEBUG_ROW
 };
 
-#define TASK_CONTROL_BLOCK_ALIGNMENT  64
-#define TASK_CONTROL_BLOCK_STRIDE    256
+#define TASK_CONTROL_BLOCK_ALIGNMENT        64
+#define TASK_CONTROL_BLOCK_STRIDE           256
+#define TASK_CONTROL_BLOCK_AFTER_WAKE_BYTES 224
 
 #define TASK_CONTROL_BLOCK_OFFSET_RENDEZVOUS_LOCK               128
 #define TASK_CONTROL_BLOCK_OFFSET_RENDEZVOUS_LOCK_PARKED        132
@@ -22477,22 +22612,29 @@ const Task_Control_Block_Debug_Field Task_Control_Block_Debug_Fields[] = {
                   "CreateThread's reservation flag is not what is emitted");
 #endif
 
-#define TASK_BLOCK_FUNCTION(allocation)                                        \
+#define TASK_BLOCK_FUNCTION(allocator, sizes)                                  \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_task_block", "ptr ()", allocator,           \
   "define linkonce_odr ptr @__ada_task_block() alwaysinline nounwind {\n"      \
-  "  %block = call ptr " allocation "\n"                                       \
-  "  ret ptr %block\n"                                                         \
-  "}\n\n"
+  "  %block = call ptr @" allocator sizes "\n"                                 \
+  "  ret ptr %block\n")
 #define WINDOWS_TASK_BLOCK_TEXT                                                \
-  TASK_BLOCK_FUNCTION ("@_aligned_malloc(iPTR " TEXT_OF (TASK_CONTROL_BLOCK_STRIDE)     \
+  TASK_BLOCK_FUNCTION ("_aligned_malloc", "(iPTR " TEXT_OF (TASK_CONTROL_BLOCK_STRIDE)  \
                        ", iPTR " TEXT_OF (TASK_CONTROL_BLOCK_ALIGNMENT) ")")
 #define POSIX_TASK_BLOCK_TEXT                                                  \
-  TASK_BLOCK_FUNCTION ("@aligned_alloc(iPTR " TEXT_OF (TASK_CONTROL_BLOCK_ALIGNMENT)    \
+  TASK_BLOCK_FUNCTION ("aligned_alloc", "(iPTR " TEXT_OF (TASK_CONTROL_BLOCK_ALIGNMENT)  \
                        ", iPTR " TEXT_OF (TASK_CONTROL_BLOCK_STRIDE) ")")
 
 _Static_assert (TASK_CONTROL_BLOCK_OFFSET_ABORT_PENDING < 64
                 and TASK_CONTROL_BLOCK_OFFSET_OWNED_MASTER_RECORDS >= 64,
                 "the rendezvous handshake fields must share the block's first cache line "
                 "and the list links must not join them");
+_Static_assert (TASK_CONTROL_BLOCK_OFFSET_WAKE_WORD + 4 == TASK_CONTROL_BLOCK_OFFSET_WAKE_PARKED
+                and TASK_CONTROL_BLOCK_OFFSET_WAKE_PARKED + 4
+                    == TASK_CONTROL_BLOCK_OFFSET_MASTER_RECORD
+                and TASK_CONTROL_BLOCK_AFTER_WAKE_BYTES
+                    == TASK_CONTROL_BLOCK_STRIDE - TASK_CONTROL_BLOCK_OFFSET_MASTER_RECORD,
+                "a reused task block is cleared on both sides of its wake word and the "
+                "count beside it, which it keeps");
 _Static_assert (TASK_CONTROL_BLOCK_STRIDE % TASK_CONTROL_BLOCK_ALIGNMENT == 0
                 and TASK_CONTROL_BLOCK_STRIDE >= TASK_CONTROL_BLOCK_SIZE,
                 "a control block must fill whole cache lines and hold all its fields");
@@ -22780,14 +22922,14 @@ enum {
 
 typedef union {
   struct {
-#define RUNTIME_PART_MEMBER(part) const char *part;
+#define RUNTIME_PART_MEMBER(part) const Runtime_Row *part;
     RUNTIME_PART_LIST (RUNTIME_PART_MEMBER)
 #undef RUNTIME_PART_MEMBER
   };
-  const char *parts[RUNTIME_PART_COUNT];
+  const Runtime_Row *parts[RUNTIME_PART_COUNT];
 } Runtime_Profile;
 
-_Static_assert (sizeof (Runtime_Profile) == RUNTIME_PART_COUNT * sizeof (const char *),
+_Static_assert (sizeof (Runtime_Profile) == RUNTIME_PART_COUNT * sizeof (const Runtime_Row *),
                 "a runtime profile is its parts and nothing else");
 
 void Compose_Runtime_Profile  (Runtime_Profile *profile);
@@ -22809,9 +22951,9 @@ enum {
 typedef struct Runtime_Helper {
   u8          group;
   u8          epilogue;
-  void        (*emit) ();
-  const char *text;
-  u8          part;
+  void               (*emit) ();
+  const Runtime_Row *text;
+  u8                 part;
 } Runtime_Helper;
 
 #define RUNTIME_TEXT(text)      NULL, text
@@ -22862,7 +23004,7 @@ void Emit_Runtime_Group (u8 group, const Runtime_Profile *profile);
   _ (CORE,    NONE,   RUNTIME_PART (memory_pages))                        \
   _ (CORE,    NONE,   RUNTIME_PART (dynamic_loading))                     \
   _ (CORE,    NONE,   RUNTIME_TEXT (Runtime_Tagged_Text))                 \
-  _ (TASKING, NONE,   RUNTIME_TEXT ("; Tasking runtime\n"))               \
+  _ (TASKING, NONE,   RUNTIME_TEXT (Runtime_Tasking_Banner_Text))         \
   _ (TASKING, NONE,   RUNTIME_TEXT (Runtime_Delay_Text))                  \
   _ (TASKING, NONE,   RUNTIME_TEXT (Runtime_Clock_Text))                  \
   _ (TASKING, BRANCH, RUNTIME_TEXT (Runtime_Set_Pending_Rendezvous_Text)) \
@@ -22882,6 +23024,7 @@ void Emit_Runtime_Group (u8 group, const Runtime_Profile *profile);
   _ (TASKING, NONE,   RUNTIME_TEXT (Runtime_Master_Enter_Text))           \
   _ (TASKING, FALL,   RUNTIME_TEXT (Runtime_Master_Disown_Text))          \
   _ (TASKING, NONE,   RUNTIME_TEXT (Runtime_Master_Release_Text))         \
+  _ (TASKING, NONE,   RUNTIME_TEXT (Runtime_Task_Reclaim_Text))           \
   _ (TASKING, NONE,   RUNTIME_TEXT (Runtime_Abort_Subtree_Text))          \
   _ (TASKING, NONE,   RUNTIME_TEXT (Runtime_Master_Complete_Text))        \
   _ (TASKING, BRANCH, RUNTIME_TEXT (Runtime_Awake_Decrement_Text))        \
@@ -23205,6 +23348,7 @@ void           Impose_Configured_Restrictions (const Restriction_Usage *imposed,
 void           Check_Configured_Restrictions  (const Catalog_Entry *entry);
 void           Reject_Expanded_Name_Clash (Catalog_Entry *parent, u32 stub, Slice dotted_name);
 
+Slice Mangled_Name_Less_Its_Serial      (Slice mangled);
 void Apply_Published_Frame_Layout_Entry (Symbol        *unit_symbol,
                                          Catalog_Entry *entry);
 
@@ -23319,7 +23463,7 @@ ALI_Cache_Entry *ALI_Read  (const char *ali_path);
 #define ALI_LINE_LIST(_)                                                      \
   _ (V) _ (T) _ (P) _ (U) _ (W) _ (Y) _ (Z) _ (EL) _ (D) _ (F) _ (FS) _ (SF)  \
   _ (SD) _ (SV) _ (ST) _ (X) _ (XR) _ (XC) _ (XA) _ (XB) _ (RS) _ (RV) _ (TD) \
-  _ (TS) _ (TT) _ (TL)
+  _ (TS) _ (TT) _ (TL) _ (RA)
 
 typedef enum {
   ALI_LINE_NONE,
@@ -25097,7 +25241,7 @@ Slice Module_Value_Name                    (void *value);
 bool  Module_Value_Is_Replaceable          (void *global);
 void  Native_Backend_Give_A_Comdat         (void *module, void *global);
 void  Native_Backend_Give_Comdats          (void *module);
-enum { LLVM_EXTERNAL_WEAK_LINKAGE = 12 };
+enum { LLVM_EXTERNAL_WEAK_LINKAGE = 12, LLVM_OLDEST_MAJOR = 17 };
 void  Native_Backend_Weak_Undefined_Word   (void *value, const char *option, Argument_List *words);
 void  Native_Backend_Weak_Undefined_Words  (void *module, Argument_List *words);
 bool  Native_Backend_Write_Object          (void *machine, void *module, const char *path,
@@ -25141,7 +25285,7 @@ bool                     Native_Backend_Verify         (void *module, const char
   bool        Pure_Link_Wanted               (const Native_Backend_Options *options,
                                               bool *demanded);
   const char *Pure_Platform_Source           (void);
-  void       *Pure_Platform_Parse            (void *context);
+  void       *Pure_Platform_Parse            (void *context, const char *layout);
   void        Pure_Platform_Facts            (void *module, Name_Index *provided, Name_Index *used);
   bool        Pure_Platform_Join             (void *context, void *module, bool demanded,
                                               const Native_Backend_Options *options, bool *apart);
@@ -25153,7 +25297,6 @@ bool                     Native_Backend_Verify         (void *module, const char
 #endif
 #if defined(PURE_PLATFORM_AVAILABLE) and defined(_WIN32)
   bool  Pure_Import_Library_Write (const char *path);
-  Slice Pure_Import_Name          (const char *declaration);
   void  Pure_Import_Header        (FILE *file, const char *name, size_t size);
   void  Pure_Import_Big_Endian    (FILE *file, u32 value);
   void  Pure_Import_Little_Endian (FILE *file, u32 value, u32 width);
@@ -26215,81 +26358,84 @@ typedef enum {
 
 #define C_LIBRARY_NUMBER_TABLE(column, _)                                                          \
   column (_, close_on_exec,     O_CLOEXEC,                                                         \
-              524288,   16777216,    1048576,    1048576,       8192)                              \
+              524288,   16777216,    1048576,    1048576,       8192,     524288,    4194304)      \
   column (_, entry_name,        offsetof (struct dirent, d_name),                                  \
-                  19,         21,         24,          8,         20)                              \
+                  19,         21,         24,          8,         20,         19,         19)      \
   column (_, open_create,       O_CREAT,                                                           \
-                  64,        512,        512,        512,        256)                              \
+                  64,        512,        512,        512,        256,        256,        512)      \
   column (_, open_exclusive,    O_EXCL,                                                            \
-                 128,       2048,       2048,       2048,       1024)                              \
+                 128,       2048,       2048,       2048,       1024,       1024,       2048)      \
   column (_, open_truncate,     O_TRUNC,                                                           \
-                 512,       1024,       1024,       1024,        512)                              \
+                 512,       1024,       1024,       1024,        512,        512,       1024)      \
   column (_, open_append,       O_APPEND,                                                          \
-                1024,          8,          8,          8,          8)                              \
+                1024,          8,          8,          8,          8,          8,          8)      \
   column (_, monotonic_clock,   CLOCK_MONOTONIC,                                                   \
-                   1,          6,          4,          1,          2)                              \
+                   1,          6,          4,          1,          2,          1,          1)      \
   column (_, absolute_timer,    HOST_ABSOLUTE_TIMER,                                               \
-                   1,          0,          1,          0, 2147483648)                              \
+                   1,          0,          1,          0, 2147483648,          1,          1)      \
   column (_, interrupted_call,  EINTR,                                                             \
-                   4,          4,          4,          4,          4)                              \
+                   4,          4,          4,          4,          4,          4,          4)      \
   column (_, processors_online, _SC_NPROCESSORS_ONLN,                                              \
-                  84,         58,         58,          0,         91)                              \
+                  84,         58,         58,          0,         91,         84,         84)      \
   column (_, physical_pages,    _SC_PHYS_PAGES,                                                    \
-                  85,        200,        121,          0,         93)                              \
+                  85,        200,        121,          0,         93,         85,         85)      \
   column (_, page_size,         _SC_PAGESIZE,                                                      \
-                  30,         29,         47,          0,         11)                              \
+                  30,         29,         47,          0,         11,         30,         30)      \
   column (_, socket_family,     offsetof (struct sockaddr_un, sun_family),                         \
-                   0,          1,          1,          1,          1)
+                   0,          1,          1,          1,          1,          0,          0)
 
 #define C_LIBRARY_HOST_COLUMN(_, name, host, ...) _ (name, host)
 #define LINUX_C_LIBRARY_NUMBERS(_, name, host, a, ...) _ (name, a)
 #define DARWIN_C_LIBRARY_NUMBERS(_, name, host, a, b, ...) _ (name, b)
 #define FREEBSD_C_LIBRARY_NUMBERS(_, name, host, a, b, c, ...) _ (name, c)
 #define VXWORKS_C_LIBRARY_NUMBERS(_, name, host, a, b, c, d, ...) _ (name, d)
-#define QNX_C_LIBRARY_NUMBERS(_, name, host, a, b, c, d, e) _ (name, e)
+#define QNX_C_LIBRARY_NUMBERS(_, name, host, a, b, c, d, e, ...) _ (name, e)
+#define LINUX_MIPS_C_LIBRARY_NUMBERS(_, name, host, a, b, c, d, e, f, ...) _ (name, f)
+#define LINUX_SPARC_C_LIBRARY_NUMBERS(_, name, host, a, b, c, d, e, f, g) _ (name, g)
 
 #define C_LIBRARY_NUMBER_LIST(_)                                               \
   C_LIBRARY_NUMBER_TABLE (C_LIBRARY_HOST_COLUMN, _)                            \
   SIGNAL_NUMBER_LIST (_, NONE)
 
 #define SIGNAL_NUMBER_LIST(_, system)                                                    \
-  _ (signal_hangup,                  SIGHUP,    system,  1,  1,  1,  1,  1,  1,  1)      \
-  _ (signal_interrupt,               SIGINT,    system,  2,  2,  2,  2,  2,  2,  2)      \
-  _ (signal_quit,                    SIGQUIT,   system,  3,  3,  3,  3,  3,  3,  3)      \
-  _ (signal_illegal_instruction,     SIGILL,    system,  4,  4,  4,  4,  4,  4,  4)      \
-  _ (signal_trap,                    SIGTRAP,   system,  5,  5,  5,  5,  5,  5,  5)      \
-  _ (signal_abort,                   SIGABRT,   system,  6,  6,  6,  6,  6,  6,  6)      \
-  _ (signal_bus_error,               SIGBUS,    system,  7, 10, 10, 10, 10, 10, 10)      \
-  _ (signal_floating_point_error,    SIGFPE,    system,  8,  8,  8,  8,  8,  8,  8)      \
-  _ (signal_kill,                    SIGKILL,   system,  9,  9,  9,  9,  9,  9,  9)      \
-  _ (signal_user_1,                  SIGUSR1,   system, 10, 30, 30, 30, 16, 16, 30)      \
-  _ (signal_segmentation_violation,  SIGSEGV,   system, 11, 11, 11, 11, 11, 11, 11)      \
-  _ (signal_user_2,                  SIGUSR2,   system, 12, 31, 31, 31, 17, 17, 31)      \
-  _ (signal_broken_pipe,             SIGPIPE,   system, 13, 13, 13, 13, 13, 13, 13)      \
-  _ (signal_alarm,                   SIGALRM,   system, 14, 14, 14, 14, 14, 14, 14)      \
-  _ (signal_terminate,               SIGTERM,   system, 15, 15, 15, 15, 15, 15, 15)      \
-  _ (signal_child,                   SIGCHLD,   system, 17, 20, 20, 20, 18, 18, 20)      \
-  _ (signal_continue,                SIGCONT,   system, 18, 19, 19, 19, 25, 25, 19)      \
-  _ (signal_stop,                    SIGSTOP,   system, 19, 17, 17, 17, 23, 23, 17)      \
-  _ (signal_terminal_stop,           SIGTSTP,   system, 20, 18, 18, 18, 24, 24, 18)      \
-  _ (signal_terminal_input,          SIGTTIN,   system, 21, 21, 21, 21, 26, 26, 21)      \
-  _ (signal_terminal_output,         SIGTTOU,   system, 22, 22, 22, 22, 27, 27, 22)      \
-  _ (signal_urgent_data,             SIGURG,    system, 23, 16, 16,  0, 21, 21, 16)      \
-  _ (signal_processor_limit,         SIGXCPU,   system, 24, 24, 24,  0, 30, 30, 24)      \
-  _ (signal_file_size_limit,         SIGXFSZ,   system, 25, 25, 25,  0, 31, 31, 25)      \
-  _ (signal_virtual_alarm,           SIGVTALRM, system, 26, 26, 26,  0, 28, 28, 26)      \
-  _ (signal_profiling_alarm,         SIGPROF,   system, 27, 27, 27,  0, 29, 29, 27)      \
-  _ (signal_window_change,           SIGWINCH,  system, 28, 28, 28,  0, 20, 20, 28)      \
-  _ (signal_input_output,            SIGIO,     system, 29, 23, 23, 32, 22, 22, 23)      \
-  _ (signal_bad_system_call,         SIGSYS,    system, 31, 12, 12,  0, 12, 12, 12)
+  _ (signal_hangup,                  SIGHUP,    system,  1,  1,  1,  1,  1,  1,  1,  0)  \
+  _ (signal_interrupt,               SIGINT,    system,  2,  2,  2,  2,  2,  2,  2,  2)  \
+  _ (signal_quit,                    SIGQUIT,   system,  3,  3,  3,  3,  3,  3,  3,  0)  \
+  _ (signal_illegal_instruction,     SIGILL,    system,  4,  4,  4,  4,  4,  4,  4,  4)  \
+  _ (signal_trap,                    SIGTRAP,   system,  5,  5,  5,  5,  5,  5,  5,  0)  \
+  _ (signal_abort,                   SIGABRT,   system,  6,  6,  6,  6,  6,  6,  6, 22)  \
+  _ (signal_bus_error,               SIGBUS,    system,  7, 10, 10, 10, 10, 10, 10,  0)  \
+  _ (signal_floating_point_error,    SIGFPE,    system,  8,  8,  8,  8,  8,  8,  8,  8)  \
+  _ (signal_kill,                    SIGKILL,   system,  9,  9,  9,  9,  9,  9,  9,  0)  \
+  _ (signal_user_1,                  SIGUSR1,   system, 10, 30, 30, 30, 16, 16, 30,  0)  \
+  _ (signal_segmentation_violation,  SIGSEGV,   system, 11, 11, 11, 11, 11, 11, 11, 11)  \
+  _ (signal_user_2,                  SIGUSR2,   system, 12, 31, 31, 31, 17, 17, 31,  0)  \
+  _ (signal_broken_pipe,             SIGPIPE,   system, 13, 13, 13, 13, 13, 13, 13,  0)  \
+  _ (signal_alarm,                   SIGALRM,   system, 14, 14, 14, 14, 14, 14, 14,  0)  \
+  _ (signal_terminate,               SIGTERM,   system, 15, 15, 15, 15, 15, 15, 15, 15)  \
+  _ (signal_child,                   SIGCHLD,   system, 17, 20, 20, 20, 18, 18, 20,  0)  \
+  _ (signal_continue,                SIGCONT,   system, 18, 19, 19, 19, 25, 25, 19,  0)  \
+  _ (signal_stop,                    SIGSTOP,   system, 19, 17, 17, 17, 23, 23, 17,  0)  \
+  _ (signal_terminal_stop,           SIGTSTP,   system, 20, 18, 18, 18, 24, 24, 18,  0)  \
+  _ (signal_terminal_input,          SIGTTIN,   system, 21, 21, 21, 21, 26, 26, 21,  0)  \
+  _ (signal_terminal_output,         SIGTTOU,   system, 22, 22, 22, 22, 27, 27, 22,  0)  \
+  _ (signal_urgent_data,             SIGURG,    system, 23, 16, 16,  0, 21, 21, 16,  0)  \
+  _ (signal_processor_limit,         SIGXCPU,   system, 24, 24, 24,  0, 30, 30, 24,  0)  \
+  _ (signal_file_size_limit,         SIGXFSZ,   system, 25, 25, 25,  0, 31, 31, 25,  0)  \
+  _ (signal_virtual_alarm,           SIGVTALRM, system, 26, 26, 26,  0, 28, 28, 26,  0)  \
+  _ (signal_profiling_alarm,         SIGPROF,   system, 27, 27, 27,  0, 29, 29, 27,  0)  \
+  _ (signal_window_change,           SIGWINCH,  system, 28, 28, 28,  0, 20, 20, 28,  0)  \
+  _ (signal_input_output,            SIGIO,     system, 29, 23, 23, 32, 22, 22, 23,  0)  \
+  _ (signal_bad_system_call,         SIGSYS,    system, 31, 12, 12,  0, 12, 12, 12,  0)
 
-#define SIGNAL_COLUMN_LINUX(linux, macos, freebsd, vxworks, qnx, mips, sparc)       linux
-#define SIGNAL_COLUMN_MACOS(linux, macos, freebsd, vxworks, qnx, mips, sparc)       macos
-#define SIGNAL_COLUMN_FREEBSD(linux, macos, freebsd, vxworks, qnx, mips, sparc)     freebsd
-#define SIGNAL_COLUMN_VXWORKS(linux, macos, freebsd, vxworks, qnx, mips, sparc)     vxworks
-#define SIGNAL_COLUMN_QNX(linux, macos, freebsd, vxworks, qnx, mips, sparc)         qnx
-#define SIGNAL_COLUMN_LINUX_MIPS(linux, macos, freebsd, vxworks, qnx, mips, sparc)  mips
-#define SIGNAL_COLUMN_LINUX_SPARC(linux, macos, freebsd, vxworks, qnx, mips, sparc) sparc
+#define SIGNAL_COLUMN_LINUX(linux, macos, freebsd, vxworks, qnx, mips, sparc, windows)       linux
+#define SIGNAL_COLUMN_MACOS(linux, macos, freebsd, vxworks, qnx, mips, sparc, windows)       macos
+#define SIGNAL_COLUMN_FREEBSD(linux, macos, freebsd, vxworks, qnx, mips, sparc, windows)     freebsd
+#define SIGNAL_COLUMN_VXWORKS(linux, macos, freebsd, vxworks, qnx, mips, sparc, windows)     vxworks
+#define SIGNAL_COLUMN_QNX(linux, macos, freebsd, vxworks, qnx, mips, sparc, windows)         qnx
+#define SIGNAL_COLUMN_LINUX_MIPS(linux, macos, freebsd, vxworks, qnx, mips, sparc, windows)  mips
+#define SIGNAL_COLUMN_LINUX_SPARC(linux, macos, freebsd, vxworks, qnx, mips, sparc, windows) sparc
+#define SIGNAL_COLUMN_WINDOWS(linux, macos, freebsd, vxworks, qnx, mips, sparc, windows) windows
 #define SIGNAL_NUMBER_VALUE(name, host, system, ...)                          \
   [C_LIBRARY_NUMBER_##name] = SIGNAL_COLUMN_##system (__VA_ARGS__),
 
@@ -26469,6 +26615,7 @@ const Target_System Target_Systems[TARGET_SYSTEM_COUNT] = {
     .executable_path          = EXECUTABLE_PATH_BY_MODULE_FILE_NAME,
     .thread_extensions        = THREAD_EXTENSIONS_WINDOWS,
     .c_library                = C_LIBRARY_UCRT,
+    .c_library_numbers        = { SIGNAL_NUMBER_LIST (SIGNAL_NUMBER_VALUE, WINDOWS) },
     .linker                   = {
       .environment       = "CC",
       .output_flag       = "-o",
@@ -26501,6 +26648,7 @@ const Target_System Target_Systems[TARGET_SYSTEM_COUNT] = {
     .executable_path          = EXECUTABLE_PATH_BY_MODULE_FILE_NAME,
     .thread_extensions        = THREAD_EXTENSIONS_WINDOWS,
     .c_library                = C_LIBRARY_UCRT,
+    .c_library_numbers        = { SIGNAL_NUMBER_LIST (SIGNAL_NUMBER_VALUE, WINDOWS) },
     .linker                   = {
       .environment       = "LD",
       .output_flag       = "",
@@ -26681,7 +26829,8 @@ typedef struct {
 const Signal_Number_Departure Signal_Number_Departures[] = {
 #define SIGNAL_NUMBER_DEPARTURE_ROW(architecture, system, column)               \
   { TARGET_ARCHITECTURE_##architecture, TARGET_SYSTEM_##system,                \
-    { SIGNAL_NUMBER_LIST (SIGNAL_NUMBER_VALUE, column) } },
+    { C_LIBRARY_NUMBER_TABLE (column##_C_LIBRARY_NUMBERS, C_LIBRARY_NUMBER_VALUE)  \
+      SIGNAL_NUMBER_LIST (SIGNAL_NUMBER_VALUE, column) } },
   SIGNAL_NUMBER_DEPARTURE_LIST (SIGNAL_NUMBER_DEPARTURE_ROW)
 #undef SIGNAL_NUMBER_DEPARTURE_ROW
 };
@@ -26758,19 +26907,19 @@ const Target_C_Abi_Exception Target_C_Abi_Exceptions[] = {
     HOST_SIGNAL_NUMBERS_DEPART = false SIGNAL_NUMBER_DEPARTURE_LIST (SIGNAL_NUMBER_HOST_DEPARTS)
   };
   #define C_LIBRARY_SYSTEM_PINNED(system, number_list)                                             \
-    _Static_assert (TARGET_SYSTEM_##system != HOST_SYSTEM or                                       \
+    _Static_assert (TARGET_SYSTEM_##system != HOST_SYSTEM or HOST_SIGNAL_NUMBERS_DEPART or         \
                     (true C_LIBRARY_NUMBER_TABLE (number_list, C_LIBRARY_NUMBER_PINNED)            \
-                     and (HOST_SIGNAL_NUMBERS_DEPART                                               \
-                          or (true SIGNAL_NUMBER_LIST (SIGNAL_NUMBER_PINNED,                       \
-                                                       system)))),                                 \
+                     SIGNAL_NUMBER_LIST (SIGNAL_NUMBER_PINNED, system)),                           \
                     "the " #system " row's C library numbers are not the "                         \
                     "host's");
   C_LIBRARY_SYSTEM_LIST (C_LIBRARY_SYSTEM_PINNED)
   #define SIGNAL_NUMBER_DEPARTURE_PINNED(architecture, system, column)         \
     _Static_assert (TARGET_ARCHITECTURE_##architecture != HOST_ARCHITECTURE or \
                     TARGET_SYSTEM_##system != HOST_SYSTEM or                   \
-                    (true SIGNAL_NUMBER_LIST (SIGNAL_NUMBER_PINNED, column)),  \
-                    "the " #architecture " " #system " signal numbers are "    \
+                    (true C_LIBRARY_NUMBER_TABLE (column##_C_LIBRARY_NUMBERS,  \
+                                                  C_LIBRARY_NUMBER_PINNED)     \
+                     SIGNAL_NUMBER_LIST (SIGNAL_NUMBER_PINNED, column)),       \
+                    "the " #architecture " " #system " C library numbers are " \
                     "not the host's");
   SIGNAL_NUMBER_DEPARTURE_LIST (SIGNAL_NUMBER_DEPARTURE_PINNED)
   #undef SIGNAL_NUMBER_DEPARTURE_PINNED
@@ -27197,7 +27346,7 @@ const char                   *Linux_Translated_Argument   (const Linux_Kernel_In
                                                            u32 argument, const char **instructions);
 const char                   *Linux_Register_Text         (Linux_Register_Source source,
                                                            const char *const *arguments, u32 index);
-const char                   *Linux_System_Calls_Text     (void);
+const Runtime_Row            *Linux_System_Calls_Text     (void);
 System_Call_Route             Runtime_System_Calls        (void);
 
 #define PURE_LINK_FEATURE    "linking a program without the C library"
@@ -27374,7 +27523,8 @@ const char *Llvm_C_Api_Symbol_Name (const Llvm_C_Api_Symbol *row);
 
 #if defined(PURE_PLATFORM_AVAILABLE) and defined(__linux__)
   #define PURE_PLATFORM_APART        1
-  #define PURE_PLATFORM_SYSTEM_CALLS Linux_System_Calls_Text ()
+  #define PURE_PLATFORM_ROWS         Linux_System_Calls_Text (), Pure_Platform_Text, \
+                                     Pure_Heap_Text, Pure_Rounding_Text
   #define PURE_EXECUTABLE_SUFFIX     ""
   #define PURE_LINKER_ADVICE     "no linker found to link without the C " \
                                  "library (install ld.lld or ld)"
@@ -27391,7 +27541,7 @@ const char *Llvm_C_Api_Symbol_Name (const Llvm_C_Api_Symbol *row);
   bool  Pure_Platform_Object (const Native_Target *host, const char *exe_path,
                               Argument_List *companions);
 #elif defined(PURE_PLATFORM_AVAILABLE)
-  #define PURE_PLATFORM_SYSTEM_CALLS ""
+  #define PURE_PLATFORM_ROWS         Pure_Platform_Text, Pure_Heap_Text, Pure_Rounding_Text
   #define PURE_EXECUTABLE_SUFFIX     ".exe"
   #define PURE_LINKER_ADVICE         "no linker found to link without the C " \
                                      "library (install lld-link or ld.lld, or " \
@@ -28296,10 +28446,14 @@ Dap_Pump_State         Dap_Pump                         (Text_Buffer *stream, Te
                                                          int out_fd, bool toward_backend);
 #ifdef _WIN32
   #define DAP_BACKEND_EXECUTABLE_SUFFIX ".exe"
-  #define DAP_BACKEND_VERSION_QUERY     " --version <NUL"
+  #define DAP_BACKEND_VERSION_QUERY     " --version <NUL 2>NUL"
+  #define DAP_BACKEND_NEVER_RAN(status) \
+    (((unsigned) (status) & 0xC0000000u) == 0xC0000000u)
 #else
   #define DAP_BACKEND_EXECUTABLE_SUFFIX ""
-  #define DAP_BACKEND_VERSION_QUERY     " --version </dev/null"
+  #define DAP_BACKEND_VERSION_QUERY     " --version </dev/null 2>/dev/null"
+  #define DAP_BACKEND_NEVER_RAN(status) \
+    (not WIFEXITED (status) or WEXITSTATUS (status) == 126 or WEXITSTATUS (status) == 127)
 #endif
 
 #define DAP_BACKEND_NAME_LIST(_)                                               \
@@ -28321,6 +28475,10 @@ Dap_Pump_State         Dap_Pump                         (Text_Buffer *stream, Te
     _ (NULL, "/opt/homebrew/opt/llvm/bin")
 #endif
 
+#define DAP_BACKEND_NEVER_RAN_FORMAT                                           \
+  "'%s' is installed but does not start (it may lack a library it needs, "    \
+  "such as the Python its LLVM was built with), and no other lldb-dap was "   \
+  "found: install a working LLVM's lldb or set TURBOADA_LLDB_DAP to one"
 #define DAP_BACKEND_MISSING_ADVICE                                             \
   "no lldb-dap found: install LLVM's lldb (lldb-dap ships in the LLVM "       \
   "package's bin directory; on Debian and Ubuntu, apt install lldb) or set "  \
@@ -28332,6 +28490,8 @@ typedef struct {
   const char *environment;
   const char *directory;
 } Dap_Backend_Home;
+
+char *Dap_Backend_That_Never_Ran;
 
 const char *const Dap_Backend_Names[] = {
   DAP_BACKEND_NAME_LIST (ENUMERATOR)
@@ -28346,7 +28506,8 @@ const Dap_Backend_Home Dap_Backend_Homes[] = {
 char                  *Dap_Backend_In_Directory         (const char *directory,
                                                          const char *name);
 char                  *Dap_Backend_Command              (void);
-unsigned               Dap_Backend_Version              (const char *command);
+bool                   Dap_Backend_Runs                 (const char *command, unsigned *version);
+const char            *Dap_Backend_Missing_Advice       (void);
 void                   Dap_Backend_Consider             (char **best, unsigned *best_version,
                                                          char *candidate);
 int                    Dap_Refuse                       (const char *reason);
@@ -31256,29 +31417,29 @@ void Project_Collect_Search_Path (const Driver_Request *request);
 void Project_Select_Target (const Project *project);
 int Project_Driver_Main (const Driver_Request *request);
 
-#define LEB128_LOOP_TEXT                                                      \
-  "entry:\n"                                                                  \
-  "  %start = load ptr, ptr %cur\n"                                           \
-  "  br label %byte\n"                                                        \
-  "\n"                                                                        \
-  "byte:\n"                                                                   \
-  "  %at           = phi ptr [ %start, %entry ], [ %after, %byte ]\n"         \
-  "  %value        = phi i64 [ 0, %entry ], [ %value_next, %byte ]\n"         \
-  "  %shift        = phi i64 [ 0, %entry ], [ %shift_next, %byte ]\n"         \
-  "  %digit        = load i8, ptr %at, align 1\n"                             \
-  "  %after        = getelementptr i8, ptr %at, i64 1\n"                      \
-  "  %digit_wide   = zext i8 %digit to i64\n"                                 \
-  "  %low          = and i64 %digit_wide, 127\n"                              \
-  "  %in_range     = icmp ult i64 %shift, 64\n"                               \
-  "  %shift_amount = select i1 %in_range, i64 %shift, i64 0\n"                \
-  "  %piece        = shl i64 %low, %shift_amount\n"                           \
-  "  %masked       = select i1 %in_range, i64 %piece, i64 0\n"                \
-  "  %value_next   = or i64 %value, %masked\n"                                \
-  "  %shift_next   = add i64 %shift, 7\n"                                     \
-  "  %more         = icmp ugt i64 %digit_wide, 127\n"                         \
-  "  br i1 %more, label %byte, label %done\n"                                 \
-  "\n"                                                                        \
-  "done:\n"                                                                   \
+#define LEB128_LOOP_TEXT                                              \
+  "entry:\n"                                                          \
+  "  %start = load ptr, ptr %cur\n"                                   \
+  "  br label %byte\n"                                                \
+  "\n"                                                                \
+  "byte:\n"                                                           \
+  "  %at           = phi ptr [ %start, %entry ], [ %after, %byte ]\n" \
+  "  %value        = phi i64 [ 0, %entry ], [ %value_next, %byte ]\n" \
+  "  %shift        = phi i64 [ 0, %entry ], [ %shift_next, %byte ]\n" \
+  "  %digit        = load i8, ptr %at, align 1\n"                     \
+  "  %after        = getelementptr i8, ptr %at, i64 1\n"              \
+  "  %digit_wide   = zext i8 %digit to i64\n"                         \
+  "  %low          = and i64 %digit_wide, 127\n"                      \
+  "  %in_range     = icmp ult i64 %shift, 64\n"                       \
+  "  %shift_amount = select i1 %in_range, i64 %shift, i64 0\n"        \
+  "  %piece        = shl i64 %low, %shift_amount\n"                   \
+  "  %masked       = select i1 %in_range, i64 %piece, i64 0\n"        \
+  "  %value_next   = or i64 %value, %masked\n"                        \
+  "  %shift_next   = add i64 %shift, 7\n"                             \
+  "  %more         = icmp ugt i64 %digit_wide, 127\n"                 \
+  "  br i1 %more, label %byte, label %done\n"                         \
+  "\n"                                                                \
+  "done:\n"                                                           \
   "  store ptr %after, ptr %cur\n"
 
 #define ADA_EH_CACHE_LOOKUP_TEXT                                                               \
@@ -31293,13 +31454,15 @@ int Project_Driver_Main (const Driver_Request *request);
     "  br i1 %hit, label %remembered, label %decode\n"
 
 #define ADA_RAISE_HEAD_TEXT                                                      \
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_raise", "void (i64)",                       \
+               "__current_exception __pending_detail __reported_detail",         \
   "define linkonce_odr void @__ada_raise(i64 %exc_id) uwtable noinline cold {\n" \
   "entry:\n"                                                                     \
   "  %identity = inttoptr " RUNTIME_WORD_TYPE " %exc_id to ptr\n"                \
   "  store ptr %identity, ptr @__current_exception\n"                            \
   "  %pending = load ptr, ptr @__pending_detail\n"                               \
   "  store ptr %pending, ptr @__reported_detail\n"                               \
-  "  store ptr null, ptr @__pending_detail\n"
+  "  store ptr null, ptr @__pending_detail\n")
 
 #define TIMESPEC_STORAGE  "[" TEXT_OF (TIMESPEC_SIZE) " x i8]"
 
@@ -31315,8 +31478,8 @@ int Project_Driver_Main (const Driver_Request *request);
   #define TIMESPEC_STORE_NANOSECONDS(value, slot) \
     "  store i64 " value ", ptr " slot "\n"
 #else
-  #define TIMESPEC_LOAD_NANOSECONDS(result, slot)                                        \
-    "  " result ".field = load i" TEXT_OF (TIMESPEC_NANOSECONDS_BITS) ", ptr " slot "\n" \
+  #define TIMESPEC_LOAD_NANOSECONDS(result, slot)                                            \
+    "  " result ".field = load i" TEXT_OF (TIMESPEC_NANOSECONDS_BITS) ", ptr " slot "\n"     \
     "  " result " = sext i" TEXT_OF (TIMESPEC_NANOSECONDS_BITS) " " result ".field to i64\n"
   #define TIMESPEC_STORE_NANOSECONDS(value, slot)                                           \
     "  " value ".field = trunc i64 " value " to i" TEXT_OF (TIMESPEC_NANOSECONDS_BITS) "\n" \
@@ -31331,14 +31494,15 @@ int Project_Driver_Main (const Driver_Request *request);
   "  %nsp = " TIMESPEC_FIELD (slot, NANOSECONDS) "\n"                          \
   TIMESPEC_STORE_NANOSECONDS ("%ns", "%nsp")
 
-#define MILLISECONDS_FROM_NANOSECONDS(nanoseconds)              \
-  "  %rounded = add i64 " nanoseconds ", 999999\n"              \
-  "  %ms64    = udiv i64 %rounded, 1000000\n"                   \
-  "  %huge    = icmp ugt i64 %ms64, 2147483646\n"               \
-  "  %ms64c   = select i1 %huge, i64 2147483646, i64 %ms64\n"   \
+#define MILLISECONDS_FROM_NANOSECONDS(nanoseconds)            \
+  "  %rounded = add i64 " nanoseconds ", 999999\n"            \
+  "  %ms64    = udiv i64 %rounded, 1000000\n"                 \
+  "  %huge    = icmp ugt i64 %ms64, 2147483646\n"             \
+  "  %ms64c   = select i1 %huge, i64 2147483646, i64 %ms64\n" \
   "  %ms      = trunc i64 %ms64c to i32\n"
 
-#define RUNTIME_CLOCK_FUNCTION(clock, read_clock)                         \
+#define RUNTIME_CLOCK_FUNCTION(references, clock, read_clock)             \
+  RUNTIME_ROW (ROUTINE, "__ada_rt_" clock, "i64 ()", references,          \
   "define linkonce_odr i64 @__ada_rt_" clock "() nounwind willreturn {\n" \
   "  %ts = alloca " TIMESPEC_STORAGE ", align 8\n"                        \
   read_clock                                                              \
@@ -31349,44 +31513,47 @@ int Project_Driver_Main (const Driver_Request *request);
   "  %whole   = mul i64 %sec, " TEXT_OF (NANOSECONDS_PER_SECOND) "\n"     \
   "  %instant = add i64 %whole, %ns\n"                                    \
   "  ret i64 %instant\n"                                                  \
-  "}\n"
-#define RUNTIME_NOW_FUNCTION(read_clock)                                \
-  RUNTIME_CLOCK_FUNCTION ("now_ns", read_clock)
-#define RUNTIME_MONOTONIC_FUNCTION(read_clock)                          \
-  RUNTIME_CLOCK_FUNCTION ("monotonic_ns", read_clock)
-#define RUNTIME_SLEEP_UNTIL(nap)                                       \
-  "define linkonce_odr void @__ada_rt_sleep_until(i64 %deadline) {\n"  \
-  "entry:\n"                                                           \
-  "  %ts = alloca " TIMESPEC_STORAGE ", align 8\n"                     \
-  TIMESPEC_FROM_NANOSECONDS ("%ts", "%deadline")                       \
-  "  br label %loop\n"                                                 \
-  "\n"                                                                 \
-  "loop:\n"                                                            \
-  nap                                                                  \
-  "  br i1 %interrupted, label %loop, label %done\n"                   \
-  "\n"                                                                 \
-  "done:\n"                                                            \
-  "  ret void\n"                                                       \
-  "}\n"
-#define RUNTIME_SLEEP_FOR_WHAT_IS_LEFT(prologue, nap)                  \
-  "define linkonce_odr void @__ada_rt_sleep_until(i64 %deadline) {\n"  \
-  "entry:\n"                                                           \
-  prologue                                                             \
-  "  br label %loop\n"                                                 \
-  "\n"                                                                 \
-  "loop:\n"                                                            \
-  "  %now  = call i64 @__ada_rt_monotonic_ns()\n"                      \
-  "  %left = sub i64 %deadline, %now\n"                                \
-  "  %due  = icmp sgt i64 %left, 0\n"                                  \
-  "  br i1 %due, label %nap, label %done\n"                            \
-  "\n"                                                                 \
-  "nap:\n"                                                             \
-  nap                                                                  \
-  "  br label %loop\n"                                                 \
-  "\n"                                                                 \
-  "done:\n"                                                            \
-  "  ret void\n"                                                       \
-  "}\n"
+  "}\n")
+#define RUNTIME_NOW_FUNCTION(references, read_clock)        \
+  RUNTIME_CLOCK_FUNCTION (references, "now_ns", read_clock)
+#define RUNTIME_MONOTONIC_FUNCTION(references, read_clock)        \
+  RUNTIME_CLOCK_FUNCTION (references, "monotonic_ns", read_clock)
+#define RUNTIME_SLEEP_UNTIL(references, nap)                              \
+  RUNTIME_ROW (ROUTINE, "__ada_rt_sleep_until", "void (i64)", references, \
+  "define linkonce_odr void @__ada_rt_sleep_until(i64 %deadline) {\n"     \
+  "entry:\n"                                                              \
+  "  %ts = alloca " TIMESPEC_STORAGE ", align 8\n"                        \
+  TIMESPEC_FROM_NANOSECONDS ("%ts", "%deadline")                          \
+  "  br label %loop\n"                                                    \
+  "\n"                                                                    \
+  "loop:\n"                                                               \
+  nap                                                                     \
+  "  br i1 %interrupted, label %loop, label %done\n"                      \
+  "\n"                                                                    \
+  "done:\n"                                                               \
+  "  ret void\n"                                                          \
+  "}\n")
+#define RUNTIME_SLEEP_FOR_WHAT_IS_LEFT(references, prologue, nap)     \
+  RUNTIME_ROW (ROUTINE, "__ada_rt_sleep_until", "void (i64)",         \
+               "__ada_rt_monotonic_ns " references,                   \
+  "define linkonce_odr void @__ada_rt_sleep_until(i64 %deadline) {\n" \
+  "entry:\n"                                                          \
+  prologue                                                            \
+  "  br label %loop\n"                                                \
+  "\n"                                                                \
+  "loop:\n"                                                           \
+  "  %now  = call i64 @__ada_rt_monotonic_ns()\n"                     \
+  "  %left = sub i64 %deadline, %now\n"                               \
+  "  %due  = icmp sgt i64 %left, 0\n"                                 \
+  "  br i1 %due, label %nap, label %done\n"                           \
+  "\n"                                                                \
+  "nap:\n"                                                            \
+  nap                                                                 \
+  "  br label %loop\n"                                                \
+  "\n"                                                                \
+  "done:\n"                                                           \
+  "  ret void\n"                                                      \
+  "}\n")
 
 #define STACK_RESOURCE_LIMIT_QUERY(ask)                                                        \
   "  %limits = alloca [2 x i64]\n"                                                             \
@@ -31397,23 +31564,23 @@ int Project_Driver_Main (const Driver_Request *request);
   "  %l2       = select i1 %rc_ok, i64 %l1, i64 8388608                ; unqueryable: 8 MiB\n" \
   "  store i64 %l2, ptr @__stk_limit\n"                                                        \
   "  br label %check\n"
-#define KERNEL_STACK_QUERY                                              \
-  STACK_RESOURCE_LIMIT_QUERY (                                          \
-    "  %limits_address = ptrtoint ptr %limits to i64\n"                 \
-    "  %rc = " LINUX_SYSTEM_CALL (prlimit64, "0",                       \
-                                  TEXT_OF (LINUX_RLIMIT_STACK),         \
-                                  "0", "%limits_address", "0", "0")     \
-      "  ; RLIMIT_STACK\n"                                              \
+#define KERNEL_STACK_QUERY                                          \
+  STACK_RESOURCE_LIMIT_QUERY (                                      \
+    "  %limits_address = ptrtoint ptr %limits to i64\n"             \
+    "  %rc = " LINUX_SYSTEM_CALL (prlimit64, "0",                   \
+                                  TEXT_OF (LINUX_RLIMIT_STACK),     \
+                                  "0", "%limits_address", "0", "0") \
+      "  ; RLIMIT_STACK\n"                                          \
     "  %rc_ok = icmp eq i64 %rc, 0\n")
 #define C_LIBRARY_STACK_QUERY                                              \
   STACK_RESOURCE_LIMIT_QUERY (                                             \
     "  %rc    = call i32 @getrlimit(i32 3, ptr %limits)  ; RLIMIT_STACK\n" \
     "  %rc_ok = icmp eq i32 %rc, 0\n")
-#define DARWIN_STACK_QUERY                                              \
-  "  %self    = call iPTR @pthread_self()\n"                            \
-  "  %l2_word = call iPTR @pthread_get_stacksize_np(iPTR %self)\n"      \
-  "  %l2      = zextPTR iPTR %l2_word to i64\n"                         \
-  "  store i64 %l2, ptr @__stk_limit\n"                                 \
+#define DARWIN_STACK_QUERY                                         \
+  "  %self    = call iPTR @pthread_self()\n"                       \
+  "  %l2_word = call iPTR @pthread_get_stacksize_np(iPTR %self)\n" \
+  "  %l2      = zextPTR iPTR %l2_word to i64\n"                    \
+  "  store i64 %l2, ptr @__stk_limit\n"                            \
   "  br label %check\n"
 #define FREEBSD_STACK_QUERY                                                                 \
   "  %attributes = alloca " PTHREAD_STORAGE (ATTRIBUTES) ", align 16\n"                     \
@@ -31453,113 +31620,116 @@ int Project_Driver_Main (const Driver_Request *request);
   "  store i64 %l2, ptr @__stk_limit\n"                                                    \
   "  br label %check\n"
 
-#define LEB128_SIGN_TAIL_TEXT                                                 \
-  "  %has_room        = icmp ult i64 %shift_next, 64\n"                       \
-  "  %sign            = and i64 %digit_wide, 64\n"                            \
-  "  %negative        = icmp ne i64 %sign, 0\n"                               \
-  "  %extend          = and i1 %negative, %has_room\n"                        \
-  "  %extension_shift = select i1 %has_room, i64 %shift_next, i64 0\n"        \
-  "  %ones            = shl i64 -1, %extension_shift\n"                       \
-  "  %extended        = or i64 %value_next, %ones\n"                          \
-  "  %result          = select i1 %extend, i64 %extended, i64 %value_next\n"  \
+#define LEB128_SIGN_TAIL_TEXT                                                \
+  "  %has_room        = icmp ult i64 %shift_next, 64\n"                      \
+  "  %sign            = and i64 %digit_wide, 64\n"                           \
+  "  %negative        = icmp ne i64 %sign, 0\n"                              \
+  "  %extend          = and i1 %negative, %has_room\n"                       \
+  "  %extension_shift = select i1 %has_room, i64 %shift_next, i64 0\n"       \
+  "  %ones            = shl i64 -1, %extension_shift\n"                      \
+  "  %extended        = or i64 %value_next, %ones\n"                         \
+  "  %result          = select i1 %extend, i64 %extended, i64 %value_next\n" \
   "  ret i64 %result\n"
 
-#define UNWIND_LEB_TEXT(linkage, prefix)                                      \
-  "define " linkage " i64 @" prefix "_uleb(ptr %cur) nounwind {\n"            \
-  LEB128_LOOP_TEXT                                                            \
-  "  ret i64 %value_next\n"                                                   \
-  "}\n"                                                                       \
-  "\n"                                                                        \
-  "define " linkage " i64 @" prefix "_sleb(ptr %cur) nounwind {\n"            \
-  LEB128_LOOP_TEXT                                                            \
-  LEB128_SIGN_TAIL_TEXT                                                       \
-  "}\n"                                                                       \
-  "\n"
+#define UNWIND_LEB_TEXT(linkage, prefix)                                               \
+  RUNTIME_ROUTINE (linkage, prefix "_uleb", "i64 (ptr)", "",                           \
+  "define " RUNTIME_LINKAGE_ ## linkage "i64 @" prefix "_uleb(ptr %cur) nounwind {\n" \
+  LEB128_LOOP_TEXT                                                                     \
+  "  ret i64 %value_next\n")                                                           \
+  RUNTIME_ROUTINE (linkage, prefix "_sleb", "i64 (ptr)", "",                           \
+  "define " RUNTIME_LINKAGE_ ## linkage "i64 @" prefix "_sleb(ptr %cur) nounwind {\n" \
+  LEB128_LOOP_TEXT                                                                     \
+  LEB128_SIGN_TAIL_TEXT)
 
-#define UNWIND_READ_TEXT(linkage, prefix)                                                       \
-  "define " linkage " i64 @" prefix "_read(ptr %cursor, i64 %encoding, i64 %base) nounwind {\n" \
-  "entry:\n"                                                                                    \
-  "  %at         = load ptr, ptr %cursor\n"                                                     \
-  "  %at_address = ptrtoint ptr %at to i64\n"                                                   \
-  "  %omit       = icmp eq i64 %encoding, 255\n"                                                \
-  "  br i1 %omit, label %nothing, label %form\n"                                                \
-  "\n"                                                                                          \
-  "nothing:\n"                                                                                  \
-  "  ret i64 0\n"                                                                               \
-  "\n"                                                                                          \
-  "form:\n"                                                                                     \
-  "  %size      = and i64 %encoding, 7\n"                                                       \
-  "  %sign_flag = and i64 %encoding, 8\n"                                                       \
-  "  %signed    = icmp ne i64 %sign_flag, 0\n"                                                  \
-  "  switch i64 %size, label %fixed8 [\n"                                                       \
-  "    i64 1, label %leb\n"                                                                     \
-  "    i64 2, label %fixed2\n"                                                                  \
-  "    i64 3, label %fixed4\n"                                                                  \
-  "  ]\n"                                                                                       \
-  "\n"                                                                                          \
-  "leb:\n"                                                                                      \
-  "  br i1 %signed, label %sleb, label %uleb\n"                                                 \
-  "\n"                                                                                          \
-  "uleb:\n"                                                                                     \
-  "  %unsigned_value = call i64 @" prefix "_uleb(ptr %cursor)\n"                                \
-  "  br label %applied\n"                                                                       \
-  "\n"                                                                                          \
-  "sleb:\n"                                                                                     \
-  "  %signed_value = call i64 @" prefix "_sleb(ptr %cursor)\n"                                  \
-  "  br label %applied\n"                                                                       \
-  "\n"                                                                                          \
-  "fixed2:\n"                                                                                   \
-  "  %half          = load i16, ptr %at, align 1\n"                                             \
-  "  %half_unsigned = zext i16 %half to i64\n"                                                  \
-  "  %half_signed   = sext i16 %half to i64\n"                                                  \
-  "  %half_value    = select i1 %signed, i64 %half_signed, i64 %half_unsigned\n"                \
-  "  %after_half    = getelementptr i8, ptr %at, i64 2\n"                                       \
-  "  store ptr %after_half, ptr %cursor\n"                                                      \
-  "  br label %applied\n"                                                                       \
-  "\n"                                                                                          \
-  "fixed4:\n"                                                                                   \
-  "  %word          = load i32, ptr %at, align 1\n"                                             \
-  "  %word_unsigned = zext i32 %word to i64\n"                                                  \
-  "  %word_signed   = sext i32 %word to i64\n"                                                  \
-  "  %word_value    = select i1 %signed, i64 %word_signed, i64 %word_unsigned\n"                \
-  "  %after_word    = getelementptr i8, ptr %at, i64 4\n"                                       \
-  "  store ptr %after_word, ptr %cursor\n"                                                      \
-  "  br label %applied\n"                                                                       \
-  "\n"                                                                                          \
-  "fixed8:\n"                                                                                   \
-  "  %double_word       = load i64, ptr %at, align 1\n"                                         \
-  "  %after_double_word = getelementptr i8, ptr %at, i64 8\n"                                   \
-  "  store ptr %after_double_word, ptr %cursor\n"                                               \
-  "  br label %applied\n"                                                                       \
-  "\n"                                                                                          \
-  "applied:\n"                                                                                  \
-  "  %raw  = phi i64 [ %unsigned_value, %uleb ], [ %signed_value, %sleb ]"                      \
-    ", [ %half_value, %fixed2 ], [ %word_value, %fixed4 ], [ %double_word, %fixed8 ]\n"         \
-  "  %zero = icmp eq i64 %raw, 0\n"                                                             \
-  "  br i1 %zero, label %nothing, label %apply\n"                                               \
-  "\n"                                                                                          \
-  "apply:\n"                                                                                    \
-  "  %application   = and i64 %encoding, 112\n"                                                 \
-  "  %is_pc         = icmp eq i64 %application, 16\n"                                           \
-  "  %is_data       = icmp eq i64 %application, 48\n"                                           \
-  "  %pc_base       = select i1 %is_pc, i64 %at_address, i64 0\n"                               \
-  "  %applied_base  = select i1 %is_data, i64 %base, i64 %pc_base\n"                            \
-  "  %value         = add i64 %raw, %applied_base\n"                                            \
-  "  %indirect_flag = and i64 %encoding, 128\n"                                                 \
-  "  %indirect      = icmp ne i64 %indirect_flag, 0\n"                                          \
-  "  br i1 %indirect, label %deref, label %direct\n"                                            \
-  "\n"                                                                                          \
-  "deref:\n"                                                                                    \
-  "  %value_ptr    = inttoptr i64 %value to ptr\n"                                              \
-  "  %dereferenced = load i64, ptr %value_ptr\n"                                                \
-  "  ret i64 %dereferenced\n"                                                                   \
-  "\n"                                                                                          \
-  "direct:\n"                                                                                   \
-  "  ret i64 %value\n"                                                                          \
-  "}\n"
+#define UNWIND_READ_TEXT(linkage, prefix)                                                      \
+  RUNTIME_ROW (linkage, prefix "_read", "i64 (ptr, i64, i64)", prefix "_uleb " prefix "_sleb", \
+  "define " RUNTIME_LINKAGE_ ## linkage "i64 @" prefix                                        \
+    "_read(ptr %cursor, i64 %encoding, i64 %base) nounwind {\n"                                \
+  "entry:\n"                                                                                   \
+  "  %at         = load ptr, ptr %cursor\n"                                                    \
+  "  %at_address = ptrtoint ptr %at to i64\n"                                                  \
+  "  %omit       = icmp eq i64 %encoding, 255\n"                                               \
+  "  br i1 %omit, label %nothing, label %form\n"                                               \
+  "\n"                                                                                         \
+  "nothing:\n"                                                                                 \
+  "  ret i64 0\n"                                                                              \
+  "\n"                                                                                         \
+  "form:\n"                                                                                    \
+  "  %size      = and i64 %encoding, 7\n"                                                      \
+  "  %sign_flag = and i64 %encoding, 8\n"                                                      \
+  "  %signed    = icmp ne i64 %sign_flag, 0\n"                                                 \
+  "  switch i64 %size, label %fixed8 [\n"                                                      \
+  "    i64 1, label %leb\n"                                                                    \
+  "    i64 2, label %fixed2\n"                                                                 \
+  "    i64 3, label %fixed4\n"                                                                 \
+  "  ]\n"                                                                                      \
+  "\n"                                                                                         \
+  "leb:\n"                                                                                     \
+  "  br i1 %signed, label %sleb, label %uleb\n"                                                \
+  "\n"                                                                                         \
+  "uleb:\n"                                                                                    \
+  "  %unsigned_value = call i64 @" prefix "_uleb(ptr %cursor)\n"                               \
+  "  br label %applied\n"                                                                      \
+  "\n"                                                                                         \
+  "sleb:\n"                                                                                    \
+  "  %signed_value = call i64 @" prefix "_sleb(ptr %cursor)\n"                                 \
+  "  br label %applied\n"                                                                      \
+  "\n"                                                                                         \
+  "fixed2:\n"                                                                                  \
+  "  %half          = load i16, ptr %at, align 1\n"                                            \
+  "  %half_unsigned = zext i16 %half to i64\n"                                                 \
+  "  %half_signed   = sext i16 %half to i64\n"                                                 \
+  "  %half_value    = select i1 %signed, i64 %half_signed, i64 %half_unsigned\n"               \
+  "  %after_half    = getelementptr i8, ptr %at, i64 2\n"                                      \
+  "  store ptr %after_half, ptr %cursor\n"                                                     \
+  "  br label %applied\n"                                                                      \
+  "\n"                                                                                         \
+  "fixed4:\n"                                                                                  \
+  "  %word          = load i32, ptr %at, align 1\n"                                            \
+  "  %word_unsigned = zext i32 %word to i64\n"                                                 \
+  "  %word_signed   = sext i32 %word to i64\n"                                                 \
+  "  %word_value    = select i1 %signed, i64 %word_signed, i64 %word_unsigned\n"               \
+  "  %after_word    = getelementptr i8, ptr %at, i64 4\n"                                      \
+  "  store ptr %after_word, ptr %cursor\n"                                                     \
+  "  br label %applied\n"                                                                      \
+  "\n"                                                                                         \
+  "fixed8:\n"                                                                                  \
+  "  %double_word       = load i64, ptr %at, align 1\n"                                        \
+  "  %after_double_word = getelementptr i8, ptr %at, i64 8\n"                                  \
+  "  store ptr %after_double_word, ptr %cursor\n"                                              \
+  "  br label %applied\n"                                                                      \
+  "\n"                                                                                         \
+  "applied:\n"                                                                                 \
+  "  %raw  = phi i64 [ %unsigned_value, %uleb ], [ %signed_value, %sleb ]"                     \
+    ", [ %half_value, %fixed2 ], [ %word_value, %fixed4 ], [ %double_word, %fixed8 ]\n"        \
+  "  %zero = icmp eq i64 %raw, 0\n"                                                            \
+  "  br i1 %zero, label %nothing, label %apply\n"                                              \
+  "\n"                                                                                         \
+  "apply:\n"                                                                                   \
+  "  %application   = and i64 %encoding, 112\n"                                                \
+  "  %is_pc         = icmp eq i64 %application, 16\n"                                          \
+  "  %is_data       = icmp eq i64 %application, 48\n"                                          \
+  "  %pc_base       = select i1 %is_pc, i64 %at_address, i64 0\n"                              \
+  "  %applied_base  = select i1 %is_data, i64 %base, i64 %pc_base\n"                           \
+  "  %value         = add i64 %raw, %applied_base\n"                                           \
+  "  %indirect_flag = and i64 %encoding, 128\n"                                                \
+  "  %indirect      = icmp ne i64 %indirect_flag, 0\n"                                         \
+  "  br i1 %indirect, label %deref, label %direct\n"                                           \
+  "\n"                                                                                         \
+  "deref:\n"                                                                                   \
+  "  %value_ptr    = inttoptr i64 %value to ptr\n"                                             \
+  "  %dereferenced = load i64, ptr %value_ptr\n"                                               \
+  "  ret i64 %dereferenced\n"                                                                  \
+  "\n"                                                                                         \
+  "direct:\n"                                                                                  \
+  "  ret i64 %value\n"                                                                         \
+  "}\n")
 
 #define UNWIND_DESCRIBE_TEXT(linkage, prefix)                                                    \
-  "define " linkage " i1 @" prefix "_describe(ptr %fde, ptr %out) nounwind {\n"                  \
+  RUNTIME_ROW (linkage, prefix "_describe", "i1 (ptr, ptr)",                                     \
+               prefix "_uleb " prefix "_sleb " prefix "_read",                                   \
+  "define " RUNTIME_LINKAGE_ ## linkage "i1 @" prefix                                           \
+    "_describe(ptr %fde, ptr %out) nounwind {\n"                                                 \
   "entry:\n"                                                                                     \
   "  %cursor       = alloca ptr, align 8\n"                                                      \
   "  %fde_length32 = load i32, ptr %fde, align 1\n"                                              \
@@ -31753,10 +31923,13 @@ int Project_Driver_Main (const Driver_Request *request);
   "\n"                                                                                           \
   "refuse:\n"                                                                                    \
   "  ret i1 false\n"                                                                             \
-  "}\n"
+  "}\n")
 
 #define CFI_RULES_TEXT(linkage, prefix)                                                          \
-  "define " linkage " i1 @" prefix "_rules(ptr %frame, i64 %target, i1 %halting, i1 %fast"       \
+  RUNTIME_ROW (linkage, prefix "_rules", "i1 (ptr, i64, i1, i1, ptr)",                           \
+               prefix "_uleb " prefix "_sleb",                                                   \
+  "define " RUNTIME_LINKAGE_ ## linkage "i1 @" prefix                                           \
+    "_rules(ptr %frame, i64 %target, i1 %halting, i1 %fast"                                      \
     ", ptr %state) nounwind {\n"                                                                 \
   "entry:\n"                                                                                     \
   "  %cursor    = alloca ptr, align 8\n"                                                         \
@@ -32088,24 +32261,23 @@ int Project_Driver_Main (const Driver_Request *request);
   "\n"                                                                                           \
   "refuse:\n"                                                                                    \
   "  ret i1 false\n"                                                                             \
-  "}\n"
+  "}\n")
 
-#define YIELDING_FUTEX_TEXT(yield)                                                  \
-  "; A contended word lock yields the processor and then tries again.\n"            \
-  "define linkonce_odr i64 @__ada_sys_futex(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e" \
-    ", i64 %f) nounwind {\n"                                                        \
-  "entry:\n"                                                                        \
-  "  %wait = icmp eq i64 %b, " TEXT_OF (LINUX_FUTEX_WAIT_PRIVATE) "\n"              \
-  "  br i1 %wait, label %yield, label %out\n"                                       \
-  "\n"                                                                              \
-  "yield:\n"                                                                        \
-  "  %_y = call i32 @" yield "()\n"                                                 \
-  "  br label %out\n"                                                               \
-  "\n"                                                                              \
-  "out:\n"                                                                          \
-  "  ret i64 0\n"                                                                   \
-  "}\n"                                                                             \
-  "\n"
+#define YIELDING_FUTEX_TEXT(yield)                                                          \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_sys_futex", "i64 (i64, i64, i64, i64, i64, i64)", yield, \
+  "; A contended word lock yields the processor and then tries again.\n"                    \
+  "define linkonce_odr i64 @__ada_sys_futex(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"         \
+    ", i64 %f) nounwind {\n"                                                                \
+  "entry:\n"                                                                                \
+  "  %wait = icmp eq i64 %b, " TEXT_OF (LINUX_FUTEX_WAIT_PRIVATE) "\n"                      \
+  "  br i1 %wait, label %yield, label %out\n"                                               \
+  "\n"                                                                                      \
+  "yield:\n"                                                                                \
+  "  %_y = call i32 @" yield "()\n"                                                         \
+  "  br label %out\n"                                                                       \
+  "\n"                                                                                      \
+  "out:\n"                                                                                  \
+  "  ret i64 0\n")
 
 #define FREEBSD_UMTX_WAIT_UINT_PRIVATE  15
 #define FREEBSD_UMTX_WAKE_PRIVATE       16
@@ -32128,6 +32300,8 @@ int Project_Driver_Main (const Driver_Request *request);
 #endif
 
 #define UMTX_FUTEX_TEXT                                                                            \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_sys_futex", "i64 (i64, i64, i64, i64, i64, i64)",               \
+                   "_umtx_op llvm.memcpy.p0.p0.i64",                                               \
   "; A word wait uses the kernel's own _umtx_op on the word. The runtime waits\n"                  \
   "; with no limit or until an absolute instant on the monotonic clock, and a\n"                   \
   "; wake rouses as many sleepers as it asks for.\n"                                               \
@@ -32168,9 +32342,7 @@ int Project_Driver_Main (const Driver_Request *request);
   "  %expected_word = truncPTR i64 %expected to iPTR\n"                                            \
   "  %_w            = call i32 @_umtx_op(ptr %word, i32 " TEXT_OF (FREEBSD_UMTX_WAIT_UINT_PRIVATE) \
     ", iPTR %expected_word, ptr %size, ptr %limit)\n"                                              \
-  "  ret i64 0\n"                                                                                  \
-  "}\n"                                                                                            \
-  "\n"
+  "  ret i64 0\n")
 
 #define LINUX_CLOCK_REALTIME        0
 #define LINUX_CLOCK_MONOTONIC       1
@@ -32189,8 +32361,8 @@ _Static_assert (LINUX_AFFINITY_BYTES == 16 * 8,
                 "the affinity mask the emitted runtime counts is sixteen"
                 " 64-bit words");
 
-#define LINUX_SYSTEM_CALL(name, a, b, c, d, e, f)                            \
-  "call i64 @__ada_sys_" #name "(i64 " a ", i64 " b ", i64 " c ", i64 " d    \
+#define LINUX_SYSTEM_CALL(name, a, b, c, d, e, f)                         \
+  "call i64 @__ada_sys_" #name "(i64 " a ", i64 " b ", i64 " c ", i64 " d \
     ", i64 " e ", i64 " f ")"
 
 #ifdef __linux__
@@ -32246,7 +32418,7 @@ _Static_assert (LINUX_AFFINITY_BYTES == 16 * 8,
                   " the host's");
 #endif
 
-#define WINDOWS_WIDE_STORAGE                                                 \
+#define WINDOWS_WIDE_STORAGE                                             \
   "  %wide = alloca [" TEXT_OF (WINDOWS_PATH_UNITS) " x i16], align 2\n"
 #define WINDOWS_WIDE_NAME(name, failed)                                                         \
   "  %np       = inttoptr i64 " name " to ptr\n"                                                \
@@ -32257,15 +32429,17 @@ _Static_assert (LINUX_AFFINITY_BYTES == 16 * 8,
   "\n"                                                                                          \
   "named:\n"
 
-const char Runtime_Windows_Calls_Text[] =
+const Runtime_Row Runtime_Windows_Calls_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_win_temporary_prefix", "[4 x i16]", "",
     "; The kernel calls the file layer makes, answered by kernel32 in the\n"
     "; kernel's terms. Descriptors 0 to 2 are the standard handles, a failure\n"
     "; is negative, and the standard streams keep the console's text mode,\n"
     "; where a line ends in CR LF.\n"
     "@__ada_win_temporary_prefix = linkonce_odr constant [4 x i16] [i16 97, i16 100, i16 97"
       ", i16 0]\n"
-    "\n"
-    "define linkonce_odr ptr @__ada_win_handle(i64 %fd) nounwind {\n"
+    "\n")
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_win_handle", ("i64", "%fd"), " nounwind",
+                   "GetStdHandle",
     "entry:\n"
     "  %standard = icmp ult i64 %fd, 3\n"
     "  br i1 %standard, label %std, label %plain\n"
@@ -32278,10 +32452,9 @@ const char Runtime_Windows_Calls_Text[] =
     "\n"
     "plain:\n"
     "  %handle_ptr = inttoptr i64 %fd to ptr\n"
-    "  ret ptr %handle_ptr\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_win_write(ptr %h, ptr %data, i64 %n) nounwind {\n"
+    "  ret ptr %handle_ptr\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_win_write", ("ptr", "%h", "ptr", "%data",
+                    "i64", "%n"), " nounwind", "WriteFile",
     "entry:\n"
     "  %written_addr = alloca i32, align 4\n"
     "  store i32 0, ptr %written_addr\n"
@@ -32293,9 +32466,8 @@ const char Runtime_Windows_Calls_Text[] =
     "  %count32 = load i32, ptr %written_addr\n"
     "  %count   = zext i32 %count32 to i64\n"
     "  %result  = select i1 %failed, i64 -5, i64 %count\n"
-    "  ret i64 %result\n"
-    "}\n"
-    "\n"
+    "  ret i64 %result\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_win_text_out", "i64 (ptr, ptr, i64)", "memchr __ada_win_write",
     "; Write a standard stream's text up to its next line end, or that line end\n"
     "; as CR LF. The caller comes back for the rest.\n"
     "define linkonce_odr i64 @__ada_win_text_out(ptr %h, ptr %data, i64 %n) nounwind {\n"
@@ -32325,9 +32497,8 @@ const char Runtime_Windows_Calls_Text[] =
     "  %ending_written = call i64 @__ada_win_write(ptr %h, ptr %pair, i64 2)\n"
     "  %whole          = icmp eq i64 %ending_written, 2\n"
     "  %ending_result  = select i1 %whole, i64 1, i64 -5\n"
-    "  ret i64 %ending_result\n"
-    "}\n"
-    "\n"
+    "  ret i64 %ending_result\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_win_text_in", "i64 (ptr, i64)", "",
     "; Read standard input as text, dropping a CR that comes before an LF.\n"
     "define linkonce_odr i64 @__ada_win_text_in(ptr %p, i64 %n) nounwind {\n"
     "entry:\n"
@@ -32365,11 +32536,10 @@ const char Runtime_Windows_Calls_Text[] =
     "  br label %loop\n"
     "\n"
     "out:\n"
-    "  ret i64 %kept_count\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_read(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+    "  ret i64 %kept_count\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_read", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "__ada_win_handle ReadFile GetLastError __ada_win_text_in",
     "entry:\n"
     "  %h   = call ptr @__ada_win_handle(i64 %a)\n"
     "  %got = alloca i32, align 4\n"
@@ -32399,11 +32569,10 @@ const char Runtime_Windows_Calls_Text[] =
     "  ret i64 %t\n"
     "\n"
     "out:\n"
-    "  ret i64 %count\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_write(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+    "  ret i64 %count\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_write", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "__ada_win_handle __ada_win_text_out __ada_win_write",
     "entry:\n"
     "  %h        = call ptr @__ada_win_handle(i64 %a)\n"
     "  %data     = inttoptr i64 %b to ptr\n"
@@ -32416,38 +32585,33 @@ const char Runtime_Windows_Calls_Text[] =
     "\n"
     "raw:\n"
     "  %r = call i64 @__ada_win_write(ptr %h, ptr %data, i64 %c)\n"
-    "  ret i64 %r\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_close(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+    "  ret i64 %r\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_close", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "__ada_win_handle CloseHandle",
     "  %h      = call ptr @__ada_win_handle(i64 %a)\n"
     "  %ok     = call i32 @CloseHandle(ptr %h)\n"
     "  %failed = icmp eq i32 %ok, 0\n"
     "  %r      = select i1 %failed, i64 -9, i64 0\n"
-    "  ret i64 %r\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_statx(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+    "  ret i64 %r\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_statx", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind", "",
     "  %s   = inttoptr i64 %e to ptr\n"
     "  %bsp = getelementptr i8, ptr %s, i64 " TEXT_OF (LINUX_STATX_BLOCK_SIZE_OFFSET) "\n"
     "  store i32 " TEXT_OF (WINDOWS_STAT_BLOCK) ", ptr %bsp\n"
-    "  ret i64 0\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_ioctl(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+    "  ret i64 0\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_ioctl", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "__ada_win_handle GetConsoleMode",
     "  %h       = call ptr @__ada_win_handle(i64 %a)\n"
     "  %mode    = alloca i32, align 4\n"
     "  %ok      = call i32 @GetConsoleMode(ptr %h, ptr %mode)\n"
     "  %console = icmp ne i32 %ok, 0\n"
     "  %r       = select i1 %console, i64 0, i64 -25\n"
-    "  ret i64 %r\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_lseek(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+    "  ret i64 %r\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_lseek", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "__ada_win_handle GetFileType SetFilePointerEx",
     "entry:\n"
     "  %pos  = alloca i64, align 8\n"
     "  %h    = call ptr @__ada_win_handle(i64 %a)\n"
@@ -32464,9 +32628,10 @@ const char Runtime_Windows_Calls_Text[] =
     "  %failed = icmp eq i32 %ok, 0\n"
     "  %at     = load i64, ptr %pos\n"
     "  %r      = select i1 %failed, i64 -22, i64 %at\n"
-    "  ret i64 %r\n"
-    "}\n"
-    "\n"
+    "  ret i64 %r\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_sys_openat", "i64 (i64, i64, i64, i64, i64, i64)",
+                   "MultiByteToWideChar CreateFileW GetTempPathW GetTempFileNameW "
+                   "__ada_win_temporary_prefix",
     "; Translate C's open flags into CreateFileW's access and disposition. The\n"
     "; unnamed temporary file gets a fresh name in the temporary directory and\n"
     "; is deleted when it is closed.\n"
@@ -32533,11 +32698,10 @@ const char Runtime_Windows_Calls_Text[] =
     "  ret i64 %hi\n"
     "\n"
     "refuse:\n"
-    "  ret i64 -2\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_unlinkat(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+    "  ret i64 -2\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_unlinkat", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "MultiByteToWideChar RemoveDirectoryW DeleteFileW",
     "entry:\n"
   WINDOWS_WIDE_STORAGE
   WINDOWS_WIDE_NAME ("%b", "refuse")
@@ -32561,19 +32725,17 @@ const char Runtime_Windows_Calls_Text[] =
     "  ret i64 0\n"
     "\n"
     "refuse:\n"
-    "  ret i64 -2\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_clock_gettime(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+    "  ret i64 -2\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_clock_gettime", ("i64", "%a", "i64", "%b",
+                    "i64", "%c", "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "QueryPerformanceCounter",
     "  %ts = inttoptr i64 %b to ptr\n"
     "  store i64 0, ptr %ts\n"
     "  %nsp = getelementptr i8, ptr %ts, i64 8\n"
     "  %_q  = call i32 @QueryPerformanceCounter(ptr %nsp)\n"
-    "  ret i64 0\n"
-    "}\n"
-    "\n"
-  YIELDING_FUTEX_TEXT ("SwitchToThread");
+    "  ret i64 0\n")
+  YIELDING_FUTEX_TEXT ("SwitchToThread")
+  RUNTIME_ROWS_END };
 
 #define C_LIBRARY_STAT_BLOCK 4096
 #if defined(__APPLE__) or defined(__FreeBSD__) or defined(__QNX__)
@@ -32597,14 +32759,16 @@ const char Runtime_Windows_Calls_Text[] =
   "done:\n"                                            \
   "  ret i64 " call_result "\n"
 
-#define C_LIBRARY_OPEN_FLAG(kernel_bit, number, before, after)                         \
-  "  %" number "_bit = and i64 %c, " kernel_bit "\n"                                   \
-  "  %" number "_asked = icmp ne i64 %" number "_bit, 0\n"                             \
-  "  %" number " = load i32, ptr @__ada_c." number "\n"                                \
-  "  %" number "_given = select i1 %" number "_asked, i32 %" number ", i32 0\n"        \
+#define C_LIBRARY_OPEN_FLAG(kernel_bit, number, before, after)                  \
+  "  %" number "_bit = and i64 %c, " kernel_bit "\n"                            \
+  "  %" number "_asked = icmp ne i64 %" number "_bit, 0\n"                      \
+  "  %" number " = load i32, ptr @__ada_c." number "\n"                         \
+  "  %" number "_given = select i1 %" number "_asked, i32 %" number ", i32 0\n" \
   "  %" after " = or i32 %" before ", %" number "_given\n"
 
-const char Runtime_C_Library_Calls_Text[] =
+const Runtime_Row Runtime_C_Library_Calls_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_sys_read", "i64 (i64, i64, i64, i64, i64, i64)",
+                   "read __ada_error_location",
     "; The kernel calls the file layer makes, answered by the system's\n"
     "; unbuffered calls in the kernel's terms. A failure is the negated error\n"
     "; number.\n"
@@ -32616,56 +32780,51 @@ const char Runtime_C_Library_Calls_Text[] =
     "  %count  = truncPTR i64 %c to iPTR\n"
     "  %r_word = call iPTR @read(i32 %fd, ptr %p, iPTR %count)\n"
     "  %r      = sextPTR iPTR %r_word to i64\n"
-  C_LIBRARY_ERRNO_RESULT ("%r")
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_write(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+  C_LIBRARY_ERRNO_RESULT ("%r"))
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_write", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "write __ada_error_location",
     "entry:\n"
     "  %fd     = trunc i64 %a to i32\n"
     "  %p      = inttoptr i64 %b to ptr\n"
     "  %count  = truncPTR i64 %c to iPTR\n"
     "  %r_word = call iPTR @write(i32 %fd, ptr %p, iPTR %count)\n"
     "  %r      = sextPTR iPTR %r_word to i64\n"
-  C_LIBRARY_ERRNO_RESULT ("%r")
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_close(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+  C_LIBRARY_ERRNO_RESULT ("%r"))
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_close", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "close __ada_error_location",
     "entry:\n"
     "  %fd  = trunc i64 %a to i32\n"
     "  %r32 = call i32 @close(i32 %fd)\n"
     "  %r   = sext i32 %r32 to i64\n"
-  C_LIBRARY_ERRNO_RESULT ("%r")
-    "}\n"
-    "\n"
+  C_LIBRARY_ERRNO_RESULT ("%r"))
+  RUNTIME_ROUTINE (ROUTINE, "__ada_sys_statx", "i64 (i64, i64, i64, i64, i64, i64)", "",
     "; The C library's own buffer for a file is one page.\n"
     "define linkonce_odr i64 @__ada_sys_statx(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
       ", i64 %f) nounwind {\n"
     "  %s   = inttoptr i64 %e to ptr\n"
     "  %bsp = getelementptr i8, ptr %s, i64 " TEXT_OF (LINUX_STATX_BLOCK_SIZE_OFFSET) "\n"
     "  store i32 " TEXT_OF (C_LIBRARY_STAT_BLOCK) ", ptr %bsp\n"
-    "  ret i64 0\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_ioctl(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+    "  ret i64 0\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_ioctl", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind", "isatty",
     "  %fd       = trunc i64 %a to i32\n"
     "  %t        = call i32 @isatty(i32 %fd)\n"
     "  %terminal = icmp ne i32 %t, 0\n"
     "  %r        = select i1 %terminal, i64 0, i64 -25\n"
-    "  ret i64 %r\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_lseek(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+    "  ret i64 %r\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_lseek", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "lseek __ada_error_location",
     "entry:\n"
     "  %fd     = trunc i64 %a to i32\n"
     "  %whence = trunc i64 %c to i32\n"
     "  %r      = call i64 @lseek(i32 %fd, i64 %b, i32 %whence)\n"
-  C_LIBRARY_ERRNO_RESULT ("%r")
-    "}\n"
-    "\n"
+  C_LIBRARY_ERRNO_RESULT ("%r"))
+  RUNTIME_ROUTINE (ROUTINE, "__ada_sys_openat", "i64 (i64, i64, i64, i64, i64, i64)",
+                   "__ada_c.close_on_exec __ada_c.open_create __ada_c.open_exclusive "
+                   "__ada_c.open_truncate __ada_c.open_append open __ada_error_location",
     "; Translate the kernel's open flags into the C library's spelling. There is\n"
     "; no unnamed temporary file here, so the file layer names one itself.\n"
     "define linkonce_odr i64 @__ada_sys_openat(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
@@ -32690,11 +32849,10 @@ const char Runtime_C_Library_Calls_Text[] =
     "  %name = inttoptr i64 %b to ptr\n"
     "  %r32  = call i32 (ptr, i32, ...) @open(ptr %name, i32 %flags, i32 %mode)\n"
     "  %r    = sext i32 %r32 to i64\n"
-  C_LIBRARY_ERRNO_RESULT ("%r")
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_unlinkat(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+  C_LIBRARY_ERRNO_RESULT ("%r"))
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_unlinkat", ("i64", "%a", "i64", "%b", "i64", "%c",
+                    "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "rmdir unlink __ada_error_location",
     "entry:\n"
     "  %name      = inttoptr i64 %b to ptr\n"
     "  %directory = icmp eq i64 %c, 512\n"
@@ -32711,46 +32869,46 @@ const char Runtime_C_Library_Calls_Text[] =
     "judge:\n"
     "  %r32 = phi i32 [ %rd, %rmdir ], [ %ru, %unlink ]\n"
     "  %r   = sext i32 %r32 to i64\n"
-  C_LIBRARY_ERRNO_RESULT ("%r")
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_clock_gettime(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) nounwind {\n"
+  C_LIBRARY_ERRNO_RESULT ("%r"))
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_clock_gettime", ("i64", "%a", "i64", "%b",
+                    "i64", "%c", "i64", "%d", "i64", "%e", "i64", "%f"), " nounwind",
+                   "__ada_c.monotonic_clock clock_gettime",
     "  %ts    = inttoptr i64 %b to ptr\n"
     "  %clock = load i32, ptr @__ada_c.monotonic_clock\n"
     "  %_c    = call i32 @clock_gettime(i32 %clock, ptr %ts)\n"
-    "  ret i64 0\n"
-    "}\n"
-    "\n";
+    "  ret i64 0\n")
+  RUNTIME_ROWS_END };
 
-#define WORD_LOCK_ACQUIRE_TEXT                                                \
-  "define linkonce_odr void @__ada_word_lock(ptr %w) nounwind {\n"            \
-  "entry:\n"                                                                  \
-  "  %fast = cmpxchg ptr %w, i32 0, i32 1 acquire monotonic\n"                \
-  "  %got  = extractvalue { i32, i1 } %fast, 1\n"                             \
-  "  br i1 %got, label %out, label %contend\n"                                \
-  "\n"                                                                        \
-  "contend:\n"                                                                \
-  "  %was = atomicrmw xchg ptr %w, i32 2 acquire\n"                           \
-  "  %won = icmp eq i32 %was, 0\n"                                            \
-  "  br i1 %won, label %out, label %wait\n"                                   \
-  "\n"                                                                        \
+#define WORD_LOCK_ACQUIRE_TEXT                                     \
+  "define linkonce_odr void @__ada_word_lock(ptr %w) nounwind {\n" \
+  "entry:\n"                                                       \
+  "  %fast = cmpxchg ptr %w, i32 0, i32 1 acquire monotonic\n"     \
+  "  %got  = extractvalue { i32, i1 } %fast, 1\n"                  \
+  "  br i1 %got, label %out, label %contend\n"                     \
+  "\n"                                                             \
+  "contend:\n"                                                     \
+  "  %was = atomicrmw xchg ptr %w, i32 2 acquire\n"                \
+  "  %won = icmp eq i32 %was, 0\n"                                 \
+  "  br i1 %won, label %out, label %wait\n"                        \
+  "\n"                                                             \
   "wait:\n"
 
-#define WORD_LOCK_RETURN_TEXT                                                 \
-  "  br label %contend\n"                                                     \
-  "\n"                                                                        \
-  "out:\n"                                                                    \
-  "  ret void\n"                                                              \
+#define WORD_LOCK_RETURN_TEXT \
+  "  br label %contend\n"     \
+  "\n"                        \
+  "out:\n"                    \
+  "  ret void\n"              \
   "}\n"
 
 #define FUTEX_WORD_LOCK_TEXT                                                           \
+  RUNTIME_ROW (ROUTINE, "__ada_word_lock", "void (ptr)", "__ada_sys_futex",            \
   WORD_LOCK_ACQUIRE_TEXT                                                               \
   "  %wi  = ptrtoint ptr %w to i64\n"                                                  \
   "  %_fw = call i64 @__ada_sys_futex(i64 %wi, i64 128, i64 2, i64 0, i64 0, i64 0)\n" \
-  WORD_LOCK_RETURN_TEXT
+  WORD_LOCK_RETURN_TEXT)
 
 #define FUTEX_WORD_UNLOCK_TEXT                                                         \
+  RUNTIME_ROW (ROUTINE, "__ada_word_unlock", "void (ptr)", "__ada_sys_futex",          \
   "define linkonce_odr void @__ada_word_unlock(ptr %w) nounwind {\n"                   \
   "entry:\n"                                                                           \
   "  %was   = atomicrmw xchg ptr %w, i32 0 release\n"                                  \
@@ -32764,45 +32922,47 @@ const char Runtime_C_Library_Calls_Text[] =
   "\n"                                                                                 \
   "out:\n"                                                                             \
   "  ret void\n"                                                                       \
-  "}\n"
+  "}\n")
 
-#define FILE_READ_STATE_TEXT                                                  \
-  "  %rpp  = getelementptr i8, ptr %f, i64 32\n"                              \
-  "  %rep  = getelementptr i8, ptr %f, i64 40\n"                              \
-  "  %pbp  = getelementptr i8, ptr %f, i64 12\n"                              \
-  "  %rpos = load i64, ptr %rpp\n"                                            \
-  "  %rend = load i64, ptr %rep\n"                                            \
+#define FILE_READ_STATE_TEXT                     \
+  "  %rpp  = getelementptr i8, ptr %f, i64 32\n" \
+  "  %rep  = getelementptr i8, ptr %f, i64 40\n" \
+  "  %pbp  = getelementptr i8, ptr %f, i64 12\n" \
+  "  %rpos = load i64, ptr %rpp\n"               \
+  "  %rend = load i64, ptr %rep\n"               \
   "  %pb   = load i32, ptr %pbp\n"
 
-#define FILE_READ_AHEAD_TEXT                                                  \
-  FILE_READ_STATE_TEXT                                                        \
-  "  %unread   = sub i64 %rend, %rpos\n"                                      \
-  "  %pushed   = icmp sge i32 %pb, 0\n"                                       \
-  "  %pushed64 = zext i1 %pushed to i64\n"                                    \
+#define FILE_READ_AHEAD_TEXT                   \
+  FILE_READ_STATE_TEXT                         \
+  "  %unread   = sub i64 %rend, %rpos\n"       \
+  "  %pushed   = icmp sge i32 %pb, 0\n"        \
+  "  %pushed64 = zext i1 %pushed to i64\n"     \
   "  %ahead    = add i64 %unread, %pushed64\n"
 
-#define FILE_SWITCH_TO_READING_TEXT                                           \
-  "  %write_fill_addr = getelementptr i8, ptr %f, i64 48\n"                   \
-  "  %wpos            = load i64, ptr %write_fill_addr\n"                     \
-  "  %writing         = icmp sgt i64 %wpos, 0\n"                              \
-  "  br i1 %writing, label %switch, label %pushed\n"                          \
-  "\n"                                                                        \
-  "switch:\n"                                                                 \
-  "  %_s = call i32 @__ada_file_flush_locked(ptr %f)\n"                       \
-  "  br label %pushed\n"                                                      \
-  "\n"                                                                        \
-  "pushed:\n"                                                                 \
-  "  %pbp    = getelementptr i8, ptr %f, i64 12\n"                            \
-  "  %pb     = load i32, ptr %pbp\n"                                          \
+#define FILE_SWITCH_TO_READING_TEXT                         \
+  "  %write_fill_addr = getelementptr i8, ptr %f, i64 48\n" \
+  "  %wpos            = load i64, ptr %write_fill_addr\n"   \
+  "  %writing         = icmp sgt i64 %wpos, 0\n"            \
+  "  br i1 %writing, label %switch, label %pushed\n"        \
+  "\n"                                                      \
+  "switch:\n"                                               \
+  "  %_s = call i32 @__ada_file_flush_locked(ptr %f)\n"     \
+  "  br label %pushed\n"                                    \
+  "\n"                                                      \
+  "pushed:\n"                                               \
+  "  %pbp    = getelementptr i8, ptr %f, i64 12\n"          \
+  "  %pb     = load i32, ptr %pbp\n"                        \
   "  %has_pb = icmp sge i32 %pb, 0\n"
 
-#define FILE_LOCK_MAY_TEXT(mode, granted, refused)                                   \
-  "  %lock_addr = getelementptr i8, ptr %f, i64 8\n"                                 \
-  "  call void @__ada_word_lock(ptr %lock_addr)\n"                                   \
-  "  %may = call i1 @__ada_file_may(ptr %f, i32 " mode ")\n"                         \
+#define FILE_LOCK_MAY_TEXT(mode, granted, refused)           \
+  "  %lock_addr = getelementptr i8, ptr %f, i64 8\n"         \
+  "  call void @__ada_word_lock(ptr %lock_addr)\n"           \
+  "  %may = call i1 @__ada_file_may(ptr %f, i32 " mode ")\n" \
   "  br i1 %may, label %" granted ", label %" refused "\n"
 
-const char Runtime_Own_Files_Text[] =
+const Runtime_Row Runtime_Own_Files_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_file_stdin",
+               "{ i32, i32, i32, i32, ptr, i64, i64, i64, i64, ptr, i64 }", "",
     "; Buffered files over the kernel's descriptors, modelled on the C library's\n"
     "; stdio: the same calls, the same buffer sizes and the same moments of\n"
     "; writing, so output interleaves just as it did with stdio.\n"
@@ -32813,31 +32973,42 @@ const char Runtime_Own_Files_Text[] =
     "; buffered, 64 unbuffered, 128 standard, 256 ready.\n"
     "@__ada_file_stdin = linkonce_odr global { i32, i32, i32, i32, ptr, i64, i64, i64, i64, ptr"
       ", i64 } { i32 0, i32 129, i32 0, i32 -1, ptr null, i64 0, i64 0, i64 0, i64 0, ptr null"
-      ", i64 0 }, align 8\n"
+      ", i64 0 }, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_file_stdout",
+               "{ i32, i32, i32, i32, ptr, i64, i64, i64, i64, ptr, i64 }", "",
     "@__ada_file_stdout = linkonce_odr global { i32, i32, i32, i32, ptr, i64, i64, i64, i64, ptr"
       ", i64 } { i32 1, i32 130, i32 0, i32 -1, ptr null, i64 0, i64 0, i64 0, i64 0, ptr null"
-      ", i64 0 }, align 8\n"
+      ", i64 0 }, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_file_stderr",
+               "{ i32, i32, i32, i32, ptr, i64, i64, i64, i64, ptr, i64 }", "",
     "@__ada_file_stderr = linkonce_odr global { i32, i32, i32, i32, ptr, i64, i64, i64, i64, ptr"
       ", i64 } { i32 2, i32 194, i32 0, i32 -1, ptr null, i64 0, i64 0, i64 0, i64 0, ptr null"
-      ", i64 0 }, align 8\n"
-    "@__ada_file_list = linkonce_odr global ptr null, align 8\n"
-    "@__ada_file_list_lock = linkonce_odr global i32 0, align 4\n"
-    "@__ada_file_temporary_directory = linkonce_odr constant [5 x i8] c\"/tmp\\00\"\n"
+      ", i64 0 }, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_file_list", "ptr", "",
+    "@__ada_file_list = linkonce_odr global ptr null, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_file_list_lock", "i32", "",
+    "@__ada_file_list_lock = linkonce_odr global i32 0, align 4\n")
+  RUNTIME_ROW (OBJECT, "__ada_file_temporary_directory", "[5 x i8]", "",
+    "@__ada_file_temporary_directory = linkonce_odr constant [5 x i8] c\"/tmp\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_file_temporary_count", "i32", "",
     "@__ada_file_temporary_count = linkonce_odr global i32 0, align 4\n"
-    "\n"
+    "\n")
+  RUNTIME_ROW (ROUTINE, "__ada_stdin", "iPTR ()", "__ada_file_stdin",
     "define linkonce_odr iPTR @__ada_stdin() nounwind willreturn memory(none) {\n"
     "  ret iPTR ptrtoint (ptr @__ada_file_stdin to iPTR)\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_stdout", "iPTR ()", "__ada_file_stdout",
     "define linkonce_odr iPTR @__ada_stdout() nounwind willreturn memory(none) {\n"
     "  ret iPTR ptrtoint (ptr @__ada_file_stdout to iPTR)\n"
-    "}\n"
-    "define linkonce_odr iPTR @__ada_stderr() nounwind willreturn memory(none) {\n"
-    "  ret iPTR ptrtoint (ptr @__ada_file_stderr to iPTR)\n"
-    "}\n"
-    "\n"
+    "}\n")
+  RUNTIME_DEFINED (ROUTINE, "iPTR", "__ada_stderr", (), " nounwind willreturn memory(none)",
+                   "__ada_file_stderr",
+    "  ret iPTR ptrtoint (ptr @__ada_file_stderr to iPTR)\n")
   FUTEX_WORD_LOCK_TEXT
-    "\n"
+  RUNTIME_PROSE (
+    "\n")
   FUTEX_WORD_UNLOCK_TEXT
+  RUNTIME_ROUTINE (ROUTINE, "__ada_descriptor_write", "i32 (i32, ptr, i64)", "__ada_sys_write",
     "\n"
     "; Write all %n bytes at %data to descriptor %fd, retrying after\n"
     "; interruptions and short writes. Returns 0, or -1 if the kernel refuses.\n"
@@ -32871,9 +33042,8 @@ const char Runtime_Own_Files_Text[] =
     "  ret i32 0\n"
     "\n"
     "bad:\n"
-    "  ret i32 -1\n"
-    "}\n"
-    "\n"
+    "  ret i32 -1\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_descriptor_read", "i64 (i32, ptr, i64)", "__ada_sys_read",
     "; Read up to %n bytes from %fd into %data, retrying after interruptions.\n"
     "; Returns the count, 0 at end of file, or -1.\n"
     "define linkonce_odr i64 @__ada_descriptor_read(i32 %fd, ptr %data, i64 %n) nounwind {\n"
@@ -32890,14 +33060,14 @@ const char Runtime_Own_Files_Text[] =
     "judge:\n"
     "  %failed = icmp slt i64 %r, 0\n"
     "  %result = select i1 %failed, i64 -1, i64 %r\n"
-    "  ret i64 %result\n"
-    "}\n"
-    "\n"
+    "  ret i64 %result\n")
+  RUNTIME_ROW (OBJECT, "__ada_empty_path", "[1 x i8]", "",
     "; The first use of a file decides its buffering: none for an unbuffered\n"
     "; file, line by line on a terminal, and otherwise the descriptor's\n"
     "; preferred block size.\n"
-    "@__ada_empty_path = linkonce_odr constant [1 x i8] zeroinitializer\n"
-    "define linkonce_odr void @__ada_file_ready(ptr %f) nounwind {\n"
+    "@__ada_empty_path = linkonce_odr constant [1 x i8] zeroinitializer\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_file_ready", ("ptr", "%f"), " nounwind",
+                   "__ada_sys_ioctl __ada_empty_path __ada_sys_statx",
     "entry:\n"
     "  %flags_addr = getelementptr i8, ptr %f, i64 4\n"
     "  %flags      = load i32, ptr %flags_addr\n"
@@ -32937,9 +33107,8 @@ const char Runtime_Own_Files_Text[] =
     "  br label %out\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROW (ROUTINE, "__ada_file_buffer", "ptr (ptr)", "malloc",
     "; The buffer of a buffered file, made when first needed. If there's no\n"
     "; memory for it, it is null and the file becomes unbuffered. Whatever is\n"
     "; buffered is flushed when the process ends, even under a non-Ada main.\n"
@@ -32971,10 +33140,13 @@ const char Runtime_Own_Files_Text[] =
     "  %r = phi ptr [ %buffer, %entry ], [ null, %make ], [ %new_buffer, %alloc ]"
       ", [ null, %unbuffer ]\n"
     "  ret ptr %r\n"
-    "}\n"
+    "}\n")
+  RUNTIME_MORE ("__ada_files_flush_all",
     " @llvm.global_dtors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535"
       ", ptr @__ada_files_flush_all, ptr null }]\n"
-    "\n"
+    "\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_file_flush_locked", "i32 (ptr)",
+                   "__ada_descriptor_write __ada_sys_lseek",
     "; Write out whatever is waiting. Anything read ahead but not consumed is\n"
     "; given back by seeking over it, if the file can seek.\n"
     "define linkonce_odr i32 @__ada_file_flush_locked(ptr %f) nounwind {\n"
@@ -33020,9 +33192,8 @@ const char Runtime_Own_Files_Text[] =
     "  br label %ok\n"
     "\n"
     "ok:\n"
-    "  ret i32 0\n"
-    "}\n"
-    "\n"
+    "  ret i32 0\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_file_to_write", "void (ptr)", "__ada_file_flush_locked",
     "; A file that is about to be written stops reading ahead.\n"
     "define linkonce_odr void @__ada_file_to_write(ptr %f) nounwind {\n"
     "entry:\n"
@@ -33040,10 +33211,10 @@ const char Runtime_Own_Files_Text[] =
     "  br label %out\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i32 @__ada_fflush(iPTR %stream_word) nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_fflush", ("iPTR", "%stream_word"), " nounwind",
+                   "__ada_files_flush_all __ada_word_lock __ada_file_flush_locked "
+                   "__ada_word_unlock",
     "entry:\n"
     "  %stream = zextPTR iPTR %stream_word to i64\n"
     "  %all    = icmp eq i64 %stream, 0\n"
@@ -33059,10 +33230,9 @@ const char Runtime_Own_Files_Text[] =
     "  call void @__ada_word_lock(ptr %lock_addr)\n"
     "  %rc = call i32 @__ada_file_flush_locked(ptr %f)\n"
     "  call void @__ada_word_unlock(ptr %lock_addr)\n"
-    "  ret i32 %rc\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_file_flush_writes(ptr %f) nounwind {\n"
+    "  ret i32 %rc\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_file_flush_writes", ("ptr", "%f"), " nounwind",
+                   "__ada_word_lock __ada_file_flush_locked __ada_word_unlock",
     "entry:\n"
     "  %lock_addr = getelementptr i8, ptr %f, i64 8\n"
     "  call void @__ada_word_lock(ptr %lock_addr)\n"
@@ -33077,9 +33247,10 @@ const char Runtime_Own_Files_Text[] =
     "\n"
     "out:\n"
     "  call void @__ada_word_unlock(ptr %lock_addr)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_files_flush_all", "void ()",
+                   "__ada_file_flush_writes __ada_file_stdout __ada_file_stderr __ada_word_lock "
+                   "__ada_file_list_lock __ada_file_list __ada_word_unlock",
     "; At the end of the program, and before reading a terminal, write out\n"
     "; everything that is waiting.\n"
     "define linkonce_odr void @__ada_files_flush_all() nounwind noinline {\n"
@@ -33103,9 +33274,10 @@ const char Runtime_Own_Files_Text[] =
     "\n"
     "out:\n"
     "  call void @__ada_word_unlock(ptr @__ada_file_list_lock)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_file_write_locked", "i32 (ptr, ptr, i64)",
+                   "__ada_file_buffer __ada_descriptor_write llvm.memcpy.p0.p0.i64 "
+                   "__ada_file_flush_locked memchr",
     "; Write %total bytes from %src into a locked, ready file that is writing.\n"
     "; They go into the buffer while they fit; otherwise the buffer is written\n"
     "; out, whole blocks follow directly, and the tail is buffered. A newline\n"
@@ -33187,10 +33359,12 @@ const char Runtime_Own_Files_Text[] =
     "  ret i32 0\n"
     "\n"
     "failed:\n"
-    "  ret i32 -1\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i32 @__ada_fputc(i32 %c, iPTR %stream_word) nounwind {\n"
+    "  ret i32 -1\n")
+  RUNTIME_DEFINED (LARGE_ROUTINE, "i32", "__ada_fputc", ("i32", "%c", "iPTR", "%stream_word"),
+                   " nounwind",
+                   "__ada_word_lock __ada_file_may __ada_file_ready __ada_file_to_write "
+                   "__ada_file_buffer __ada_file_flush_locked __ada_file_write_locked "
+                   "__ada_word_unlock",
     "entry:\n"
     "  %stream = zextPTR iPTR %stream_word to i64\n"
     "  %f      = inttoptr i64 %stream to ptr\n"
@@ -33247,9 +33421,10 @@ const char Runtime_Own_Files_Text[] =
     "\n"
     "failed:\n"
     "  call void @__ada_word_unlock(ptr %lock_addr)\n"
-    "  ret i32 -1\n"
-    "}\n"
-    "\n"
+    "  ret i32 -1\n")
+  RUNTIME_ROW (ROUTINE, "__ada_fwrite", "iPTR (iPTR, iPTR, iPTR, iPTR)",
+               "__ada_word_lock __ada_file_may __ada_file_ready __ada_file_to_write "
+               "__ada_file_write_locked __ada_word_unlock",
     "define linkonce_odr iPTR @__ada_fwrite(iPTR %data_word, iPTR %size_word, iPTR %count_word"
       ", iPTR %stream_word) nounwind {\n"
     "entry:\n"
@@ -33282,7 +33457,9 @@ const char Runtime_Own_Files_Text[] =
     "failed:\n"
     "  call void @__ada_word_unlock(ptr %lock_addr)\n"
     "  ret iPTR 0\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_file_fill", "i64 (ptr, ptr, i64)",
+                   "__ada_file_stdout __ada_file_flush_writes __ada_descriptor_read",
     "; A read from a terminal first writes out what the program has written, so\n"
     "; a prompt is shown before we wait for its answer.\n"
     "define linkonce_odr i64 @__ada_file_fill(ptr %f, ptr %into, i64 %n) nounwind {\n"
@@ -33312,9 +33489,10 @@ const char Runtime_Own_Files_Text[] =
     "  %flags2   = load i32, ptr %flags_addr\n"
     "  %flags3   = or i32 %flags2, %marks\n"
     "  store i32 %flags3, ptr %flags_addr\n"
-    "  ret i64 %r\n"
-    "}\n"
-    "\n"
+    "  ret i64 %r\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_file_read_locked", "i64 (ptr, ptr, i64)",
+                   "__ada_file_flush_locked __ada_file_buffer llvm.memcpy.p0.p0.i64 "
+                   "__ada_file_fill",
     "; Read up to %total bytes into %dst from a locked, ready file: first what\n"
     "; was pushed back and read ahead, then refill the buffer while the rest is\n"
     "; smaller than it, otherwise read the descriptor directly. Returns the\n"
@@ -33392,9 +33570,9 @@ const char Runtime_Own_Files_Text[] =
     "  br i1 %dgot, label %loop, label %finish\n"
     "\n"
     "finish:\n"
-    "  ret i64 %got\n"
-    "}\n"
-    "\n"
+    "  ret i64 %got\n")
+  RUNTIME_ROW (ROUTINE, "__ada_file_getc_locked", "i32 (ptr)",
+               "__ada_file_flush_locked __ada_file_read_locked",
     "; The next byte of a locked, ready file, or -1.\n"
     "define linkonce_odr i32 @__ada_file_getc_locked(ptr %f) nounwind {\n"
     "entry:\n"
@@ -33432,8 +33610,10 @@ const char Runtime_Own_Files_Text[] =
     "  %some = icmp eq i64 %got, 1\n"
     "  %r    = select i1 %some, i32 %c1w, i32 -1\n"
     "  ret i32 %r\n"
-    "}\n"
-    "define linkonce_odr i32 @__ada_fgetc(iPTR %stream_word) nounwind {\n"
+    "}\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_fgetc", ("iPTR", "%stream_word"), " nounwind",
+                   "__ada_word_lock __ada_file_may __ada_file_ready __ada_file_getc_locked "
+                   "__ada_word_unlock",
     "entry:\n"
     "  %stream = zextPTR iPTR %stream_word to i64\n"
     "  %f      = inttoptr i64 %stream to ptr\n"
@@ -33447,9 +33627,8 @@ const char Runtime_Own_Files_Text[] =
     "\n"
     "refused:\n"
     "  call void @__ada_word_unlock(ptr %lock_addr)\n"
-    "  ret i32 -1\n"
-    "}\n"
-    "\n"
+    "  ret i32 -1\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_file_may", "i1 (ptr, i32)", "",
     "; A file opened without the access %need is refused it, as in C, and\n"
     "; marked as in error.\n"
     "define linkonce_odr i1 @__ada_file_may(ptr %f, i32 %need) nounwind {\n"
@@ -33466,11 +33645,11 @@ const char Runtime_Own_Files_Text[] =
     "no:\n"
     "  %fe = or i32 %flags, 16\n"
     "  store i32 %fe, ptr %flags_addr\n"
-    "  ret i1 false\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr iPTR @__ada_fgets(iPTR %buffer_word, i32 %size"
-      ", iPTR %stream_word) nounwind {\n"
+    "  ret i1 false\n")
+  RUNTIME_DEFINED (LARGE_ROUTINE, "iPTR", "__ada_fgets", ("iPTR", "%buffer_word",
+                    "i32", "%size", "iPTR", "%stream_word"), " nounwind",
+                   "__ada_word_lock __ada_file_may __ada_word_unlock __ada_file_ready "
+                   "__ada_file_getc_locked",
     "entry:\n"
     "  %buffer = zextPTR iPTR %buffer_word to i64\n"
     "  %stream = zextPTR iPTR %stream_word to i64\n"
@@ -33530,10 +33709,9 @@ const char Runtime_Own_Files_Text[] =
     "  %empty         = icmp eq i64 %count, 0\n"
     "  %result        = select i1 %empty, i64 0, i64 %buffer\n"
     "  %result_word_2 = truncPTR i64 %result to iPTR\n"
-    "  ret iPTR %result_word_2\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i32 @__ada_ungetc(i32 %c, iPTR %stream_word) nounwind {\n"
+    "  ret iPTR %result_word_2\n")
+  RUNTIME_DEFINED (LARGE_ROUTINE, "i32", "__ada_ungetc", ("i32", "%c", "iPTR", "%stream_word"),
+                   " nounwind", "__ada_word_lock __ada_word_unlock",
     "entry:\n"
     "  %stream = zextPTR iPTR %stream_word to i64\n"
     "  %eof    = icmp slt i32 %c, 0\n"
@@ -33590,9 +33768,10 @@ const char Runtime_Own_Files_Text[] =
     "  %cleared    = and i32 %flags, -9\n"
     "  store i32 %cleared, ptr %flags_addr\n"
     "  call void @__ada_word_unlock(ptr %lock_addr)\n"
-    "  ret i32 %byte\n"
-    "}\n"
-    "\n"
+    "  ret i32 %byte\n")
+  RUNTIME_ROW (ROUTINE, "__ada_fread", "iPTR (iPTR, iPTR, iPTR, iPTR)",
+               "__ada_word_lock __ada_file_may __ada_word_unlock __ada_file_ready "
+               "__ada_file_read_locked",
     "define linkonce_odr iPTR @__ada_fread(iPTR %data_word, iPTR %size_word, iPTR %count_word"
       ", iPTR %stream_word) nounwind {\n"
     "entry:\n"
@@ -33623,8 +33802,9 @@ const char Runtime_Own_Files_Text[] =
     "  %items         = udiv i64 %got, %size\n"
     "  %result_word_1 = truncPTR i64 %items to iPTR\n"
     "  ret iPTR %result_word_1\n"
-    "}\n"
-    "define linkonce_odr i64 @__ada_ftell(iPTR %stream_word) nounwind {\n"
+    "}\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_ftell", ("iPTR", "%stream_word"), " nounwind",
+                   "__ada_word_lock __ada_sys_lseek __ada_word_unlock",
     "entry:\n"
     "  %stream    = zextPTR iPTR %stream_word to i64\n"
     "  %f         = inttoptr i64 %stream to ptr\n"
@@ -33654,10 +33834,10 @@ const char Runtime_Own_Files_Text[] =
     "\n"
     "failed:\n"
     "  call void @__ada_word_unlock(ptr %lock_addr)\n"
-    "  ret i64 -1\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i32 @__ada_fseek(iPTR %stream_word, i64 %offset, i32 %whence) nounwind {\n"
+    "  ret i64 -1\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_fseek", ("iPTR", "%stream_word", "i64", "%offset",
+                    "i32", "%whence"), " nounwind",
+                   "__ada_word_lock __ada_file_flush_locked __ada_sys_lseek __ada_word_unlock",
     "entry:\n"
     "  %stream    = zextPTR iPTR %stream_word to i64\n"
     "  %f         = inttoptr i64 %stream to ptr\n"
@@ -33707,9 +33887,10 @@ const char Runtime_Own_Files_Text[] =
     "\n"
     "failed:\n"
     "  call void @__ada_word_unlock(ptr %lock_addr)\n"
-    "  ret i32 -1\n"
-    "}\n"
-    "\n"
+    "  ret i32 -1\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_file_adopt", "i64 (i32, i32)",
+                   "malloc __ada_sys_close llvm.memset.p0.i64 __ada_word_lock "
+                   "__ada_file_list_lock __ada_file_list __ada_word_unlock",
     "; A file record for descriptor %fd, added to the list of open files.\n"
     "define linkonce_odr i64 @__ada_file_adopt(i32 %fd, i32 %flags) nounwind {\n"
     "entry:\n"
@@ -33736,9 +33917,9 @@ const char Runtime_Own_Files_Text[] =
     "  store ptr %f, ptr @__ada_file_list\n"
     "  call void @__ada_word_unlock(ptr @__ada_file_list_lock)\n"
     "  %fi = ptrtoint ptr %f to i64\n"
-    "  ret i64 %fi\n"
-    "}\n"
-    "\n"
+    "  ret i64 %fi\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_fopen", "iPTR (iPTR, iPTR)",
+                   "__ada_sys_openat __ada_sys_lseek __ada_file_adopt",
     "; C's fopen modes: r, w or a, with + to both read and write. A b has no\n"
     "; meaning here and is ignored.\n"
     "define linkonce_odr iPTR @__ada_fopen(iPTR %name_word, iPTR %mode_word) nounwind {\n"
@@ -33815,9 +33996,11 @@ const char Runtime_Own_Files_Text[] =
     "  %fd32 = trunc i64 %fd to i32\n"
     "  %file = call i64 @__ada_file_adopt(i32 %fd32, i32 %fl)\n"
     "  %result_word_1 = truncPTR i64 %file to iPTR\n"
-    "  ret iPTR %result_word_1\n"
-    "}\n"
-    "\n"
+    "  ret iPTR %result_word_1\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_tmpfile", "iPTR ()",
+                   "__ada_file_temporary_directory __ada_sys_openat __ada_file_temporary_count "
+                   "__ada_sys_clock_gettime llvm.memcpy.p0.p0.i64 __ada_sys_unlinkat "
+                   "__ada_file_adopt",
     "; A file with no name that disappears when it is closed: an unnamed file\n"
     "; if the file system offers one, otherwise a fresh name that is removed as\n"
     "; soon as the file is open.\n"
@@ -33891,10 +34074,10 @@ const char Runtime_Own_Files_Text[] =
     "  %fd32 = trunc i64 %fdf to i32\n"
     "  %file = call i64 @__ada_file_adopt(i32 %fd32, i32 3)\n"
     "  %result_word_1 = truncPTR i64 %file to iPTR\n"
-    "  ret iPTR %result_word_1\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i32 @__ada_fclose(iPTR %stream_word) nounwind {\n"
+    "  ret iPTR %result_word_1\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_fclose", ("iPTR", "%stream_word"), " nounwind",
+                   "__ada_word_lock __ada_file_flush_locked __ada_sys_close free "
+                   "__ada_word_unlock __ada_file_list_lock __ada_file_list",
     "entry:\n"
     "  %stream    = zextPTR iPTR %stream_word to i64\n"
     "  %f         = inttoptr i64 %stream to ptr\n"
@@ -33947,10 +34130,9 @@ const char Runtime_Own_Files_Text[] =
     "unlisted:\n"
     "  call void @__ada_word_unlock(ptr @__ada_file_list_lock)\n"
     "  call void @free(ptr %f)\n"
-    "  ret i32 %result\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i32 @__ada_remove(iPTR %name_word) nounwind {\n"
+    "  ret i32 %result\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_remove", ("iPTR", "%name_word"), " nounwind",
+                   "__ada_sys_unlinkat",
     "entry:\n"
     "  %name      = zextPTR iPTR %name_word to i64\n"
     "  %r         = call i64 @__ada_sys_unlinkat(i64 -100, i64 %name, i64 0, i64 0, i64 0, i64 0)\n"
@@ -33965,9 +34147,8 @@ const char Runtime_Own_Files_Text[] =
     "  %rf     = phi i64 [ %r, %entry ], [ %r2, %rmdir ]\n"
     "  %bad    = icmp slt i64 %rf, 0\n"
     "  %result = select i1 %bad, i32 -1, i32 0\n"
-    "  ret i32 %result\n"
-    "}\n"
-    "\n"
+    "  ret i32 %result\n")
+  RUNTIME_ROW (ROUTINE, "__ada_file_modified", "i32 (iPTR, iPTR)", "__ada_sys_statx",
     "; When the file a path names was last modified, as seconds and nanoseconds\n"
     "; since 1970 in the two words at the instant. The record says which of its\n"
     "; fields were filled in. A route that cannot tell the time fills in none,\n"
@@ -33997,9 +34178,12 @@ const char Runtime_Own_Files_Text[] =
     "  store i64 %nanoseconds, ptr %nanoseconds_out\n"
     "  %result           = select i1 %known, i32 0, i32 -1\n"
     "  ret i32 %result\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
 #define REAL_ROUNDING_FUNCTION(type, suffix, integral)                            \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_round_" suffix, type " (" type ")",            \
+                   "llvm.fabs." suffix " llvm.copysign." suffix,                  \
   "define linkonce_odr " type " @__ada_round_" suffix "("                         \
     type " %x) alwaysinline nounwind willreturn memory(none) {\n"                 \
   "  %a    = call " type " @llvm.fabs." suffix "(" type " %x)\n"                  \
@@ -34012,37 +34196,37 @@ const char Runtime_Own_Files_Text[] =
   "  %near = select i1 %tie, " type " %away, " type " %even\n"                    \
   "  %m    = select i1 %big, " type " %a, " type " %near\n"                       \
   "  %r    = call " type " @llvm.copysign." suffix "(" type " %m, " type " %x)\n" \
-  "  ret " type " %r\n"                                                           \
-  "}\n"                                                                           \
-  "\n"
+  "  ret " type " %r\n")
 
-const char Runtime_Real_Arithmetic_Text[] =
+const Runtime_Row Runtime_Real_Arithmetic_Text[] = {
+  RUNTIME_PROSE (
     "; Rounding half away from zero, and raising a real to an integer power in\n"
-    "; the extended format, neither of which needs a maths library.\n"
+    "; the extended format, neither of which needs a maths library.\n")
   REAL_ROUNDING_FUNCTION ("float",  "f32", "8388608.0")
-  REAL_ROUNDING_FUNCTION ("double", "f64", "4503599627370496.0");
+  REAL_ROUNDING_FUNCTION ("double", "f64", "4503599627370496.0")
+  RUNTIME_ROWS_END };
 
-#define FLOATING_ADJACENT_FUNCTION(type, suffix, bits, least_negative)               \
-  "define linkonce_odr hidden " type " @__ada_float_adjacent." suffix "(" type " %x" \
-    ", " type " %towards) nounwind willreturn memory(none) {\n"                      \
-  "  %same     = fcmp ueq " type " %x, %towards\n"                                   \
-  "  %up       = fcmp olt " type " %x, %towards\n"                                   \
-  "  %bits     = bitcast " type " %x to " bits "\n"                                  \
-  "  %negative = icmp slt " bits " %bits, 0\n"                                       \
-  "  %grows    = xor i1 %up, %negative\n"                                            \
-  "  %larger   = add " bits " %bits, 1\n"                                            \
-  "  %smaller  = sub " bits " %bits, 1\n"                                            \
-  "  %stepped  = select i1 %grows, " bits " %larger, " bits " %smaller\n"            \
-  "  %zero     = fcmp oeq " type " %x, 0.0\n"                                        \
-  "  %least    = select i1 %up, " bits " 1, " bits " " least_negative "\n"           \
-  "  %chosen   = select i1 %zero, " bits " %least, " bits " %stepped\n"              \
-  "  %next     = bitcast " bits " %chosen to " type "\n"                             \
-  "  %r        = select i1 %same, " type " %x, " type " %next\n"                     \
-  "  ret " type " %r\n"                                                              \
-  "}\n"                                                                              \
-  "\n"
+#define FLOATING_ADJACENT_FUNCTION(type, suffix, bits, least_negative)                        \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_float_adjacent." suffix, type " (" type ", " type ")", "", \
+  "define linkonce_odr hidden " type " @__ada_float_adjacent." suffix "(" type " %x"          \
+    ", " type " %towards) nounwind willreturn memory(none) {\n"                               \
+  "  %same     = fcmp ueq " type " %x, %towards\n"                                            \
+  "  %up       = fcmp olt " type " %x, %towards\n"                                            \
+  "  %bits     = bitcast " type " %x to " bits "\n"                                           \
+  "  %negative = icmp slt " bits " %bits, 0\n"                                                \
+  "  %grows    = xor i1 %up, %negative\n"                                                     \
+  "  %larger   = add " bits " %bits, 1\n"                                                     \
+  "  %smaller  = sub " bits " %bits, 1\n"                                                     \
+  "  %stepped  = select i1 %grows, " bits " %larger, " bits " %smaller\n"                     \
+  "  %zero     = fcmp oeq " type " %x, 0.0\n"                                                 \
+  "  %least    = select i1 %up, " bits " 1, " bits " " least_negative "\n"                    \
+  "  %chosen   = select i1 %zero, " bits " %least, " bits " %stepped\n"                       \
+  "  %next     = bitcast " bits " %chosen to " type "\n"                                      \
+  "  %r        = select i1 %same, " type " %x, " type " %next\n"                              \
+  "  ret " type " %r\n")
 
-const char Runtime_Floating_Attribute_Text[] =
+const Runtime_Row Runtime_Floating_Attribute_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_float_exponent", "i32 (double)", "llvm.fabs.f64",
     "; Taking a floating point value apart and putting it back together: its\n"
     "; exponent, its fraction scaled to any power of two, its leading digits,\n"
     "; the remainder of a division, and the adjacent machine number. Every\n"
@@ -34061,9 +34245,9 @@ const char Runtime_Floating_Attribute_Text[] =
     "  %bias      = select i1 %subnormal, i32 1086, i32 1022\n"
     "  %exponent  = sub i32 %narrow, %bias\n"
     "  %r         = select i1 %zero, i32 0, i32 %exponent\n"
-    "  ret i32 %r\n"
-    "}\n"
-    "\n"
+    "  ret i32 %r\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_float_compose", "double (double, i64)",
+                   "llvm.fabs.f64 llvm.copysign.f64",
     "define linkonce_odr hidden double @__ada_float_compose(double %x"
       ", i64 %power) nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -34096,18 +34280,19 @@ const char Runtime_Floating_Attribute_Text[] =
     "  %scaled    = select i1 %gradual, double %tiny, double %value\n"
     "  %infinite  = call double @llvm.copysign.f64(double 0x7FF0000000000000, double %x)\n"
     "  %r         = select i1 %overflows, double %infinite, double %scaled\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n"
+    "  ret double %r\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_float_scaling", "double (double, i64)",
+                   "__ada_float_exponent __ada_float_compose",
     "define linkonce_odr hidden double @__ada_float_scaling(double %x"
       ", i64 %adjustment) nounwind willreturn memory(none) {\n"
     "  %exponent = call i32 @__ada_float_exponent(double %x)\n"
     "  %wide     = sext i32 %exponent to i64\n"
     "  %power    = add i64 %wide, %adjustment\n"
     "  %r        = call double @__ada_float_compose(double %x, i64 %power)\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n"
+    "  ret double %r\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_float_shorten", "double (double, i64, i1)",
+                   "__ada_float_exponent __ada_float_compose llvm.trunc.f64 llvm.rint.f64 "
+                   "__ada_float_scaling",
     "define linkonce_odr hidden double @__ada_float_shorten(double %x, i64 %digits"
       ", i1 %nearest) nounwind willreturn memory(none) {\n"
     "  %many      = icmp sgt i64 %digits, 64\n"
@@ -34120,21 +34305,20 @@ const char Runtime_Floating_Attribute_Text[] =
     "  %shortened = select i1 %nearest, double %near, double %cut\n"
     "  %back      = sub i64 %wide, %kept\n"
     "  %r         = call double @__ada_float_scaling(double %shortened, i64 %back)\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n"
+    "  ret double %r\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_float_leading_part", "double (double, i64)",
+                   "__ada_float_shorten",
     "define linkonce_odr hidden double @__ada_float_leading_part(double %x"
       ", i64 %digits) nounwind willreturn memory(none) {\n"
     "  %r = call double @__ada_float_shorten(double %x, i64 %digits, i1 false)\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n"
+    "  ret double %r\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_float_model", "double (double, i64)", "__ada_float_shorten",
     "define linkonce_odr hidden double @__ada_float_model(double %x"
       ", i64 %digits) nounwind willreturn memory(none) {\n"
     "  %r = call double @__ada_float_shorten(double %x, i64 %digits, i1 true)\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n"
+    "  ret double %r\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_float_remainder", "double (double, double)",
+                   "llvm.fabs.f64 __ada_float_exponent __ada_float_scaling",
     "define linkonce_odr hidden double @__ada_float_remainder(double %x"
       ", double %y) nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -34176,13 +34360,14 @@ const char Runtime_Floating_Attribute_Text[] =
     "  %negative   = icmp slt i64 %bits, 0\n"
     "  %flipped    = fneg double %nearest\n"
     "  %r          = select i1 %negative, double %flipped, double %nearest\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n"
+    "  ret double %r\n")
   FLOATING_ADJACENT_FUNCTION ("float",  "f32", "i32", "-2147483647")
-  FLOATING_ADJACENT_FUNCTION ("double", "f64", "i64", "-9223372036854775807");
+  FLOATING_ADJACENT_FUNCTION ("double", "f64", "i64", "-9223372036854775807")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Extended_Power_Text[] =
+const Runtime_Row Runtime_Extended_Power_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_ext_product_error", "x86_fp80 (x86_fp80, x86_fp80, x86_fp80)",
+                   "",
     "; A real raised to an integer power. Square and multiply on pairs of\n"
     "; extended values whose sum holds the product exactly, so the only rounding\n"
     "; is the final one. A power far outside the extended range uses the plain\n"
@@ -34205,11 +34390,10 @@ const char Runtime_Extended_Power_Text[] =
     "  %error2        = fadd x86_fp80 %error1, %cross2\n"
     "  %cross3        = fmul x86_fp80 %a_low, %b_low\n"
     "  %error3        = fadd x86_fp80 %error2, %cross3\n"
-    "  ret x86_fp80 %error3\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr { x86_fp80, x86_fp80 } @__ada_ext_multiply(x86_fp80 %ah, x86_fp80 %al"
-      ", x86_fp80 %bh, x86_fp80 %bl) alwaysinline nounwind willreturn memory(none) {\n"
+    "  ret x86_fp80 %error3\n")
+  RUNTIME_DEFINED (ROUTINE, "{ x86_fp80, x86_fp80 }", "__ada_ext_multiply", ("x86_fp80", "%ah",
+                    "x86_fp80", "%al", "x86_fp80", "%bh", "x86_fp80", "%bl"),
+                   " alwaysinline nounwind willreturn memory(none)", "__ada_ext_product_error",
     "  %product           = fmul x86_fp80 %ah, %bh\n"
     "  %product_error     = call x86_fp80 @__ada_ext_product_error(x86_fp80 %ah, x86_fp80 %bh"
       ", x86_fp80 %product)\n"
@@ -34222,11 +34406,10 @@ const char Runtime_Extended_Power_Text[] =
     "  %low               = fsub x86_fp80 %error, %high_less_product\n"
     "  %result_high       = insertvalue { x86_fp80, x86_fp80 } undef, x86_fp80 %high, 0\n"
     "  %result            = insertvalue { x86_fp80, x86_fp80 } %result_high, x86_fp80 %low, 1\n"
-    "  ret { x86_fp80, x86_fp80 } %result\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr { x86_fp80, x86_fp80 } @__ada_ext_power(double %x"
-      ", i64 %n) nounwind willreturn memory(none) {\n"
+    "  ret { x86_fp80, x86_fp80 } %result\n")
+  RUNTIME_DEFINED (LARGE_ROUTINE, "{ x86_fp80, x86_fp80 }", "__ada_ext_power", ("double", "%x",
+                    "i64", "%n"), " nounwind willreturn memory(none)",
+                   "__ada_ext_multiply __ada_ext_product_error",
     "entry:\n"
     "  %inverse    = icmp slt i64 %n, 0\n"
     "  %flipped    = sub i64 0, %n\n"
@@ -34347,22 +34530,18 @@ const char Runtime_Extended_Power_Text[] =
     "  %low       = phi x86_fp80 [ %rl, %settle ], [ %inverse_low, %invert ]\n"
     "  %pair_high = insertvalue { x86_fp80, x86_fp80 } undef, x86_fp80 %high, 0\n"
     "  %pair      = insertvalue { x86_fp80, x86_fp80 } %pair_high, x86_fp80 %low, 1\n"
-    "  ret { x86_fp80, x86_fp80 } %pair\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr double @__ada_power_f64(double %x"
-      ", i64 %n) nounwind willreturn memory(none) {\n"
+    "  ret { x86_fp80, x86_fp80 } %pair\n")
+  RUNTIME_DEFINED (ROUTINE, "double", "__ada_power_f64", ("double", "%x", "i64", "%n"),
+                   " nounwind willreturn memory(none)", "__ada_ext_power __ada_ext_nudge",
     "  %pair     = call { x86_fp80, x86_fp80 } @__ada_ext_power(double %x, i64 %n)\n"
     "  %high     = extractvalue { x86_fp80, x86_fp80 } %pair, 0\n"
     "  %low      = extractvalue { x86_fp80, x86_fp80 } %pair, 1\n"
     "  %narrowed = call x86_fp80 @__ada_ext_nudge(x86_fp80 %high, x86_fp80 %low, i80 2047"
       ", i80 1024)\n"
     "  %result   = fptrunc x86_fp80 %narrowed to double\n"
-    "  ret double %result\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr float @__ada_power_f32(float %x"
-      ", i64 %n) nounwind willreturn memory(none) {\n"
+    "  ret double %result\n")
+  RUNTIME_DEFINED (ROUTINE, "float", "__ada_power_f32", ("float", "%x", "i64", "%n"),
+                   " nounwind willreturn memory(none)", "__ada_ext_power __ada_ext_nudge",
     "  %x_wide   = fpext float %x to double\n"
     "  %pair     = call { x86_fp80, x86_fp80 } @__ada_ext_power(double %x_wide, i64 %n)\n"
     "  %high     = extractvalue { x86_fp80, x86_fp80 } %pair, 0\n"
@@ -34370,9 +34549,8 @@ const char Runtime_Extended_Power_Text[] =
     "  %narrowed = call x86_fp80 @__ada_ext_nudge(x86_fp80 %high, x86_fp80 %low, i80 1099511627775"
       ", i80 549755813888)\n"
     "  %result   = fptrunc x86_fp80 %narrowed to float\n"
-    "  ret float %result\n"
-    "}\n"
-    "\n"
+    "  ret float %result\n")
+  RUNTIME_ROW (ROUTINE, "__ada_ext_nudge", "x86_fp80 (x86_fp80, x86_fp80, i80, i80)", "",
     "; A value exactly midway between two narrower neighbours is moved one unit\n"
     "; in its own last place towards the remainder in %l, so narrowing rounds\n"
     "; the whole sum and not just the high part.\n"
@@ -34393,17 +34571,20 @@ const char Runtime_Extended_Power_Text[] =
     "  %final         = select i1 %nudge, i80 %moved, i80 %high_bits\n"
     "  %nudged        = bitcast i80 %final to x86_fp80\n"
     "  ret x86_fp80 %nudged\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
 #define DECIMAL_FACTOR_BITS 60
 #define DECIMAL_FIVES_CHUNK 26
 
-const char Runtime_Decimal_Text[] =
+const Runtime_Row Runtime_Decimal_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_decimal_powers", "[9 x i8]", "",
     "; Reals are read and written exactly, through a decimal of up to 800 digits\n"
     "; laid out as { i32 count, i32 point, i8 truncated, [800 x i8] }.\n"
     "@__ada_decimal_powers = linkonce_odr constant [9 x i8] "
       "c\"\\01\\03\\06\\09\\0D\\10\\13\\17\\1A\"\n"
-    "\n"
+    "\n")
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_trim", "void (ptr)", "",
     "define linkonce_odr void @__ada_decimal_trim(ptr %a) nounwind {\n"
     "entry:\n"
     "  %count_addr   = getelementptr i8, ptr %a, i64 0\n"
@@ -34437,7 +34618,8 @@ const char Runtime_Decimal_Text[] =
     "  %point_addr = getelementptr i8, ptr %a, i64 4\n"
     "  store i32 0, ptr %point_addr\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_assign", "void (ptr, i64)", "__ada_decimal_trim",
     "define linkonce_odr void @__ada_decimal_assign(ptr %a, i64 %v) nounwind {\n"
     "entry:\n"
     "  %buf = alloca [24 x i8], align 1\n"
@@ -34484,7 +34666,8 @@ const char Runtime_Decimal_Text[] =
     "  store i32 %width32, ptr %point_addr\n"
     "  call void @__ada_decimal_trim(ptr %a)\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_decimal_divide", "void (ptr, i64)", "__ada_decimal_trim",
     "define linkonce_odr void @__ada_decimal_divide(ptr %a, i64 %divisor) nounwind {\n"
     "entry:\n"
     "  %count_addr     = getelementptr i8, ptr %a, i64 0\n"
@@ -34599,7 +34782,9 @@ const char Runtime_Decimal_Text[] =
     "  store i32 %written32, ptr %count_addr\n"
     "  call void @__ada_decimal_trim(ptr %a)\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_decimal_multiply", "void (ptr, i64, i64)",
+               "__ada_decimal_trim",
     "; Multiply %a by %factor and add %addend in the units column.\n"
     "define linkonce_odr void @__ada_decimal_multiply(ptr %a, i64 %factor"
       ", i64 %addend) nounwind {\n"
@@ -34726,7 +34911,8 @@ const char Runtime_Decimal_Text[] =
     "  store i32 %point_new, ptr %point_addr\n"
     "  call void @__ada_decimal_trim(ptr %a)\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_decimal_shift", "void (ptr, i64)", "__ada_decimal_multiply",
     "; Multiply %a by 2 ** %k. A negative %k multiplies by five and moves the\n"
     "; point instead.\n"
     "define linkonce_odr void @__ada_decimal_shift(ptr %a, i64 %k) nounwind {\n"
@@ -34792,7 +34978,9 @@ const char Runtime_Decimal_Text[] =
     "\n"
     "done:\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_scale", "void (ptr, i64, i64, i64, i64)",
+               "__ada_decimal_multiply __ada_decimal_shift __ada_decimal_divide",
     "; Multiply %a by 2 ** %binary, 10 ** %decimal and %multiplier, then divide\n"
     "; by %divisor. The division comes last, so only it can leave a remainder.\n"
     "define linkonce_odr void @__ada_decimal_scale(ptr %a, i64 %binary, i64 %decimal"
@@ -34829,7 +35017,8 @@ const char Runtime_Decimal_Text[] =
     "\n"
     "done:\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_round_up_at", "i1 (ptr, i64, i8)", "",
     "; Whether dropping the digits from %at onwards rounds up. %mode 0 rounds to\n"
     "; nearest with ties to even, 1 to nearest with ties away from zero, and 2\n"
     "; toward zero.\n"
@@ -34883,7 +35072,9 @@ const char Runtime_Decimal_Text[] =
     "\n"
     "no:\n"
     "  ret i1 false\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_round", "void (ptr, i64, i8)",
+               "__ada_decimal_round_up_at __ada_decimal_trim",
     "define linkonce_odr void @__ada_decimal_round(ptr %a, i64 %at, i8 %mode) nounwind {\n"
     "entry:\n"
     "  %count32 = load i32, ptr %a\n"
@@ -34935,7 +35126,9 @@ const char Runtime_Decimal_Text[] =
     "\n"
     "done:\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_rounded_integer", "i64 (ptr, i8)",
+               "__ada_decimal_round_up_at",
     "; The whole number %a rounds to under %mode, as an unsigned magnitude. It\n"
     "; saturates to all ones beyond 19 digits.\n"
     "define linkonce_odr i64 @__ada_decimal_rounded_integer(ptr %a, i8 %mode) nounwind {\n"
@@ -34985,7 +35178,8 @@ const char Runtime_Decimal_Text[] =
     "  %bump   = zext i1 %up to i64\n"
     "  %result = add i64 %zero_value, %bump\n"
     "  ret i64 %result\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_power_step", "i64 (i64)", "__ada_decimal_powers",
     "define linkonce_odr i64 @__ada_decimal_power_step(i64 %distance) nounwind {\n"
     "entry:\n"
     "  %far = icmp sge i64 %distance, 9\n"
@@ -34999,7 +35193,9 @@ const char Runtime_Decimal_Text[] =
     "  %power      = load i8, ptr %power_addr\n"
     "  %power_wide = zext i8 %power to i64\n"
     "  ret i64 %power_wide\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_decimal_to_double", "double (ptr, i1)",
+               "__ada_decimal_power_step __ada_decimal_shift __ada_decimal_rounded_integer",
     "define linkonce_odr double @__ada_decimal_to_double(ptr %a, i1 %negative) nounwind {\n"
     "entry:\n"
     "  %count      = load i32, ptr %a\n"
@@ -35111,7 +35307,8 @@ const char Runtime_Decimal_Text[] =
     "  %bits_signed = or i64 %magnitude, %sign_bit\n"
     "  %result      = bitcast i64 %bits_signed to double\n"
     "  ret double %result\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_exponent", "i64 (ptr, ptr)", "",
     "; Read the exponent after the E at %at, and store where it ends in %stop.\n"
     "; If no digit follows, %stop is %at itself and the E stays unread.\n"
     "define linkonce_odr i64 @__ada_decimal_exponent(ptr %at, ptr %stop) nounwind {\n"
@@ -35155,7 +35352,10 @@ const char Runtime_Decimal_Text[] =
     "  %flipped = sub i64 0, %accumulated\n"
     "  %value   = select i1 %minus, i64 %flipped, i64 %accumulated\n"
     "  ret i64 %value\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_decimal_read", "i1 (ptr, ptr, ptr)",
+               "__ada_decimal_exponent __ada_decimal_trim __ada_decimal_multiply "
+               "__ada_decimal_divide",
     "; Read into %a the longest prefix of %text that is a numeric literal,\n"
     "; decimal or based, after any blanks and a sign. Store the end of what was\n"
     "; read in %end, which is %text itself if nothing was read. Returns whether\n"
@@ -35413,7 +35613,9 @@ const char Runtime_Decimal_Text[] =
     "\n"
     "based_done:\n"
     "  ret i1 %is_minus\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_of_double", "void (ptr, double)",
+               "__ada_decimal_assign __ada_decimal_shift",
     "define linkonce_odr void @__ada_decimal_of_double(ptr %a, double %x) nounwind {\n"
     "entry:\n"
     "  %truncated_addr = getelementptr i8, ptr %a, i64 8\n"
@@ -35430,7 +35632,8 @@ const char Runtime_Decimal_Text[] =
     "  call void @__ada_decimal_assign(ptr %a, i64 %mantissa)\n"
     "  call void @__ada_decimal_shift(ptr %a, i64 %exponent)\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_digit", "i8 (ptr, i64)", "",
     "; The digit at %index of the decimal, or 0 beyond either end.\n"
     "define linkonce_odr i8 @__ada_decimal_digit(ptr %a, i64 %index) nounwind {\n"
     "entry:\n"
@@ -35449,7 +35652,9 @@ const char Runtime_Decimal_Text[] =
     "  %digit_addr  = getelementptr i8, ptr %a, i64 %digit_index\n"
     "  %digit       = load i8, ptr %digit_addr\n"
     "  ret i8 %digit\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_format_decimal", "i64 (ptr, ptr, i1, i32, i32)",
+               "__ada_decimal_round __ada_decimal_digit __ada_format_exponent",
     "; Format a decimal for Put, given its magnitude in %a and sign in %negative.\n"
     "; Rounds half away from zero to %aft fractional digits (minimum one); the\n"
     "; exponent is padded to %exponent characters, or omitted if %exponent is 0.\n"
@@ -35578,7 +35783,9 @@ const char Runtime_Decimal_Text[] =
     "  %fraction_first = add i64 %fraction_at, 1\n"
     "  %total_length   = add i64 %fraction_first, %aft\n"
     "  ret i64 %total_length\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_format_real", "i64 (ptr, double, i32, i32)",
+               "llvm.fabs.f64 __ada_decimal_of_double __ada_format_decimal",
     "; Format %val for Put the same way as __ada_format_decimal, spelling an\n"
     "; infinity or a NaN as the C library does.\n"
     "define linkonce_odr i64 @__ada_format_real(ptr %out, double %val, i32 %aft"
@@ -35619,7 +35826,8 @@ const char Runtime_Decimal_Text[] =
     "  %length = call i64 @__ada_format_decimal(ptr %out, ptr %a, i1 %negative, i32 %aft"
       ", i32 %exponent)\n"
     "  ret i64 %length\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_format_exponent", "i64 (ptr, i64, i64, i64)", "",
     "; Write %value in decimal at %out + %at, with leading zeros to at least\n"
     "; %minimum digits. Returns the number of digits written.\n"
     "define linkonce_odr i64 @__ada_format_exponent(ptr %out, i64 %at, i64 %value"
@@ -35657,16 +35865,18 @@ const char Runtime_Decimal_Text[] =
     "\n"
     "done:\n"
     "  ret i64 %total\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-#define RUNTIME_HOOK(name, attributes, body)                     \
+#define RUNTIME_HOOK(references, name, attributes, body)         \
+  RUNTIME_ROW (ROUTINE, "__ada_" name, "void ()", references,    \
   "define linkonce_odr void @__ada_" name "()" attributes " {\n" \
   body                                                           \
   "  ret void\n"                                                 \
-  "}\n"
-#define RUNTIME_VOID_HOOK(name, body)  RUNTIME_HOOK (name, "", body)
-#define RUNTIME_TASKING_INIT(body)                              \
-  RUNTIME_HOOK ("tasking_init", " noinline", body)
+  "}\n")
+#define RUNTIME_VOID_HOOK(references, name, body)  RUNTIME_HOOK (references, name, "", body)
+#define RUNTIME_TASKING_INIT(references, body)                 \
+  RUNTIME_HOOK (references, "tasking_init", " noinline", body)
 
 #define ADA_LOCK_SPIN_LIMIT "48"
 
@@ -35682,36 +35892,36 @@ _Static_assert (ADA_SPIN_BUDGET_UNIT * ADA_SPIN_BUDGET_SPAN ==
                 "the budget saturates once the cores reach the span, so the"
                 " two say the same thing about the largest spin");
 
-#define ADA_SPIN_CORE_RECORD                                              \
-  "  %counted = icmp sgt i32 %cores, 0\n"                                 \
-  "  %online  = select i1 %counted, i32 %cores, i32 0\n"                  \
+#define ADA_SPIN_CORE_RECORD                                               \
+  "  %counted = icmp sgt i32 %cores, 0\n"                                  \
+  "  %online  = select i1 %counted, i32 %cores, i32 0\n"                   \
   "  store atomic i32 %online, ptr @__ada_spin_cores monotonic, align 4\n"
 
-#define ADA_SPIN_CORE_QUERY                                                  \
-  "  %cores = call i32 @__ada_processors_online()\n"                         \
+#define ADA_SPIN_CORE_QUERY                          \
+  "  %cores = call i32 @__ada_processors_online()\n" \
   ADA_SPIN_CORE_RECORD
 
-#define PROCESSORS_ONLINE_FUNCTION(count, processors)                               \
-  "; The processors the system lets this program run on. Zero or less says the\n"   \
-  "; system could not tell.\n"                                                      \
-  "define linkonce_odr i32 @__ada_processors_online() nounwind {\n"                 \
-  "entry:\n"                                                                        \
-  count                                                                             \
-  "  ret i32 " processors "\n"                                                      \
-  "}\n"                                                                             \
-  "\n"
-#define ONE_PROCESSOR_ONLINE_TEXT                                                   \
-  PROCESSORS_ONLINE_FUNCTION (                                                      \
-    "; The system gives the program one thread, or does not tell its\n"             \
-    "; processors. Either way the program counts one.\n",                           \
+#define PROCESSORS_ONLINE_FUNCTION(references, count, processors)                 \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_processors_online", "i32 ()", references,      \
+  "; The processors the system lets this program run on. Zero or less says the\n" \
+  "; system could not tell.\n"                                                    \
+  "define linkonce_odr i32 @__ada_processors_online() nounwind {\n"               \
+  "entry:\n"                                                                      \
+  count                                                                           \
+  "  ret i32 " processors "\n")
+#define ONE_PROCESSOR_ONLINE_TEXT                                       \
+  PROCESSORS_ONLINE_FUNCTION ("",                                       \
+    "; The system gives the program one thread, or does not tell its\n" \
+    "; processors. Either way the program counts one.\n",               \
     "1")
-#define WINDOWS_PROCESSORS_ONLINE_TEXT                                              \
-  PROCESSORS_ONLINE_FUNCTION (                                                      \
-    "; The group number -1 is ALL_PROCESSOR_GROUPS.\n"                              \
-    "  %cores = call i32 @GetActiveProcessorCount(i16 -1)\n",                       \
+#define WINDOWS_PROCESSORS_ONLINE_TEXT                        \
+  PROCESSORS_ONLINE_FUNCTION ("GetActiveProcessorCount",      \
+    "; The group number -1 is ALL_PROCESSOR_GROUPS.\n"        \
+    "  %cores = call i32 @GetActiveProcessorCount(i16 -1)\n", \
     "%cores")
 #define KERNEL_PROCESSORS_ONLINE_TEXT                                               \
-  PROCESSORS_ONLINE_FUNCTION (                                                      \
+  PROCESSORS_ONLINE_FUNCTION ("__ada_sys_sched_getaffinity llvm.ctpop.v16i64 "      \
+                              "llvm.vector.reduce.add.v16i64",                      \
     "; The kernel writes the set of processors this thread may run on, one\n"       \
     "; bit each. A set it refuses to write stays empty.\n"                          \
     "  %mask         = alloca [16 x i64], align 8\n"                                \
@@ -35725,20 +35935,20 @@ _Static_assert (ADA_SPIN_BUDGET_UNIT * ADA_SPIN_BUDGET_SPAN ==
     "  %total        = call i64 @llvm.vector.reduce.add.v16i64(<16 x i64> %bits)\n" \
     "  %cores        = trunc i64 %total to i32\n",                                  \
     "%cores")
-#define VXWORKS_PROCESSORS_ONLINE_TEXT                                              \
-  PROCESSORS_ONLINE_FUNCTION (                                                      \
-    "; The enabled processors are a set of bits, one each.\n"                       \
-    "  %enabled = call i32 @vxCpuEnabledGet()\n"                                    \
-    "  %cores   = call i32 @llvm.ctpop.i32(i32 %enabled)\n",                        \
+#define VXWORKS_PROCESSORS_ONLINE_TEXT                          \
+  PROCESSORS_ONLINE_FUNCTION ("vxCpuEnabledGet llvm.ctpop.i32", \
+    "; The enabled processors are a set of bits, one each.\n"   \
+    "  %enabled = call i32 @vxCpuEnabledGet()\n"                \
+    "  %cores   = call i32 @llvm.ctpop.i32(i32 %enabled)\n",    \
     "%cores")
-#define C_LIBRARY_PROCESSORS_ONLINE_TEXT                                            \
-  PROCESSORS_ONLINE_FUNCTION (                                                      \
-    "; The C library takes the question as a number, the target's own\n"            \
-    "; _SC_NPROCESSORS_ONLN, and answers -1 when it cannot tell.\n"                 \
-    "  %selector = load i32, ptr @__ada_c.processors_online\n"                      \
-    "  %word     = call iPTR @sysconf(i32 %selector)\n"                             \
-    "  %wide     = sextPTR iPTR %word to i64\n"                                     \
-    "  %cores    = trunc i64 %wide to i32\n",                                       \
+#define C_LIBRARY_PROCESSORS_ONLINE_TEXT                                 \
+  PROCESSORS_ONLINE_FUNCTION ("__ada_c.processors_online sysconf",       \
+    "; The C library takes the question as a number, the target's own\n" \
+    "; _SC_NPROCESSORS_ONLN, and answers -1 when it cannot tell.\n"      \
+    "  %selector = load i32, ptr @__ada_c.processors_online\n"           \
+    "  %word     = call iPTR @sysconf(i32 %selector)\n"                  \
+    "  %wide     = sextPTR iPTR %word to i64\n"                          \
+    "  %cores    = trunc i64 %wide to i32\n",                            \
     "%cores")
 
 #define WINDOWS_LOCK_ATTEMPT(suffix)                                         \
@@ -35747,47 +35957,48 @@ _Static_assert (ADA_SPIN_BUDGET_UNIT * ADA_SPIN_BUDGET_SPAN ==
 #define WORD_LOCK_ATTEMPT(suffix)                                               \
   "  %rc" suffix " = cmpxchg ptr @__rv_mutex, i32 0, i32 1 acquire monotonic\n" \
   "  %got" suffix " = extractvalue { i32, i1 } %rc" suffix ", 1\n"
-  #define PTHREAD_LOCK_ATTEMPT(suffix)                                       \
-    "  %rc" suffix " = call i32 @pthread_mutex_trylock(ptr @__rv_mutex)\n"   \
+  #define PTHREAD_LOCK_ATTEMPT(suffix)                                     \
+    "  %rc" suffix " = call i32 @pthread_mutex_trylock(ptr @__rv_mutex)\n" \
     "  %got" suffix " = icmp eq i32 %rc" suffix ", 0\n"
 
-#define RUNTIME_SPINNING_LOCK(attempt, block_body)              \
-  "define linkonce_odr void @__ada_rt_lock() {\n"               \
-  "entry:\n"                                                    \
-  attempt ("_fast")                                             \
-  "  br i1 %got_fast, label %out, label %spin\n"                \
-  "\n"                                                          \
-  "spin:\n"                                                     \
-  "  %i = phi i32 [ 0, %entry ], [ %i2, %more ]\n"              \
-  "  call void @__ada_cpu_relax()\n"                            \
-  attempt ("_spun")                                             \
-  "  br i1 %got_spun, label %out, label %more\n"                \
-  "\n"                                                          \
-  "more:\n"                                                     \
-  "  %i2   = add i32 %i, 1\n"                                   \
-  "  %keep = icmp ult i32 %i2, " ADA_LOCK_SPIN_LIMIT "\n"       \
-  "  br i1 %keep, label %spin, label %block\n"                  \
-  "\n"                                                          \
-  "block:\n"                                                    \
-  block_body                                                    \
-  "  br label %out\n"                                           \
-  "\n"                                                          \
-  "out:\n"                                                      \
-  "  ret void\n"                                                \
-  "}\n"
+#define RUNTIME_SPINNING_LOCK(references, attempt, block_body)                     \
+  RUNTIME_ROW (ROUTINE, "__ada_rt_lock", "void ()", "__ada_cpu_relax " references, \
+  "define linkonce_odr void @__ada_rt_lock() {\n"                                  \
+  "entry:\n"                                                                       \
+  attempt ("_fast")                                                                \
+  "  br i1 %got_fast, label %out, label %spin\n"                                   \
+  "\n"                                                                             \
+  "spin:\n"                                                                        \
+  "  %i = phi i32 [ 0, %entry ], [ %i2, %more ]\n"                                 \
+  "  call void @__ada_cpu_relax()\n"                                               \
+  attempt ("_spun")                                                                \
+  "  br i1 %got_spun, label %out, label %more\n"                                   \
+  "\n"                                                                             \
+  "more:\n"                                                                        \
+  "  %i2   = add i32 %i, 1\n"                                                      \
+  "  %keep = icmp ult i32 %i2, " ADA_LOCK_SPIN_LIMIT "\n"                          \
+  "  br i1 %keep, label %spin, label %block\n"                                     \
+  "\n"                                                                             \
+  "block:\n"                                                                       \
+  block_body                                                                       \
+  "  br label %out\n"                                                              \
+  "\n"                                                                             \
+  "out:\n"                                                                         \
+  "  ret void\n"                                                                   \
+  "}\n")
 
-#define RAISE_RUNTIME_IDENTITY(name)                            \
-  "  call void @__ada_raise(i64 %" name ")\n"                   \
+#define RAISE_RUNTIME_IDENTITY(name)          \
+  "  call void @__ada_raise(i64 %" name ")\n" \
   "  unreachable\n"
 #define RAISE_BRIDGED_IDENTITY(name, record)                                   \
   "  %" name "_mp = " RENDEZVOUS_RECORD_FIELD (record, EXCEPTION_MESSAGE) "\n" \
   "  %" name "_m = load ptr, ptr %" name "_mp\n"                               \
   "  call void @__ada_message_import(ptr %" name "_m)\n"                       \
   RAISE_RUNTIME_IDENTITY (name)
-#define REFUSE_WITH_CONSTRAINT_ERROR(detail)                    \
-  "\n"                                                          \
-  "refuse:\n"                                                   \
-  "  store ptr @.detail." detail ", ptr @__pending_detail\n"    \
+#define REFUSE_WITH_CONSTRAINT_ERROR(detail)                 \
+  "\n"                                                       \
+  "refuse:\n"                                                \
+  "  store ptr @.detail." detail ", ptr @__pending_detail\n" \
   RAISE_RUNTIME_EXCEPTION ("refused", "constraint_error")
 #define RUNTIME_OCCURRENCE_TEXT_LIST(_)                         \
   _ (".occurrence.unhandled", "Unhandled exception")            \
@@ -35819,6 +36030,8 @@ _Static_assert (ADA_SPIN_BUDGET_UNIT * ADA_SPIN_BUDGET_SPAN ==
 #define RAISE_RUNTIME_EXCEPTION(name, identity)                               \
   "  %" name " = ptrtoint ptr @__exc." identity " to " RUNTIME_WORD_TYPE "\n" \
   RAISE_RUNTIME_IDENTITY (name)
+#define RAISE_RUNTIME_ROW(label, name, identity)                                                  \
+  RUNTIME_MORE ("__exc." identity " __ada_raise", label RAISE_RUNTIME_EXCEPTION (name, identity))
 
 #define ENTRY_CALL_LOCK_PREAMBLE                                          \
   "  %self         = call ptr @__ada_self()\n"                            \
@@ -35860,11 +36073,11 @@ _Static_assert (ADA_SPIN_BUDGET_UNIT * ADA_SPIN_BUDGET_SPAN ==
   "\n"                                                               \
   "park:\n"
 
-#define POOL_STORAGE_TYPE                                                     \
-  "{ [" TEXT_OF (POOL_CLASS_COUNT) " x " RUNTIME_WORD_TYPE "], "              \
-  RUNTIME_WORD_TYPE ", " RUNTIME_WORD_TYPE ", " RUNTIME_WORD_TYPE ", i64,"    \
+#define POOL_STORAGE_TYPE                                                  \
+  "{ [" TEXT_OF (POOL_CLASS_COUNT) " x " RUNTIME_WORD_TYPE "], "           \
+  RUNTIME_WORD_TYPE ", " RUNTIME_WORD_TYPE ", " RUNTIME_WORD_TYPE ", i64," \
   " i32, i32, i64, i64, " RUNTIME_WORD_TYPE " }"
-#define POOL_FIELD(pool, byte_offset, name)                     \
+#define POOL_FIELD(pool, byte_offset, name)                                                \
   "  %" name " = getelementptr inbounds i8, ptr " pool ", i64 " TEXT_OF (byte_offset) "\n"
 #define POOL_CLASS_COUNT            64
 #define POOL_CLASS_SHIFT            4
@@ -35887,7 +36100,8 @@ _Static_assert (ADA_SPIN_BUDGET_UNIT * ADA_SPIN_BUDGET_SPAN ==
 #define COLLECTION_DEFAULT_DIVISOR        64
 #define COLLECTION_UNKNOWN_MACHINE_BYTES  268435456
 
-#define COLLECTION_DEFAULT_RUNTIME(query)                                                \
+#define COLLECTION_DEFAULT_RUNTIME(references, query)                                    \
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_collection_default_bytes", "i64 ()", references,    \
   "; RM 13.2: how much a collection without a length clause may hold. That is\n"         \
   "; a sixty-fourth of the memory the machine reports, so sixty-four such\n"             \
   "; collections fit in it, or 256 MiB if the machine won't say.\n"                      \
@@ -35899,14 +36113,14 @@ _Static_assert (ADA_SPIN_BUDGET_UNIT * ADA_SPIN_BUDGET_SPAN ==
   "  %default = select i1 %known, i64 %share"                                            \
     ", i64 " TEXT_OF (COLLECTION_UNKNOWN_MACHINE_BYTES) "\n"                             \
   "  ret i64 %default\n"                                                                 \
-  "}\n"
+  "}\n")
 #define MACHINE_MEMORY_UNTOLD "  %total = add i64 0, 0\n"
 
 #define POOL_RESERVATION_DEFAULT    "zeroinitializer"
-#define POOL_RESERVATION_STATED                                              \
-  "{ [" TEXT_OF (POOL_CLASS_COUNT) " x " RUNTIME_WORD_TYPE "]"               \
-  " zeroinitializer, " RUNTIME_WORD_TYPE " 0, " RUNTIME_WORD_TYPE " 0, "     \
-  RUNTIME_WORD_TYPE " 0, i64 0, i32 0, i32 0, i64 0, i64 -1, "               \
+#define POOL_RESERVATION_STATED                                          \
+  "{ [" TEXT_OF (POOL_CLASS_COUNT) " x " RUNTIME_WORD_TYPE "]"           \
+  " zeroinitializer, " RUNTIME_WORD_TYPE " 0, " RUNTIME_WORD_TYPE " 0, " \
+  RUNTIME_WORD_TYPE " 0, i64 0, i32 0, i32 0, i64 0, i64 -1, "           \
   RUNTIME_WORD_TYPE " 0 }"
 
 #define POOL_BLOCK_ALIGN_BYTES      16u
@@ -35933,230 +36147,263 @@ _Static_assert (POOL_CLASS_COUNT * 8 == POOL_CLASS_LISTS_BYTES and
 _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
                 "a class block is a whole number of pool alignments");
 
-#define POOL_CLASS_OF(size, tag)                                               \
-  "  %none" tag " = icmp eq i64 " size ", 0\n"                                 \
-  "  %least" tag " = select i1 %none" tag ", i64 1, i64 " size "\n"            \
-  "  %under" tag " = sub i64 %least" tag ", 1\n"                               \
-  "  %class" tag " = lshr i64 %under" tag ", " TEXT_OF (POOL_CLASS_SHIFT) "\n" \
-  "  %list" tag " = getelementptr inbounds ptr, ptr %pool"                     \
-    ", i64 %class" tag "  ; the free list of the class\n"                      \
-  "  %steps" tag " = add i64 %class" tag ", 1\n"                               \
+#define POOL_CLASS_OF(size, tag)                                                                 \
+  "  %none" tag " = icmp eq i64 " size ", 0\n"                                                   \
+  "  %least" tag " = select i1 %none" tag ", i64 1, i64 " size "\n"                              \
+  "  %under" tag " = sub i64 %least" tag ", 1\n"                                                 \
+  "  %class" tag " = lshr i64 %under" tag ", " TEXT_OF (POOL_CLASS_SHIFT) "\n"                   \
+  "  %list" tag " = getelementptr inbounds ptr, ptr %pool"                                       \
+    ", i64 %class" tag "  ; the free list of the class\n"                                        \
+  "  %steps" tag " = add i64 %class" tag ", 1\n"                                                 \
   "  %block" tag " = shl i64 %steps" tag ", " TEXT_OF (POOL_CLASS_SHIFT) "  ; the class block\n"
 
-#define ENVIRONMENT_FUNCTION(probe)                                            \
-  "define linkonce_odr i1 @__ada_environment_has(ptr %name) nounwind {\n"      \
-  probe                                                                        \
-  "  ret i1 %set\n"                                                            \
-  "}\n"                                                                        \
-  "\n"
-#define ENVIRONMENT_EDITING(set, clear, table)                                         \
-  "define linkonce_odr ptr @__ada_environment_value(ptr %name) nounwind {\n"           \
-  "  %got = call ptr @getenv(ptr %name)\n"                                             \
-  "  ret ptr %got\n"                                                                   \
-  "}\n"                                                                                \
-  "\n"                                                                                 \
-  "define linkonce_odr i32 @__ada_environment_set(ptr %name, ptr %value) nounwind {\n" \
-  set                                                                                  \
-  "  ret i32 %done\n"                                                                  \
-  "}\n"                                                                                \
-  "\n"                                                                                 \
-  "define linkonce_odr i32 @__ada_environment_clear(ptr %name) nounwind {\n"           \
-  clear                                                                                \
-  "  ret i32 %done\n"                                                                  \
-  "}\n"                                                                                \
-  "\n"                                                                                 \
-  "define linkonce_odr ptr @__ada_environment_entry(i64 %index) nounwind {\n"          \
-  "entry:\n"                                                                           \
-  table                                                                                \
-  "  %absent = icmp eq ptr %table, null\n"                                             \
-  "  br i1 %absent, label %none, label %read\n"                                        \
-  "\n"                                                                                 \
-  "read:\n"                                                                            \
-  "  %slot    = getelementptr ptr, ptr %table, i64 %index\n"                           \
-  "  %binding = load ptr, ptr %slot\n"                                                 \
-  "  ret ptr %binding\n"                                                               \
-  "\n"                                                                                 \
-  "none:\n"                                                                            \
-  "  ret ptr null\n"                                                                   \
-  "}\n"                                                                                \
-  "\n"
-#define LOCAL_TIME_FUNCTION(convert)                                                  \
+#define ENVIRONMENT_FUNCTION(references, probe)                                           \
+  RUNTIME_DEFINED (ROUTINE, "i1", "__ada_environment_has", ("ptr", "%name"), " nounwind", \
+                   references,                                                            \
+  probe                                                                                   \
+  "  ret i1 %set\n")
+#define ENVIRONMENT_EDITING(sets, set, clears, clear, lists, table)                            \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_environment_value", ("ptr", "%name"), " nounwind",   \
+                   "getenv",                                                                   \
+  "  %got = call ptr @getenv(ptr %name)\n"                                                     \
+  "  ret ptr %got\n")                                                                          \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_environment_set", ("ptr", "%name", "ptr", "%value"), \
+                   " nounwind", sets,                                                          \
+  set                                                                                          \
+  "  ret i32 %done\n")                                                                         \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_environment_clear", ("ptr", "%name"), " nounwind",   \
+                   clears,                                                                     \
+  clear                                                                                        \
+  "  ret i32 %done\n")                                                                         \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_environment_entry", ("i64", "%index"), " nounwind",  \
+                   lists,                                                                      \
+  "entry:\n"                                                                                   \
+  table                                                                                        \
+  "  %absent = icmp eq ptr %table, null\n"                                                     \
+  "  br i1 %absent, label %none, label %read\n"                                                \
+  "\n"                                                                                         \
+  "read:\n"                                                                                    \
+  "  %slot    = getelementptr ptr, ptr %table, i64 %index\n"                                   \
+  "  %binding = load ptr, ptr %slot\n"                                                         \
+  "  ret ptr %binding\n"                                                                       \
+  "\n"                                                                                         \
+  "none:\n"                                                                                    \
+  "  ret ptr null\n")
+#define LOCAL_TIME_FUNCTION(references, convert)                                      \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_local_time", "i32 (i64, ptr)", references,         \
   "; An instant as read in the local time zone, as a C struct tm.\n"                  \
   "define linkonce_odr i32 @__ada_local_time(i64 %seconds, ptr %fields) nounwind {\n" \
   "  %instant = alloca i64, align 8\n"                                                \
   "  store i64 %seconds, ptr %instant\n"                                              \
   convert                                                                             \
-  "  ret i32 %refused\n"                                                              \
-  "}\n"                                                                               \
-  "\n"
+  "  ret i32 %refused\n")
+#define INTERRUPT_CALLS(reserved_references, reserved, pipe, pipe_operands, count, read, write)    \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_interrupt_reserved", ("i32", "%signal"), " nounwind",    \
+                   reserved_references,                                                            \
+  reserved                                                                                         \
+  "  ret i32 %refused\n")                                                                          \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_interrupt_catch", ("i32", "%signal", "ptr", "%action"),  \
+                   " nounwind", "signal",                                                          \
+  "  %was = call ptr @signal(i32 %signal, ptr %action)\n"                                          \
+  "  ret ptr %was\n")                                                                              \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_interrupt_pipe", ("ptr", "%ends"), " nounwind", pipe,    \
+  "  %done = call i32 @" pipe "(ptr %ends" pipe_operands ")\n"                                     \
+  "  ret i32 %done\n")                                                                             \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_interrupt_take", ("i32", "%file", "ptr", "%byte"),       \
+                   " nounwind", read,                                                              \
+  "  %got  = call " count " @" read "(i32 %file, ptr %byte, " count " 1)\n"                        \
+  "  %one  = icmp eq " count " %got, 1\n"                                                          \
+  "  %done = zext i1 %one to i32\n"                                                                \
+  "  ret i32 %done\n")                                                                             \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_interrupt_give", ("i32", "%file", "ptr", "%byte"),       \
+                   " nounwind", write,                                                             \
+  "  %put  = call " count " @" write "(i32 %file, ptr %byte, " count " 1)\n"                       \
+  "  %one  = icmp eq " count " %put, 1\n"                                                          \
+  "  %done = zext i1 %one to i32\n"                                                                \
+  "  ret i32 %done\n")
 #define WINDOWS_ENVIRONMENT_TEXT                                                  \
-  LOCAL_TIME_FUNCTION (                                                           \
+  LOCAL_TIME_FUNCTION ("_localtime64_s",                                          \
     "  %refused = call i32 @_localtime64_s(ptr %fields, ptr %instant)\n")         \
-  ENVIRONMENT_FUNCTION (                                                          \
+  ENVIRONMENT_FUNCTION ("GetEnvironmentVariableA",                                \
     "  %room = alloca [8 x i8], align 1\n"                                        \
     "  %got  = call i32 @GetEnvironmentVariableA(ptr %name, ptr %room, i32 8)\n"  \
     "  %set  = icmp ne i32 %got, 0\n")                                            \
-  "@__ada_environment_empty = linkonce_odr constant [1 x i8] zeroinitializer\n"   \
-  ENVIRONMENT_EDITING (                                                           \
+  RUNTIME_ROW (OBJECT, "__ada_environment_empty", "[1 x i8]", "",                 \
+  "@__ada_environment_empty = linkonce_odr constant [1 x i8] zeroinitializer\n")  \
+  ENVIRONMENT_EDITING ("_putenv_s",                                               \
     "  %done   = call i32 @_putenv_s(ptr %name, ptr %value)\n",                   \
+    "_putenv_s __ada_environment_empty",                                          \
     "  %done   = call i32 @_putenv_s(ptr %name, ptr @__ada_environment_empty)\n", \
+    "__p__environ",                                                               \
     "  %holder = call ptr @__p__environ()\n"                                      \
-    "  %table  = load ptr, ptr %holder\n")
-#define POSIX_ENVIRONMENT_TEXT                                                 \
-  LOCAL_TIME_FUNCTION (                                                        \
-    "  %got     = call ptr @localtime_r(ptr %instant, ptr %fields)\n"          \
-    "  %failed  = icmp eq ptr %got, null\n"                                    \
-    "  %refused = zext i1 %failed to i32\n")                                   \
-  ENVIRONMENT_FUNCTION (                                                       \
-    "  %got = call ptr @getenv(ptr %name)\n"                                   \
-    "  %set = icmp ne ptr %got, null\n")                                       \
-  ENVIRONMENT_EDITING (                                                        \
-    "  %done  = call i32 @setenv(ptr %name, ptr %value, i32 1)\n",             \
-    "  %done  = call i32 @unsetenv(ptr %name)\n",                              \
-    "  %table = load ptr, ptr @environ\n")
+    "  %table  = load ptr, ptr %holder\n")                                        \
+  INTERRUPT_CALLS ("",                                                            \
+    "entry:\n"                                                                    \
+    "  switch i32 %signal, label %never [ i32 2, label %caught\n"                 \
+    "    i32 4, label %caught  i32 8, label %caught  i32 11, label %caught\n"     \
+    "    i32 15, label %caught  i32 21, label %caught  i32 22, label %caught ]\n" \
+    "\n"                                                                          \
+    "caught:\n"                                                                   \
+    "  br label %told\n"                                                          \
+    "\n"                                                                          \
+    "never:\n"                                                                    \
+    "  br label %told\n"                                                          \
+    "\n"                                                                          \
+    "told:\n"                                                                     \
+    "  %refused = phi i32 [ 0, %caught ], [ -1, %never ]\n",                      \
+    "_pipe", ", i32 4096, i32 32768", "i32", "_read", "_write")
+#define POSIX_ENVIRONMENT_TEXT                                        \
+  LOCAL_TIME_FUNCTION ("localtime_r",                                 \
+    "  %got     = call ptr @localtime_r(ptr %instant, ptr %fields)\n" \
+    "  %failed  = icmp eq ptr %got, null\n"                           \
+    "  %refused = zext i1 %failed to i32\n")                          \
+  ENVIRONMENT_FUNCTION ("getenv",                                     \
+    "  %got = call ptr @getenv(ptr %name)\n"                          \
+    "  %set = icmp ne ptr %got, null\n")                              \
+  ENVIRONMENT_EDITING ("setenv",                                      \
+    "  %done  = call i32 @setenv(ptr %name, ptr %value, i32 1)\n",    \
+    "unsetenv", "  %done  = call i32 @unsetenv(ptr %name)\n",         \
+    "environ", "  %table = load ptr, ptr @environ\n")                 \
+  INTERRUPT_CALLS ("sigaction",                                       \
+    "  %refused = call i32 @sigaction(i32 %signal, ptr null, ptr null)\n", \
+    "pipe", "", "iPTR", "read", "write")
 
-#define DIRECTORY_CALL(result, name, parameters, call)                                    \
+#define DIRECTORY_CALL(result, name, parameters, callee, operands)                        \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_directory_" name, result " (" parameters ")", callee,  \
   "define linkonce_odr " result " @__ada_directory_" name "(" parameters ") nounwind {\n" \
-  "  %done = call " call "\n"                                                             \
-  "  ret " result " %done\n"                                                              \
-  "}\n"                                                                                   \
-  "\n"
+  "  %done = call " result " @" callee operands "\n"                                      \
+  "  ret " result " %done\n")
 
-#define DIRECTORY_CALLS(separator, create, delete, change, rename, current)    \
-  "@__ada_directory_separator = linkonce_odr constant i8 " separator "\n"      \
-  DIRECTORY_CALL ("i32", "create", "ptr %path", create)                        \
-  DIRECTORY_CALL ("i32", "delete", "ptr %path", delete)                        \
-  DIRECTORY_CALL ("i32", "change", "ptr %path", change)                        \
-  DIRECTORY_CALL ("i32", "rename", "ptr %from, ptr %to", rename)               \
-  DIRECTORY_CALL ("ptr", "current", "ptr %room, iPTR %size", current)
+#define DIRECTORY_CALLS(separator, create, mode, delete, change, current)                  \
+  RUNTIME_ROW (OBJECT, "__ada_directory_separator", "i8", "",                              \
+  "@__ada_directory_separator = linkonce_odr constant i8 " separator "\n")                 \
+  DIRECTORY_CALL ("i32", "create", "ptr %path", create, "(ptr %path" mode ")")             \
+  DIRECTORY_CALL ("i32", "delete", "ptr %path", delete, "(ptr %path)")                     \
+  DIRECTORY_CALL ("i32", "change", "ptr %path", change, "(ptr %path)")                     \
+  DIRECTORY_CALL ("i32", "rename", "ptr %from, ptr %to", "rename", "(ptr %from, ptr %to)") \
+  DIRECTORY_CALL ("ptr", "current", "ptr %room, iPTR %size", current,                      \
+                  "(ptr %room, iPTR %size)")
 
-#define POSIX_DIRECTORIES_TEXT                                                  \
-  "; Directory calls through the C library. An entry's name is at the offset\n" \
-  "; that its <dirent.h> gives.\n"                                              \
-  DIRECTORY_CALLS ("47",                                                        \
-                   "i32 @mkdir(ptr %path, i32 511)",                            \
-                   "i32 @rmdir(ptr %path)",                                     \
-                   "i32 @chdir(ptr %path)",                                     \
-                   "i32 @rename(ptr %from, ptr %to)",                           \
-                   "ptr @getcwd(ptr %room, iPTR %size)")                        \
-  "define linkonce_odr ptr @__ada_directory_open(ptr %path) nounwind {\n"       \
-  "  %handle = call ptr @opendir(ptr %path)\n"                                  \
-  "  ret ptr %handle\n"                                                         \
-  "}\n"                                                                         \
-  "\n"                                                                          \
-  "define linkonce_odr ptr @__ada_directory_next(ptr %handle) nounwind {\n"     \
-  "entry:\n"                                                                    \
-  "  %found = call ptr @readdir(ptr %handle)\n"                                 \
-  "  %end   = icmp eq ptr %found, null\n"                                       \
-  "  br i1 %end, label %none, label %named\n"                                   \
-  "\n"                                                                          \
-  "named:\n"                                                                    \
-  "  %offset = load i32, ptr @__ada_c.entry_name\n"                             \
-  "  %at     = zext i32 %offset to i64\n"                                       \
-  "  %name   = getelementptr i8, ptr %found, i64 %at\n"                         \
-  "  ret ptr %name\n"                                                           \
-  "\n"                                                                          \
-  "none:\n"                                                                     \
-  "  ret ptr null\n"                                                            \
-  "}\n"                                                                         \
-  "\n"                                                                          \
-  "define linkonce_odr void @__ada_directory_close(ptr %handle) nounwind {\n"   \
-  "  %_r = call i32 @closedir(ptr %handle)\n"                                   \
-  "  ret void\n"                                                                \
-  "}\n"                                                                         \
-  "\n"
+#define POSIX_DIRECTORIES_TEXT                                                                \
+  RUNTIME_PROSE (                                                                             \
+  "; Directory calls through the C library. An entry's name is at the offset\n"               \
+  "; that its <dirent.h> gives.\n")                                                           \
+  DIRECTORY_CALLS ("47", "mkdir", ", i32 511", "rmdir", "chdir", "getcwd")                    \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_directory_open", ("ptr", "%path"), " nounwind",     \
+                   "opendir",                                                                 \
+  "  %handle = call ptr @opendir(ptr %path)\n"                                                \
+  "  ret ptr %handle\n")                                                                      \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_directory_next", ("ptr", "%handle"), " nounwind",   \
+                   "readdir __ada_c.entry_name",                                              \
+  "entry:\n"                                                                                  \
+  "  %found = call ptr @readdir(ptr %handle)\n"                                               \
+  "  %end   = icmp eq ptr %found, null\n"                                                     \
+  "  br i1 %end, label %none, label %named\n"                                                 \
+  "\n"                                                                                        \
+  "named:\n"                                                                                  \
+  "  %offset = load i32, ptr @__ada_c.entry_name\n"                                           \
+  "  %at     = zext i32 %offset to i64\n"                                                     \
+  "  %name   = getelementptr i8, ptr %found, i64 %at\n"                                       \
+  "  ret ptr %name\n"                                                                         \
+  "\n"                                                                                        \
+  "none:\n"                                                                                   \
+  "  ret ptr null\n")                                                                         \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_directory_close", ("ptr", "%handle"), " nounwind", \
+                   "closedir",                                                                \
+  "  %_r = call i32 @closedir(ptr %handle)\n"                                                 \
+  "  ret void\n")
 
-#define WINDOWS_DIRECTORIES_TEXT                                                   \
-  "; Directory calls through the universal C runtime. A search holds\n"            \
-  "; { handle, an entry not yet given out, _finddata64_t }.\n"                     \
-  DIRECTORY_CALLS ("92",                                                           \
-                   "i32 @_mkdir(ptr %path)",                                       \
-                   "i32 @_rmdir(ptr %path)",                                       \
-                   "i32 @_chdir(ptr %path)",                                       \
-                   "i32 @rename(ptr %from, ptr %to)",                              \
-                   "ptr @_getcwd(ptr %room, iPTR %size)")                          \
-  "@__ada_directory_pattern = linkonce_odr constant [5 x i8] c\"%s\\5C*\\00\"\n"   \
-  "define linkonce_odr ptr @__ada_directory_open(ptr %path) nounwind {\n"          \
-  "entry:\n"                                                                       \
-  "  %length  = call iPTR @strlen(ptr %path)\n"                                    \
-  "  %room    = add iPTR %length, 3\n"                                             \
-  "  %pattern = call ptr @malloc(iPTR %room)\n"                                    \
-  "  %_w      = call i32 (ptr, iPTR, ptr, ...) @snprintf(ptr %pattern, iPTR %room" \
-    ", ptr @__ada_directory_pattern, ptr %path)\n"                                 \
-  "  %search  = call ptr @malloc(iPTR 320)\n"                                      \
-  "  %data    = getelementptr i8, ptr %search, i64 16\n"                           \
-  "  %handle  = call iPTR @_findfirst64(ptr %pattern, ptr %data)\n"                \
-  "  call void @free(ptr %pattern)\n"                                              \
-  "  %refused = icmp eq iPTR %handle, -1\n"                                        \
-  "  br i1 %refused, label %none, label %opened\n"                                 \
-  "\n"                                                                             \
-  "none:\n"                                                                        \
-  "  call void @free(ptr %search)\n"                                               \
-  "  ret ptr null\n"                                                               \
-  "\n"                                                                             \
-  "opened:\n"                                                                      \
-  "  store iPTR %handle, ptr %search\n"                                            \
-  "  %waiting = getelementptr i8, ptr %search, i64 8\n"                            \
-  "  store i32 1, ptr %waiting\n"                                                  \
-  "  ret ptr %search\n"                                                            \
-  "}\n"                                                                            \
-  "\n"                                                                             \
-  "define linkonce_odr ptr @__ada_directory_next(ptr %search) nounwind {\n"        \
-  "entry:\n"                                                                       \
-  "  %waiting = getelementptr i8, ptr %search, i64 8\n"                            \
-  "  %data    = getelementptr i8, ptr %search, i64 16\n"                           \
-  "  %pending = load i32, ptr %waiting\n"                                          \
-  "  store i32 0, ptr %waiting\n"                                                  \
-  "  %first = icmp ne i32 %pending, 0\n"                                           \
-  "  br i1 %first, label %named, label %advance\n"                                 \
-  "\n"                                                                             \
-  "advance:\n"                                                                     \
-  "  %handle = load iPTR, ptr %search\n"                                           \
-  "  %more   = call i32 @_findnext64(iPTR %handle, ptr %data)\n"                   \
-  "  %over   = icmp ne i32 %more, 0\n"                                             \
-  "  br i1 %over, label %none, label %named\n"                                     \
-  "\n"                                                                             \
-  "named:\n"                                                                       \
-  "  %name = getelementptr i8, ptr %data, i64 40\n"                                \
-  "  ret ptr %name\n"                                                              \
-  "\n"                                                                             \
-  "none:\n"                                                                        \
-  "  ret ptr null\n"                                                               \
-  "}\n"                                                                            \
-  "\n"                                                                             \
-  "define linkonce_odr void @__ada_directory_close(ptr %search) nounwind {\n"      \
-  "  %handle = load iPTR, ptr %search\n"                                           \
-  "  %_r     = call i32 @_findclose(iPTR %handle)\n"                               \
-  "  call void @free(ptr %search)\n"                                               \
-  "  ret void\n"                                                                   \
-  "}\n"                                                                            \
-  "\n"
+#define WINDOWS_DIRECTORIES_TEXT                                                              \
+  RUNTIME_PROSE (                                                                             \
+  "; Directory calls through the universal C runtime. A search holds\n"                       \
+  "; { handle, an entry not yet given out, _finddata64_t }.\n")                               \
+  DIRECTORY_CALLS ("92", "_mkdir", "", "_rmdir", "_chdir", "_getcwd")                         \
+  RUNTIME_ROW (OBJECT, "__ada_directory_pattern", "[5 x i8]", "",                             \
+  "@__ada_directory_pattern = linkonce_odr constant [5 x i8] c\"%s\\5C*\\00\"\n")             \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_directory_open", ("ptr", "%path"), " nounwind",     \
+                   "strlen malloc snprintf __ada_directory_pattern _findfirst64 free",        \
+  "entry:\n"                                                                                  \
+  "  %length  = call iPTR @strlen(ptr %path)\n"                                               \
+  "  %room    = add iPTR %length, 3\n"                                                        \
+  "  %pattern = call ptr @malloc(iPTR %room)\n"                                               \
+  "  %_w      = call i32 (ptr, iPTR, ptr, ...) @snprintf(ptr %pattern, iPTR %room"            \
+    ", ptr @__ada_directory_pattern, ptr %path)\n"                                            \
+  "  %search  = call ptr @malloc(iPTR 320)\n"                                                 \
+  "  %data    = getelementptr i8, ptr %search, i64 16\n"                                      \
+  "  %handle  = call iPTR @_findfirst64(ptr %pattern, ptr %data)\n"                           \
+  "  call void @free(ptr %pattern)\n"                                                         \
+  "  %refused = icmp eq iPTR %handle, -1\n"                                                   \
+  "  br i1 %refused, label %none, label %opened\n"                                            \
+  "\n"                                                                                        \
+  "none:\n"                                                                                   \
+  "  call void @free(ptr %search)\n"                                                          \
+  "  ret ptr null\n"                                                                          \
+  "\n"                                                                                        \
+  "opened:\n"                                                                                 \
+  "  store iPTR %handle, ptr %search\n"                                                       \
+  "  %waiting = getelementptr i8, ptr %search, i64 8\n"                                       \
+  "  store i32 1, ptr %waiting\n"                                                             \
+  "  ret ptr %search\n")                                                                      \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_directory_next", ("ptr", "%search"), " nounwind",   \
+                   "_findnext64",                                                             \
+  "entry:\n"                                                                                  \
+  "  %waiting = getelementptr i8, ptr %search, i64 8\n"                                       \
+  "  %data    = getelementptr i8, ptr %search, i64 16\n"                                      \
+  "  %pending = load i32, ptr %waiting\n"                                                     \
+  "  store i32 0, ptr %waiting\n"                                                             \
+  "  %first = icmp ne i32 %pending, 0\n"                                                      \
+  "  br i1 %first, label %named, label %advance\n"                                            \
+  "\n"                                                                                        \
+  "advance:\n"                                                                                \
+  "  %handle = load iPTR, ptr %search\n"                                                      \
+  "  %more   = call i32 @_findnext64(iPTR %handle, ptr %data)\n"                              \
+  "  %over   = icmp ne i32 %more, 0\n"                                                        \
+  "  br i1 %over, label %none, label %named\n"                                                \
+  "\n"                                                                                        \
+  "named:\n"                                                                                  \
+  "  %name = getelementptr i8, ptr %data, i64 40\n"                                           \
+  "  ret ptr %name\n"                                                                         \
+  "\n"                                                                                        \
+  "none:\n"                                                                                   \
+  "  ret ptr null\n")                                                                         \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_directory_close", ("ptr", "%search"), " nounwind", \
+                   "_findclose free",                                                         \
+  "  %handle = load iPTR, ptr %search\n"                                                      \
+  "  %_r     = call i32 @_findclose(iPTR %handle)\n"                                          \
+  "  call void @free(ptr %search)\n"                                                          \
+  "  ret void\n")
 
-#define OWNERSHIP_STAT_LIST(_)                                              \
-  _ (links,        "chain links        ")                                   \
-  _ (unlinks,      "chain unlinks      ")                                   \
-  _ (detaches,     "chain detaches     ")                                   \
-  _ (locks,        "lock acquisitions  ")                                   \
-  _ (spins,        "busy spins         ")                                   \
-  _ (sweeps,       "collections swept  ")                                   \
+#define OWNERSHIP_STAT_LIST(_)            \
+  _ (links,        "chain links        ") \
+  _ (unlinks,      "chain unlinks      ") \
+  _ (detaches,     "chain detaches     ") \
+  _ (locks,        "lock acquisitions  ") \
+  _ (spins,        "busy spins         ") \
+  _ (sweeps,       "collections swept  ") \
   _ (header_bytes, "header bytes       ")
 
-#define OWNERSHIP_STAT_GLOBAL(name, label)                                  \
-  "@__ada_stat." #name " = linkonce_odr global i64 0\n"                     \
-  "@__ada_stat_label." #name " = private constant [19 x i8] c\"" label "\"\n"
+#define OWNERSHIP_STAT_GLOBAL(name, label)                                     \
+  RUNTIME_ROW (OBJECT, "__ada_stat." # name, "i64", "",                        \
+  "@__ada_stat." #name " = linkonce_odr global i64 0\n")                       \
+  RUNTIME_ROW (OBJECT, "__ada_stat_label." # name, "[19 x i8]", "",            \
+  "@__ada_stat_label." #name " = private constant [19 x i8] c\"" label "\"\n")
 
-#define OWNERSHIP_STAT_REPORT_LINE(name, label)                             \
-  "  call void @__ada_stat_line(ptr @__ada_stat_label." #name ","           \
+#define OWNERSHIP_STAT_REPORT_LINE(name, label)                   \
+  "  call void @__ada_stat_line(ptr @__ada_stat_label." #name "," \
     " ptr @__ada_stat." #name ")\n"
 
 #define OWNERSHIP_STATS_RUNTIME                                                                    \
+  RUNTIME_ROW (OBJECT, "__ada_stats_on", "i8", "",                                                 \
   "; Ownership statistics. They are counted only when TURBOADA_OWNERSHIP_STATS\n"                  \
   "; is set in the environment, and reported to stderr when the program ends.\n"                   \
-  "@__ada_stats_on = linkonce_odr global i8 -1\n"                                                  \
-  "@__ada_stats_name = private constant [25 x i8] c\"TURBOADA_OWNERSHIP_STATS\\00\"\n"             \
-  "@__ada_stats_head = private constant [21 x i8] c\"ownership statistics\\0A\"\n"                 \
+  "@__ada_stats_on = linkonce_odr global i8 -1\n")                                                 \
+  RUNTIME_ROW (OBJECT, "__ada_stats_name", "[25 x i8]", "",                                        \
+  "@__ada_stats_name = private constant [25 x i8] c\"TURBOADA_OWNERSHIP_STATS\\00\"\n")            \
+  RUNTIME_ROW (OBJECT, "__ada_stats_head", "[21 x i8]", "",                                        \
+  "@__ada_stats_head = private constant [21 x i8] c\"ownership statistics\\0A\"\n")                \
   OWNERSHIP_STAT_LIST (OWNERSHIP_STAT_GLOBAL)                                                      \
-  "define linkonce_odr i1 @__ada_stats_wanted() nounwind {\n"                                      \
+  RUNTIME_DEFINED (ROUTINE, "i1", "__ada_stats_wanted", (), " nounwind",                           \
+                   "__ada_stats_on __ada_environment_has __ada_stats_name",                        \
   "entry:\n"                                                                                       \
   "  %flag  = load atomic i8, ptr @__ada_stats_on monotonic, align 1\n"                            \
   "  %known = icmp ne i8 %flag, -1\n"                                                              \
@@ -36171,10 +36418,9 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "answer:\n"                                                                                      \
   "  %now = phi i8 [ %flag, %entry ], [ %found, %probe ]\n"                                        \
   "  %on  = icmp eq i8 %now, 1\n"                                                                  \
-  "  ret i1 %on\n"                                                                                 \
-  "}\n"                                                                                            \
-  "\n"                                                                                             \
-  "define linkonce_odr void @__ada_stat_add(ptr %counter, i64 %by) nounwind {\n"                   \
+  "  ret i1 %on\n")                                                                                \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_stat_add", ("ptr", "%counter", "i64", "%by"),           \
+                   " nounwind", "__ada_stats_wanted",                                              \
   "entry:\n"                                                                                       \
   "  %on = call i1 @__ada_stats_wanted()\n"                                                        \
   "  br i1 %on, label %count, label %done\n"                                                       \
@@ -36184,16 +36430,14 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  br label %done\n"                                                                             \
   "\n"                                                                                             \
   "done:\n"                                                                                        \
-  "  ret void\n"                                                                                   \
-  "}\n"                                                                                            \
-  "\n"                                                                                             \
-  "define linkonce_odr void @__ada_stat_bump(ptr %counter) nounwind {\n"                           \
+  "  ret void\n")                                                                                  \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_stat_bump", ("ptr", "%counter"), " nounwind",           \
+                   "__ada_stat_add",                                                               \
   "entry:\n"                                                                                       \
   "  call void @__ada_stat_add(ptr %counter, i64 1)\n"                                             \
-  "  ret void\n"                                                                                   \
-  "}\n"                                                                                            \
-  "\n"                                                                                             \
-  "define linkonce_odr i64 @__ada_stat_digits(ptr %out, i64 %value) nounwind {\n"                  \
+  "  ret void\n")                                                                                  \
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_stat_digits", ("ptr", "%out", "i64", "%value"),          \
+                   " nounwind", "",                                                                \
   "entry:\n"                                                                                       \
   "  %buf = alloca [24 x i8], align 1\n"                                                           \
   "  br label %peel\n"                                                                             \
@@ -36224,10 +36468,10 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  br i1 %left, label %copy, label %done\n"                                                      \
   "\n"                                                                                             \
   "done:\n"                                                                                        \
-  "  ret i64 %width_next\n"                                                                        \
-  "}\n"                                                                                            \
-  "\n"                                                                                             \
-  "define linkonce_odr void @__ada_stat_line(ptr %label, ptr %counter) nounwind {\n"               \
+  "  ret i64 %width_next\n")                                                                       \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_stat_line", ("ptr", "%label", "ptr", "%counter"),       \
+                   " nounwind",                                                                    \
+                   "llvm.memcpy.p0.p0.i64 __ada_stat_digits __ada_stderr __ada_fwrite",            \
   "entry:\n"                                                                                       \
   "  %line = alloca [48 x i8], align 1\n"                                                          \
   "  call void @llvm.memcpy.p0.p0.i64(ptr %line, ptr %label, i64 19, i1 false)\n"                  \
@@ -36241,10 +36485,16 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  %linei      = ptrtoint ptr %line to iPTR\n"                                                   \
   "  %total_word = truncPTR i64 %total to iPTR\n"                                                  \
   "  %_w         = call iPTR @__ada_fwrite(iPTR %linei, iPTR 1, iPTR %total_word, iPTR %stream)\n" \
-  "  ret void\n"                                                                                   \
-  "}\n"                                                                                            \
-  "\n"                                                                                             \
-  "define linkonce_odr void @__ada_ownership_report() nounwind noinline cold {\n"                  \
+  "  ret void\n")                                                                                  \
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_ownership_report", (),                            \
+                   " nounwind noinline cold",                                                      \
+                   "__ada_stats_wanted __ada_stderr __ada_stats_head __ada_fwrite "                \
+                   "__ada_stat_line __ada_stat_label.links __ada_stat.links "                      \
+                   "__ada_stat_label.unlinks __ada_stat.unlinks __ada_stat_label.detaches "        \
+                   "__ada_stat.detaches __ada_stat_label.locks __ada_stat.locks "                  \
+                   "__ada_stat_label.spins __ada_stat.spins __ada_stat_label.sweeps "              \
+                   "__ada_stat.sweeps __ada_stat_label.header_bytes __ada_stat.header_bytes "      \
+                   "__ada_fflush",                                                                 \
   "entry:\n"                                                                                       \
   "  %on = call i1 @__ada_stats_wanted()\n"                                                        \
   "  br i1 %on, label %report, label %done\n"                                                      \
@@ -36258,16 +36508,14 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  br label %done\n"                                                                             \
   "\n"                                                                                             \
   "done:\n"                                                                                        \
-  "  ret void\n"                                                                                   \
-  "}\n"                                                                                            \
-  "\n"
+  "  ret void\n")
 
 #define ADA_LOCK_WAIT_TURNS "64"
 
-#define LOCK_WORD_ACQUIRE(word, tag)                                       \
+#define LOCK_WORD_ACQUIRE(word, tag)                       \
   LOCK_WORD_ACQUIRE_WAITING (word, tag, "__ada_lock_wait")
 
-#define QUIET_LOCK_ACQUIRE(word, tag)                                      \
+#define QUIET_LOCK_ACQUIRE(word, tag)                            \
   LOCK_WORD_ACQUIRE_WAITING (word, tag, "__ada_lock_wait_quiet")
 
 #define LOCK_WORD_ACQUIRE_WAITING(word, tag, waiter)                                  \
@@ -36286,7 +36534,9 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "\n"                                                                                \
   "held." tag ":\n"
 
-#define LOCK_WORD_WAIT_TEXT(name, spin_note)                                 \
+#define LOCK_WORD_WAIT_TEXT(references, name, spin_note)                     \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, name, "void (ptr)",                        \
+                   "__ada_cpu_relax __ada_rt_yield " references,             \
   "define linkonce_odr void @" name "(ptr %word) nounwind noinline cold {\n" \
   "entry:\n"                                                                 \
   "  br label %wait\n"                                                       \
@@ -36314,159 +36564,159 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  br i1 %busy, label %wait, label %held\n"                                \
   "\n"                                                                       \
   "held:\n"                                                                  \
-  "  ret void\n"                                                             \
-  "}\n"                                                                      \
-  "\n"
+  "  ret void\n")
 
-#define LOCK_WORD_WAIT_RUNTIME                                               \
-  "; Waiting for a lock word that another task holds is done out of line.\n" \
-  LOCK_WORD_WAIT_TEXT ("__ada_lock_wait",                                    \
-    "  call void @__ada_stat_bump(ptr @__ada_stat.spins)\n")                 \
-  LOCK_WORD_WAIT_TEXT ("__ada_lock_wait_quiet", "")
+#define LOCK_WORD_WAIT_RUNTIME                                                \
+  RUNTIME_PROSE (                                                             \
+  "; Waiting for a lock word that another task holds is done out of line.\n") \
+  LOCK_WORD_WAIT_TEXT ("__ada_stat_bump __ada_stat.spins",                    \
+                       "__ada_lock_wait",                                     \
+    "  call void @__ada_stat_bump(ptr @__ada_stat.spins)\n")                  \
+  LOCK_WORD_WAIT_TEXT ("", "__ada_lock_wait_quiet", "")
 
-#define LOCK_WORD_RELEASE(word, tag, door, after)                          \
-  LOCK_WORD_RELEASE_NOTING (word, tag, door, after,                        \
+#define LOCK_WORD_RELEASE(word, tag, door, after)            \
+  LOCK_WORD_RELEASE_NOTING (word, tag, door, after,          \
     "  call void @__ada_stat_bump(ptr @__ada_stat.locks)\n")
 
-#define QUIET_LOCK_RELEASE(word, tag, door, after)                         \
+#define QUIET_LOCK_RELEASE(word, tag, door, after)      \
   LOCK_WORD_RELEASE_NOTING (word, tag, door, after, "")
 
-#define LOCK_WORD_RELEASE_NOTING(word, tag, door, after, lock_note)         \
-  "  br i1 %guarded." tag ", label %unlock." door ", label %" after "\n"    \
-  "\n"                                                                      \
-  "unlock." door ":\n"                                                      \
-  lock_note                                                                 \
-  "  store atomic i32 0, ptr " word " release, align 4\n"                   \
-  "  br label %" after "\n"                                                 \
+#define LOCK_WORD_RELEASE_NOTING(word, tag, door, after, lock_note)      \
+  "  br i1 %guarded." tag ", label %unlock." door ", label %" after "\n" \
+  "\n"                                                                   \
+  "unlock." door ":\n"                                                   \
+  lock_note                                                              \
+  "  store atomic i32 0, ptr " word " release, align 4\n"                \
+  "  br label %" after "\n"                                              \
   after ":\n"
 
-#define POOL_LOCK_ACQUIRE(pool, tag)                                        \
-  POOL_FIELD (pool, POOL_LOCK_OFFSET, "lock." tag)                          \
+#define POOL_LOCK_ACQUIRE(pool, tag)               \
+  POOL_FIELD (pool, POOL_LOCK_OFFSET, "lock." tag) \
   LOCK_WORD_ACQUIRE ("%lock." tag, tag)
 
-#define POOL_LOCK_RELEASE(tag, door, after)                                 \
+#define POOL_LOCK_RELEASE(tag, door, after)          \
   LOCK_WORD_RELEASE ("%lock." tag, tag, door, after)
 
-#define COLLECTION_BUDGET_RUNTIME                                                            \
-  "; Storage_Size budgets: plain arithmetic until a second task can share the\n"             \
-  "; word, atomic arithmetic after that.\n"                                                  \
-  "define linkonce_odr i1 @__ada_budget_debit(ptr %budget, iPTR %size_word) nounwind {\n"    \
-  "entry:\n"                                                                                 \
-  "  %size    = zextPTR iPTR %size_word to i64\n"                                            \
-  "  %shared  = load atomic i8, ptr @__ada_tasks_started monotonic, align 1\n"               \
-  "  %guarded = icmp ne i8 %shared, 0\n"                                                     \
-  "  br i1 %guarded, label %atomic, label %plain\n"                                          \
-  "\n"                                                                                       \
-  "plain:\n"                                                                                 \
-  "  %left = load i64, ptr %budget\n"                                                        \
-  "  %fits = icmp sle i64 %size, %left\n"                                                    \
-  "  br i1 %fits, label %take, label %refuse\n"                                              \
-  "\n"                                                                                       \
-  "take:\n"                                                                                  \
-  "  %rest = sub i64 %left, %size\n"                                                         \
-  "  store i64 %rest, ptr %budget\n"                                                         \
-  "  ret i1 true\n"                                                                          \
-  "\n"                                                                                       \
-  "atomic:\n"                                                                                \
-  "  %was  = atomicrmw sub ptr %budget, i64 %size seq_cst\n"                                 \
-  "  %over = icmp sgt i64 %size, %was\n"                                                     \
-  "  br i1 %over, label %refund, label %granted\n"                                           \
-  "\n"                                                                                       \
-  "refund:\n"                                                                                \
-  "  %back = atomicrmw add ptr %budget, i64 %size seq_cst\n"                                 \
-  "  br label %refuse\n"                                                                     \
-  "\n"                                                                                       \
-  "granted:\n"                                                                               \
-  "  ret i1 true\n"                                                                          \
-  "\n"                                                                                       \
-  "refuse:\n"                                                                                \
-  "  ret i1 false\n"                                                                         \
-  "}\n"                                                                                      \
-  "\n"                                                                                       \
-  "define linkonce_odr void @__ada_budget_credit(ptr %budget, iPTR %size_word) nounwind {\n" \
-  "entry:\n"                                                                                 \
-  "  %size    = zextPTR iPTR %size_word to i64\n"                                            \
-  "  %shared  = load atomic i8, ptr @__ada_tasks_started monotonic, align 1\n"               \
-  "  %guarded = icmp ne i8 %shared, 0\n"                                                     \
-  "  br i1 %guarded, label %atomic, label %plain\n"                                          \
-  "\n"                                                                                       \
-  "plain:\n"                                                                                 \
-  "  %left = load i64, ptr %budget\n"                                                        \
-  "  %more = add i64 %left, %size\n"                                                         \
-  "  store i64 %more, ptr %budget\n"                                                         \
-  "  ret void\n"                                                                             \
-  "\n"                                                                                       \
-  "atomic:\n"                                                                                \
-  "  %was = atomicrmw add ptr %budget, i64 %size seq_cst\n"                                  \
-  "  ret void\n"                                                                             \
-  "}\n"                                                                                      \
-  "\n"
+#define COLLECTION_BUDGET_RUNTIME                                                          \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_budget_debit", "i1 (ptr, iPTR)", "__ada_tasks_started", \
+  "; Storage_Size budgets: plain arithmetic until a second task can share the\n"           \
+  "; word, atomic arithmetic after that.\n"                                                \
+  "define linkonce_odr i1 @__ada_budget_debit(ptr %budget, iPTR %size_word) nounwind {\n"  \
+  "entry:\n"                                                                               \
+  "  %size    = zextPTR iPTR %size_word to i64\n"                                          \
+  "  %shared  = load atomic i8, ptr @__ada_tasks_started monotonic, align 1\n"             \
+  "  %guarded = icmp ne i8 %shared, 0\n"                                                   \
+  "  br i1 %guarded, label %atomic, label %plain\n"                                        \
+  "\n"                                                                                     \
+  "plain:\n"                                                                               \
+  "  %left = load i64, ptr %budget\n"                                                      \
+  "  %fits = icmp sle i64 %size, %left\n"                                                  \
+  "  br i1 %fits, label %take, label %refuse\n"                                            \
+  "\n"                                                                                     \
+  "take:\n"                                                                                \
+  "  %rest = sub i64 %left, %size\n"                                                       \
+  "  store i64 %rest, ptr %budget\n"                                                       \
+  "  ret i1 true\n"                                                                        \
+  "\n"                                                                                     \
+  "atomic:\n"                                                                              \
+  "  %was  = atomicrmw sub ptr %budget, i64 %size seq_cst\n"                               \
+  "  %over = icmp sgt i64 %size, %was\n"                                                   \
+  "  br i1 %over, label %refund, label %granted\n"                                         \
+  "\n"                                                                                     \
+  "refund:\n"                                                                              \
+  "  %back = atomicrmw add ptr %budget, i64 %size seq_cst\n"                               \
+  "  br label %refuse\n"                                                                   \
+  "\n"                                                                                     \
+  "granted:\n"                                                                             \
+  "  ret i1 true\n"                                                                        \
+  "\n"                                                                                     \
+  "refuse:\n"                                                                              \
+  "  ret i1 false\n")                                                                      \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_budget_credit", ("ptr", "%budget",              \
+                    "iPTR", "%size_word"), " nounwind", "__ada_tasks_started",             \
+  "entry:\n"                                                                               \
+  "  %size    = zextPTR iPTR %size_word to i64\n"                                          \
+  "  %shared  = load atomic i8, ptr @__ada_tasks_started monotonic, align 1\n"             \
+  "  %guarded = icmp ne i8 %shared, 0\n"                                                   \
+  "  br i1 %guarded, label %atomic, label %plain\n"                                        \
+  "\n"                                                                                     \
+  "plain:\n"                                                                               \
+  "  %left = load i64, ptr %budget\n"                                                      \
+  "  %more = add i64 %left, %size\n"                                                       \
+  "  store i64 %more, ptr %budget\n"                                                       \
+  "  ret void\n"                                                                           \
+  "\n"                                                                                     \
+  "atomic:\n"                                                                              \
+  "  %was = atomicrmw add ptr %budget, i64 %size seq_cst\n"                                \
+  "  ret void\n")
 
-#define CHAIN_LINK_BODY                                                     \
-  "  %first = load ptr, ptr %head\n"                                        \
-  "  store ptr %first, ptr %node\n"                                         \
-  "  %cell = getelementptr inbounds i8, ptr %node, i64 8\n"                 \
-  "  store ptr %head, ptr %cell\n"                                          \
-  "  %some = icmp ne ptr %first, null\n"                                    \
-  "  br i1 %some, label %behind, label %linked\n"                           \
-  "\n"                                                                      \
-  "behind:\n"                                                               \
-  "  %first.cell = getelementptr inbounds i8, ptr %first, i64 8\n"          \
-  "  store ptr %node, ptr %first.cell\n"                                    \
-  "  br label %linked\n"                                                    \
-  "\n"                                                                      \
-  "linked:\n"                                                               \
+#define CHAIN_LINK_BODY                                            \
+  "  %first = load ptr, ptr %head\n"                               \
+  "  store ptr %first, ptr %node\n"                                \
+  "  %cell = getelementptr inbounds i8, ptr %node, i64 8\n"        \
+  "  store ptr %head, ptr %cell\n"                                 \
+  "  %some = icmp ne ptr %first, null\n"                           \
+  "  br i1 %some, label %behind, label %linked\n"                  \
+  "\n"                                                             \
+  "behind:\n"                                                      \
+  "  %first.cell = getelementptr inbounds i8, ptr %first, i64 8\n" \
+  "  store ptr %node, ptr %first.cell\n"                           \
+  "  br label %linked\n"                                           \
+  "\n"                                                             \
+  "linked:\n"                                                      \
   "  store ptr %node, ptr %head\n"
 
-#define CHAIN_UNLINK_BODY                                                   \
-  "  %next    = load ptr, ptr %node\n"                                      \
-  "  %cell.at = getelementptr inbounds i8, ptr %node, i64 8\n"              \
-  "  %cell    = load ptr, ptr %cell.at\n"                                   \
-  "  store ptr %next, ptr %cell\n"                                          \
-  "  %some = icmp ne ptr %next, null\n"                                     \
-  "  br i1 %some, label %behind, label %unlinked\n"                         \
-  "\n"                                                                      \
-  "behind:\n"                                                               \
-  "  %next.cell = getelementptr inbounds i8, ptr %next, i64 8\n"            \
-  "  store ptr %cell, ptr %next.cell\n"                                     \
-  "  br label %unlinked\n"                                                  \
-  "\n"                                                                      \
+#define CHAIN_UNLINK_BODY                                        \
+  "  %next    = load ptr, ptr %node\n"                           \
+  "  %cell.at = getelementptr inbounds i8, ptr %node, i64 8\n"   \
+  "  %cell    = load ptr, ptr %cell.at\n"                        \
+  "  store ptr %next, ptr %cell\n"                               \
+  "  %some = icmp ne ptr %next, null\n"                          \
+  "  br i1 %some, label %behind, label %unlinked\n"              \
+  "\n"                                                           \
+  "behind:\n"                                                    \
+  "  %next.cell = getelementptr inbounds i8, ptr %next, i64 8\n" \
+  "  store ptr %cell, ptr %next.cell\n"                          \
+  "  br label %unlinked\n"                                       \
+  "\n"                                                           \
   "unlinked:\n"
 
-#define CHAIN_DETACH_BODY(from)                                             \
-  "  %node = load ptr, ptr %head\n"                                         \
-  "  %some = icmp ne ptr %node, null\n"                                     \
-  "  br i1 %some, label %take, label %taken\n"                              \
-  "\n"                                                                      \
-  "take:\n"                                                                 \
-  "  call void @__ada_stat_bump(ptr @__ada_stat.detaches)\n"                \
-  "  %next = load ptr, ptr %node\n"                                         \
-  "  store ptr %next, ptr %head\n"                                          \
-  "  %more = icmp ne ptr %next, null\n"                                     \
-  "  br i1 %more, label %behind, label %alone\n"                            \
-  "\n"                                                                      \
-  "behind:\n"                                                               \
-  "  %next.cell = getelementptr inbounds i8, ptr %next, i64 8\n"            \
-  "  store ptr %head, ptr %next.cell\n"                                     \
-  "  br label %alone\n"                                                     \
-  "\n"                                                                      \
-  "alone:\n"                                                                \
-  "  store ptr null, ptr %node\n"                                           \
-  "  %cell = getelementptr inbounds i8, ptr %node, i64 8\n"                 \
-  "  store ptr %node, ptr %cell\n"                                          \
-  "  br label %taken\n"                                                     \
-  "\n"                                                                      \
-  "taken:\n"                                                                \
+#define CHAIN_DETACH_BODY(from)                                  \
+  "  %node = load ptr, ptr %head\n"                              \
+  "  %some = icmp ne ptr %node, null\n"                          \
+  "  br i1 %some, label %take, label %taken\n"                   \
+  "\n"                                                           \
+  "take:\n"                                                      \
+  "  call void @__ada_stat_bump(ptr @__ada_stat.detaches)\n"     \
+  "  %next = load ptr, ptr %node\n"                              \
+  "  store ptr %next, ptr %head\n"                               \
+  "  %more = icmp ne ptr %next, null\n"                          \
+  "  br i1 %more, label %behind, label %alone\n"                 \
+  "\n"                                                           \
+  "behind:\n"                                                    \
+  "  %next.cell = getelementptr inbounds i8, ptr %next, i64 8\n" \
+  "  store ptr %head, ptr %next.cell\n"                          \
+  "  br label %alone\n"                                          \
+  "\n"                                                           \
+  "alone:\n"                                                     \
+  "  store ptr null, ptr %node\n"                                \
+  "  %cell = getelementptr inbounds i8, ptr %node, i64 8\n"      \
+  "  store ptr %node, ptr %cell\n"                               \
+  "  br label %taken\n"                                          \
+  "\n"                                                           \
+  "taken:\n"                                                     \
   "  %got = phi ptr [ null, %" from " ], [ %node, %alone ]\n"
 
-#define INLINE_REGION_GUARD_CHECKED                                         \
-  "  %held  = and i64 %live, %bit\n"                                        \
-  "  %twice = icmp eq i64 %held, 0\n"                                       \
-  "  br i1 %twice, label %erroneous, label %clear\n"                        \
-  "\n"                                                                      \
+#define INLINE_REGION_GUARD_CHECKED                  \
+  "  %held  = and i64 %live, %bit\n"                 \
+  "  %twice = icmp eq i64 %held, 0\n"                \
+  "  br i1 %twice, label %erroneous, label %clear\n" \
+  "\n"                                               \
   "clear:\n"
 
-#define INLINE_REGION_RUNTIME(guard, erroneous, free_attrs)                                        \
+#define INLINE_REGION_RUNTIME(references, guard, erroneous, free_attrs)                            \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_region_inline_allocate", "ptr (ptr, ptr, i64, iPTR)",           \
+                   "llvm.cttz.i64 __ada_pool_allocate_local",                                      \
   "; Inline regions: a compact collection confined to one task keeps its first\n"                  \
   "; objects in a cell of its master's frame, which the head's third word\n"                       \
   "; points to. The cell's first word is a mask of the live slots, and any\n"                      \
@@ -36499,9 +36749,9 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "\n"                                                                                             \
   "pooled:\n"                                                                                      \
   "  %grown = call ptr @__ada_pool_allocate_local (ptr %pool, iPTR %size_word)\n"                  \
-  "  ret ptr %grown\n"                                                                             \
-  "}\n"                                                                                            \
-  "\n"                                                                                             \
+  "  ret ptr %grown\n")                                                                            \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_region_inline_free", "void (ptr, ptr, ptr, i64, iPTR)",         \
+                   "__ada_pool_free_local " references,                                            \
   "define linkonce_odr void @__ada_region_inline_free(ptr %head, ptr %pool, ptr %object"           \
     ", i64 %block, iPTR %size_word)" free_attrs " {\n"                                             \
   "entry:\n"                                                                                       \
@@ -36537,10 +36787,9 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "pooled:\n"                                                                                      \
   "  call void @__ada_pool_free_local (ptr %pool, ptr %object, iPTR %size_word)\n"                 \
   "  ret void\n"                                                                                   \
-  erroneous                                                                                        \
-  "}\n"                                                                                            \
-  "\n"
+  erroneous)
 #define HEAP_CACHE_RUNTIME                                                                         \
+  RUNTIME_ROW (OBJECT, "__ada_heap_cache", "ptr", "",                                              \
   "; The heap cache: a thread keeps the blocks it frees, sorted by size class,\n"                  \
   "; and serves its next allocations from them without calling the allocator.\n"                   \
   "; A block carries its owning cache and its class in a header. A block freed\n"                  \
@@ -36548,10 +36797,14 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "; next allocation. A thread that ends hands its blocks back and retires its\n"                  \
   "; record; the queue of a retired record refuses new blocks, so a late block\n"                  \
   "; goes straight back to the allocator.\n"                                                       \
-  "@__ada_heap_cache = linkonce_odr thread_local(initialexec) global ptr null\n"                   \
-  "@__ada_heap_caches_retired = linkonce_odr global ptr null\n"                                    \
-  "@__ada_heap_caches_lock = linkonce_odr global i32 0\n"                                          \
-  "define linkonce_odr ptr @__ada_heap_cache_open() nounwind {\n"                                  \
+  "@__ada_heap_cache = linkonce_odr thread_local(initialexec) global ptr null\n")                  \
+  RUNTIME_ROW (OBJECT, "__ada_heap_caches_retired", "ptr", "",                                     \
+  "@__ada_heap_caches_retired = linkonce_odr global ptr null\n")                                   \
+  RUNTIME_ROW (OBJECT, "__ada_heap_caches_lock", "i32", "",                                        \
+  "@__ada_heap_caches_lock = linkonce_odr global i32 0\n")                                         \
+  RUNTIME_DEFINED (LARGE_ROUTINE, "ptr", "__ada_heap_cache_open", (), " nounwind",                 \
+                   "__ada_heap_cache __ada_tasks_started __ada_heap_caches_lock "                  \
+                   "__ada_lock_wait_quiet __ada_heap_caches_retired malloc llvm.memset.p0.i64",    \
   "entry:\n"                                                                                       \
   "  %mine = load ptr, ptr @__ada_heap_cache\n"                                                    \
   "  %have = icmp ne ptr %mine, null\n"                                                            \
@@ -36596,10 +36849,9 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "\n"                                                                                             \
   "done:\n"                                                                                        \
   "  %cache = phi ptr [ %mine, %entry ], [ null, %fresh ], [ %record, %adopt ]\n"                  \
-  "  ret ptr %cache\n"                                                                             \
-  "}\n"                                                                                            \
-  "\n"                                                                                             \
-  "define linkonce_odr void @__ada_heap_cache_drain(ptr %cache) nounwind {\n"                      \
+  "  ret ptr %cache\n")                                                                            \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_heap_cache_drain", ("ptr", "%cache"), " nounwind",      \
+                   "free",                                                                         \
   "entry:\n"                                                                                       \
   "  %got = atomicrmw xchg ptr %cache, ptr null acq_rel, align 8\n"                                \
   "  br label %walk\n"                                                                             \
@@ -36636,9 +36888,9 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  br label %walk\n"                                                                             \
   "\n"                                                                                             \
   "done:\n"                                                                                        \
-  "  ret void\n"                                                                                   \
-  "}\n"                                                                                            \
-  "\n"                                                                                             \
+  "  ret void\n")                                                                                  \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_heap_take", "ptr (i64)",                                  \
+                   "__ada_heap_cache_open __ada_heap_cache_drain malloc",                          \
   "define linkonce_odr noalias ptr @__ada_heap_take(i64 %size) nounwind {\n"                       \
   "entry:\n"                                                                                       \
   "  %none  = icmp eq i64 %size, 0\n"                                                              \
@@ -36716,10 +36968,9 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  ret ptr %object.l\n"                                                                          \
   "\n"                                                                                             \
   "refuse:\n"                                                                                      \
-  "  ret ptr null\n"                                                                               \
-  "}\n"                                                                                            \
-  "\n"                                                                                             \
-  "define linkonce_odr void @__ada_heap_give(ptr %object) nounwind {\n"                            \
+  "  ret ptr null\n")                                                                              \
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_heap_give", ("ptr", "%object"), " nounwind",      \
+                   "free __ada_heap_cache",                                                        \
   "entry:\n"                                                                                       \
   "  %absent = icmp eq ptr %object, null\n"                                                        \
   "  br i1 %absent, label %done, label %read\n"                                                    \
@@ -36771,10 +37022,10 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  br i1 %won, label %done, label %offer\n"                                                      \
   "\n"                                                                                             \
   "done:\n"                                                                                        \
-  "  ret void\n"                                                                                   \
-  "}\n"                                                                                            \
-  "\n"                                                                                             \
-  "define linkonce_odr void @__ada_heap_cache_retire() nounwind {\n"                               \
+  "  ret void\n")                                                                                  \
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_heap_cache_retire", (), " nounwind",              \
+                   "__ada_heap_cache free __ada_tasks_started __ada_heap_caches_lock "             \
+                   "__ada_lock_wait_quiet __ada_heap_caches_retired",                              \
   "entry:\n"                                                                                       \
   "  %cache = load ptr, ptr @__ada_heap_cache\n"                                                   \
   "  %none  = icmp eq ptr %cache, null\n"                                                          \
@@ -36836,42 +37087,41 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  store ptr %top, ptr %nextp\n"                                                                 \
   "  store ptr %cache, ptr @__ada_heap_caches_retired\n"                                           \
   QUIET_LOCK_RELEASE ("@__ada_heap_caches_lock", "retire", "retire", "done")                       \
-  "  ret void\n"                                                                                   \
-  "}\n"                                                                                            \
-  "\n"
-#define CHAIN_TAKE_ALL_BODY                                                 \
-  "  %first = load ptr, ptr %head\n"                                        \
-  "  store ptr %first, ptr %queue\n"                                        \
-  "  store ptr null, ptr %head\n"                                           \
-  "  %some = icmp ne ptr %first, null\n"                                    \
-  "  br i1 %some, label %behind, label %moved\n"                            \
-  "\n"                                                                      \
-  "behind:\n"                                                               \
-  "  %first.cell = getelementptr inbounds i8, ptr %first, i64 8\n"          \
-  "  store ptr %queue, ptr %first.cell\n"                                   \
-  "  br label %moved\n"                                                     \
-  "\n"                                                                      \
+  "  ret void\n")
+#define CHAIN_TAKE_ALL_BODY                                        \
+  "  %first = load ptr, ptr %head\n"                               \
+  "  store ptr %first, ptr %queue\n"                               \
+  "  store ptr null, ptr %head\n"                                  \
+  "  %some = icmp ne ptr %first, null\n"                           \
+  "  br i1 %some, label %behind, label %moved\n"                   \
+  "\n"                                                             \
+  "behind:\n"                                                      \
+  "  %first.cell = getelementptr inbounds i8, ptr %first, i64 8\n" \
+  "  store ptr %queue, ptr %first.cell\n"                          \
+  "  br label %moved\n"                                            \
+  "\n"                                                             \
   "moved:\n"
-#define CHAIN_SHARED_DISPATCH(result, name, parameters, arguments,          \
-                              local_arguments, locked_call, locked_return,  \
-                              owner_call, owner_return)                     \
-  "define linkonce_odr " result " @__ada_chain_" name "_shared("            \
-    parameters ") nounwind {\n"                                             \
-  "entry:\n"                                                                \
-  "  %flag = getelementptr inbounds i8, ptr %head, i64 "                    \
-    TEXT_OF (COLLECTION_HEAD_SHARED_OFFSET) "\n"                            \
-  "  %shared = load atomic i8, ptr %flag monotonic, align 1\n"              \
-  "  %reached = icmp ne i8 %shared, 0\n"                                    \
-  "  br i1 %reached, label %locked, label %alone\n"                         \
-  "locked:\n"                                                               \
-  locked_call " " result " @__ada_chain_" name "(" arguments ")\n"          \
-  locked_return "\n"                                                        \
-  "alone:\n"                                                                \
-  owner_call " " result " @__ada_chain_" name "_local("                     \
-    local_arguments ")\n"                                                   \
-  owner_return "\n"                                                         \
-  "}\n\n"
+#define CHAIN_SHARED_DISPATCH(result, name, parameters, arguments, local_arguments, locked_call, \
+                              locked_return, owner_call, owner_return)                           \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_chain_" name "_shared", result " (" parameters ")",           \
+                   "__ada_chain_" name " __ada_chain_" name "_local",                            \
+  "define linkonce_odr " result " @__ada_chain_" name "_shared("                                 \
+    parameters ") nounwind {\n"                                                                  \
+  "entry:\n"                                                                                     \
+  "  %flag = getelementptr inbounds i8, ptr %head, i64 "                                         \
+    TEXT_OF (COLLECTION_HEAD_SHARED_OFFSET) "\n"                                                 \
+  "  %shared = load atomic i8, ptr %flag monotonic, align 1\n"                                   \
+  "  %reached = icmp ne i8 %shared, 0\n"                                                         \
+  "  br i1 %reached, label %locked, label %alone\n"                                              \
+  "locked:\n"                                                                                    \
+  locked_call " " result " @__ada_chain_" name "(" arguments ")\n"                               \
+  locked_return "\n"                                                                             \
+  "alone:\n"                                                                                     \
+  owner_call " " result " @__ada_chain_" name "_local("                                          \
+    local_arguments ")\n"                                                                        \
+  owner_return "\n")
 #define COLLECTION_CHAIN_RUNTIME                                                                 \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_chain_lock_of", "ptr (ptr)", "",                              \
   "; Collection chains: each node's second word is the address of the cell\n"                    \
   "; that points to it, which for the first node is the head itself. A head\n"                   \
   "; is a two-word cell holding the chain's first node and then the chain's\n"                   \
@@ -36880,43 +37130,44 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "define linkonce_odr ptr @__ada_chain_lock_of(ptr %head) nounwind willreturn memory(none) {\n" \
   "entry:\n"                                                                                     \
   "  %lock = getelementptr inbounds i8, ptr %head, i64 8\n"                                      \
-  "  ret ptr %lock\n"                                                                            \
-  "}\n"                                                                                          \
-  "\n"                                                                                           \
-  "define linkonce_odr void @__ada_chain_link(ptr %head, ptr %node) nounwind {\n"                \
+  "  ret ptr %lock\n")                                                                           \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_chain_link", ("ptr", "%head", "ptr", "%node"),        \
+                   " nounwind",                                                                  \
+                   "__ada_stat_bump __ada_stat.links __ada_chain_lock_of __ada_tasks_started "   \
+                   "__ada_lock_wait __ada_stat.locks",                                           \
   "entry:\n"                                                                                     \
   "  call void @__ada_stat_bump(ptr @__ada_stat.links)\n"                                        \
   "  %lock = call ptr @__ada_chain_lock_of(ptr %head)\n"                                         \
   LOCK_WORD_ACQUIRE ("%lock", "link")                                                            \
   CHAIN_LINK_BODY                                                                                \
   LOCK_WORD_RELEASE ("%lock", "link", "link", "done")                                            \
-  "  ret void\n"                                                                                 \
-  "}\n"                                                                                          \
-  "\n"                                                                                           \
-  "define linkonce_odr void @__ada_chain_link_local(ptr %head, ptr %node) nounwind {\n"          \
+  "  ret void\n")                                                                                \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_chain_link_local", ("ptr", "%head", "ptr", "%node"),  \
+                   " nounwind", "__ada_stat_bump __ada_stat.links",                              \
   "entry:\n"                                                                                     \
   "  call void @__ada_stat_bump(ptr @__ada_stat.links)\n"                                        \
   CHAIN_LINK_BODY                                                                                \
-  "  ret void\n"                                                                                 \
-  "}\n"                                                                                          \
-  "\n"                                                                                           \
-  "define linkonce_odr void @__ada_chain_unlink(ptr %head, ptr %node) nounwind {\n"              \
+  "  ret void\n")                                                                                \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_chain_unlink", ("ptr", "%head", "ptr", "%node"),      \
+                   " nounwind",                                                                  \
+                   "__ada_stat_bump __ada_stat.unlinks __ada_chain_lock_of __ada_tasks_started " \
+                   "__ada_lock_wait __ada_stat.locks",                                           \
   "entry:\n"                                                                                     \
   "  call void @__ada_stat_bump(ptr @__ada_stat.unlinks)\n"                                      \
   "  %lock = call ptr @__ada_chain_lock_of(ptr %head)\n"                                         \
   LOCK_WORD_ACQUIRE ("%lock", "unlink")                                                          \
   CHAIN_UNLINK_BODY                                                                              \
   LOCK_WORD_RELEASE ("%lock", "unlink", "unlink", "done")                                        \
-  "  ret void\n"                                                                                 \
-  "}\n"                                                                                          \
-  "\n"                                                                                           \
-  "define linkonce_odr void @__ada_chain_unlink_local(ptr %node) nounwind {\n"                   \
+  "  ret void\n")                                                                                \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_chain_unlink_local", ("ptr", "%node"), " nounwind",   \
+                   "__ada_stat_bump __ada_stat.unlinks",                                         \
   "entry:\n"                                                                                     \
   "  call void @__ada_stat_bump(ptr @__ada_stat.unlinks)\n"                                      \
   CHAIN_UNLINK_BODY                                                                              \
-  "  ret void\n"                                                                                 \
-  "}\n"                                                                                          \
-  "\n"                                                                                           \
+  "  ret void\n")                                                                                \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_chain_detach", "ptr (ptr)",                             \
+                   "__ada_chain_lock_of __ada_tasks_started __ada_lock_wait __ada_stat_bump "    \
+                   "__ada_stat.detaches __ada_stat.locks",                                       \
   "; The newest node leaves the chain before it is finalized, so a Finalize\n"                   \
   "; that frees another node of the chain unlinks that one first. The node\n"                    \
   "; left behind points to itself, so unlinking it again changes nothing.\n"                     \
@@ -36926,15 +37177,15 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   LOCK_WORD_ACQUIRE ("%lock", "take")                                                            \
   CHAIN_DETACH_BODY ("held.take")                                                                \
   LOCK_WORD_RELEASE ("%lock", "take", "take", "done")                                            \
-  "  ret ptr %got\n"                                                                             \
-  "}\n"                                                                                          \
-  "\n"                                                                                           \
-  "define linkonce_odr ptr @__ada_chain_detach_local(ptr %head) nounwind {\n"                    \
+  "  ret ptr %got\n")                                                                            \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_chain_detach_local", ("ptr", "%head"), " nounwind",    \
+                   "__ada_stat_bump __ada_stat.detaches",                                        \
   "entry:\n"                                                                                     \
   CHAIN_DETACH_BODY ("entry")                                                                    \
-  "  ret ptr %got\n"                                                                             \
-  "}\n"                                                                                          \
-  "\n"                                                                                           \
+  "  ret ptr %got\n")                                                                            \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_chain_take_all", "void (ptr, ptr)",                           \
+                   "__ada_chain_lock_of __ada_tasks_started __ada_lock_wait __ada_stat_bump "    \
+                   "__ada_stat.locks",                                                           \
   "; A sweep that runs no program code takes the whole chain under its lock\n"                   \
   "; once, then drains it unlocked from a cell in its own frame.\n"                              \
   "define linkonce_odr void @__ada_chain_take_all(ptr %head, ptr %queue) nounwind {\n"           \
@@ -36943,17 +37194,15 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   LOCK_WORD_ACQUIRE ("%lock", "all")                                                             \
   CHAIN_TAKE_ALL_BODY                                                                            \
   LOCK_WORD_RELEASE ("%lock", "all", "all", "done")                                              \
-  "  ret void\n"                                                                                 \
-  "}\n"                                                                                          \
-  "\n"                                                                                           \
-  "define linkonce_odr void @__ada_chain_take_all_local(ptr %head, ptr %queue) nounwind {\n"     \
+  "  ret void\n")                                                                                \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_chain_take_all_local", ("ptr", "%head",               \
+                    "ptr", "%queue"), " nounwind", "",                                           \
   "entry:\n"                                                                                     \
   CHAIN_TAKE_ALL_BODY                                                                            \
-  "  ret void\n"                                                                                 \
-  "}\n"                                                                                          \
-  "\n"                                                                                           \
+  "  ret void\n")                                                                                \
+  RUNTIME_PROSE (                                                                                \
   "; A chain that only tasks can reach becomes shared when the first of them\n"                  \
-  "; is activated; until then its owner takes no lock.\n"                                        \
+  "; is activated; until then its owner takes no lock.\n")                                       \
   CHAIN_SHARED_DISPATCH ("void", "link", "ptr %head, ptr %node",                                 \
                          "ptr %head, ptr %node", "ptr %head, ptr %node",                         \
                          "  call", "  ret void", "  call", "  ret void")                         \
@@ -36969,129 +37218,136 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
                          "  call", "  ret void", "  call", "  ret void")
 
 #define POOL_POISON_WORD "-5933422213868888189"
-#define POOL_SENTINEL_FIELD(block, name)                                    \
+#define POOL_SENTINEL_FIELD(block, name)                            \
   "  %" name " = getelementptr inbounds i8, ptr " block ", i64 8\n"
 
-#define POOL_SCRUB_CHECKED                                                  \
-  POOL_SENTINEL_FIELD ("%head", "live")                                     \
+#define POOL_SCRUB_CHECKED                                         \
+  POOL_SENTINEL_FIELD ("%head", "live")                            \
   "  store i64 0, ptr %live  ; recycled: no longer a free block\n"
-#define POOL_CARVE_CHECKED                                                  \
-  POOL_SENTINEL_FIELD ("%here", "clean")                                    \
+#define POOL_CARVE_CHECKED                                          \
+  POOL_SENTINEL_FIELD ("%here", "clean")                            \
   "  store i64 0, ptr %clean  ; carved: not a block freed before\n"
-#define POOL_EXTEND_CHECKED                                                 \
-  POOL_SENTINEL_FIELD ("%payload", "clean")                                 \
+#define POOL_EXTEND_CHECKED                                         \
+  POOL_SENTINEL_FIELD ("%payload", "clean")                         \
   "  store i64 0, ptr %clean  ; carved: not a block freed before\n"
-#define POOL_GUARD_CHECKED                                                  \
-  POOL_SENTINEL_FIELD ("%block", "mark")                                    \
-  "  %stale = load i64, ptr %mark\n"                                        \
-  "  %twice = icmp eq i64 %stale, " POOL_POISON_WORD "\n"                   \
-  "  br i1 %twice, label %erroneous, label %push\n"                         \
-  "\n"                                                                      \
+#define POOL_GUARD_CHECKED                                \
+  POOL_SENTINEL_FIELD ("%block", "mark")                  \
+  "  %stale = load i64, ptr %mark\n"                      \
+  "  %twice = icmp eq i64 %stale, " POOL_POISON_WORD "\n" \
+  "  br i1 %twice, label %erroneous, label %push\n"       \
+  "\n"                                                    \
   "push:\n"
-#define POOL_MARK_CHECKED                                                   \
+#define POOL_MARK_CHECKED                                  \
   "  store i64 " POOL_POISON_WORD ", ptr %mark  ; freed\n"
-#define POOL_ERRONEOUS_CHECKED                                              \
-  "\n"                                                                      \
-  "erroneous:\n"                                                            \
+#define POOL_ERRONEOUS_REFERENCES "__exc.program_error __ada_raise"
+#define POOL_LOCK_REFERENCES      "__ada_tasks_started __ada_lock_wait __ada_stat_bump " \
+                                  "__ada_stat.locks "
+#define POOL_LOCK_FREE_REFERENCES ""
+#define POOL_ERRONEOUS_CHECKED                   \
+  "\n"                                           \
+  "erroneous:\n"                                 \
   RAISE_RUNTIME_EXCEPTION ("e", "program_error")
 
-#define COLLECTION_RESERVATION_RUNTIME                                                    \
-  "; How much a collection may hold (RM 11.1, RM 13.2).\n"                                \
-  "; The reservation is what the collection may hold: what its length clause\n"           \
-  "; states, or the machine's default, settled on first use. A stated -1 less\n"          \
-  "; what has been taken is a number no collection reaches.\n"                            \
-  "define linkonce_odr i64 @__ada_collection_spare(ptr %pool) nounwind {\n"               \
-  "entry:\n"                                                                              \
-  POOL_FIELD ("%pool", POOL_RESERVATION_OFFSET, "reservation")                            \
-  "  %stated = load i64, ptr %reservation\n"                                              \
-  "  %unset  = icmp eq i64 %stated, 0\n"                                                  \
-  "  br i1 %unset, label %settle, label %measure\n"                                       \
-  "\n"                                                                                    \
-  "settle:\n"                                                                             \
-  "  %default = call i64 @__ada_collection_default_bytes()\n"                             \
-  "  store i64 %default, ptr %reservation\n"                                              \
-  "  br label %measure\n"                                                                 \
-  "\n"                                                                                    \
-  "measure:\n"                                                                            \
-  "  %bound = phi i64 [ %stated, %entry ], [ %default, %settle ]\n"                       \
-  POOL_FIELD ("%pool", POOL_TAKEN_OFFSET, "held")                                         \
-  "  %taken = load i64, ptr %held\n"                                                      \
-  "  %spare = sub i64 %bound, %taken\n"                                                   \
-  "  ret i64 %spare\n"                                                                    \
-  "}\n"                                                                                   \
-  "\n"                                                                                    \
-  "define linkonce_odr void @__ada_collection_adjust(ptr %pool, i64 %delta) nounwind {\n" \
-  "entry:\n"                                                                              \
-  POOL_FIELD ("%pool", POOL_TAKEN_OFFSET, "held")                                         \
-  "  %taken = load i64, ptr %held\n"                                                      \
-  "  %after = add i64 %taken, %delta\n"                                                   \
-  "  store i64 %after, ptr %held\n"                                                       \
-  "  ret void\n"                                                                          \
-  "}\n"                                                                                   \
-  "\n"                                                                                    \
-  "; A collection that a pool can't serve (an unconstrained array, a\n"                   \
-  "; discriminated record, an object above the block cutoff) uses one malloc\n"           \
-  "; per object, so it is counted per object too. Next to a malloc the count\n"           \
-  "; costs nothing, and the reservation is the same one a pool grows against,\n"          \
-  "; so the two routes can't disagree about the collection.\n"                            \
-  "define linkonce_odr noalias ptr @__ada_collection_allocate(ptr %pool"                  \
-    ", iPTR %size_word)" ADA_MAY_RAISE " {\n"                                             \
-  "entry:\n"                                                                              \
-  "  %size = zextPTR iPTR %size_word to i64\n"                                            \
-  POOL_LOCK_ACQUIRE ("%pool", "take")                                                     \
-  "  %spare = call i64 @__ada_collection_spare(ptr %pool)\n"                              \
-  "  %over  = icmp ugt i64 %size, %spare\n"                                               \
-  "  br i1 %over, label %refuse, label %charge\n"                                         \
-  "\n"                                                                                    \
-  "charge:\n"                                                                             \
-  "  call void @__ada_collection_adjust(ptr %pool, i64 %size)\n"                          \
-  POOL_LOCK_RELEASE ("take", "charge", "obtain")                                          \
-  "  %p      = call ptr @__ada_heap_take (i64 %size)\n"                                   \
-  "  %isnull = icmp eq ptr %p, null\n"                                                    \
-  "  br i1 %isnull, label %refund, label %ok\n"                                           \
-  "\n"                                                                                    \
-  "ok:\n"                                                                                 \
-  "  ret ptr %p\n"                                                                        \
-  "\n"                                                                                    \
-  "refuse:\n"                                                                             \
-  POOL_LOCK_RELEASE ("take", "refuse", "refused")                                         \
-  "  br label %raise\n"                                                                   \
-  "\n"                                                                                    \
-  "refund:\n"                                                                             \
-  "  %back = sub i64 0, %size\n"                                                          \
-  POOL_LOCK_ACQUIRE ("%pool", "give")                                                     \
-  "  call void @__ada_collection_adjust(ptr %pool, i64 %back)\n"                          \
-  POOL_LOCK_RELEASE ("give", "give", "raise")                                             \
-  RAISE_RUNTIME_EXCEPTION ("e", "storage_error")                                          \
-  "}\n"                                                                                   \
-  "\n"                                                                                    \
-  "define linkonce_odr void @__ada_collection_free(ptr %pool, ptr %p"                     \
-    ", iPTR %size_word) nounwind {\n"                                                     \
-  "entry:\n"                                                                              \
-  "  %size   = zextPTR iPTR %size_word to i64\n"                                          \
-  "  %absent = icmp eq ptr %p, null\n"                                                    \
-  "  br i1 %absent, label %done, label %credit\n"                                         \
-  "\n"                                                                                    \
-  "credit:\n"                                                                             \
-  "  %back = sub i64 0, %size\n"                                                          \
-  POOL_LOCK_ACQUIRE ("%pool", "put")                                                      \
-  "  call void @__ada_collection_adjust(ptr %pool, i64 %back)\n"                          \
-  POOL_LOCK_RELEASE ("put", "put", "hand")                                                \
-  "  call void @__ada_heap_give (ptr %p)\n"                                               \
-  "  br label %done\n"                                                                    \
-  "\n"                                                                                    \
-  "done:\n"                                                                               \
-  "  ret void\n"                                                                          \
-  "}\n"                                                                                   \
-  "\n"
+#define COLLECTION_RESERVATION_RUNTIME                                                         \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_collection_spare", "i64 (ptr)",                             \
+                   "__ada_collection_default_bytes",                                           \
+  "; How much a collection may hold (RM 11.1, RM 13.2).\n"                                     \
+  "; The reservation is what the collection may hold: what its length clause\n"                \
+  "; states, or the machine's default, settled on first use. A stated -1 less\n"               \
+  "; what has been taken is a number no collection reaches.\n"                                 \
+  "define linkonce_odr i64 @__ada_collection_spare(ptr %pool) nounwind {\n"                    \
+  "entry:\n"                                                                                   \
+  POOL_FIELD ("%pool", POOL_RESERVATION_OFFSET, "reservation")                                 \
+  "  %stated = load i64, ptr %reservation\n"                                                   \
+  "  %unset  = icmp eq i64 %stated, 0\n"                                                       \
+  "  br i1 %unset, label %settle, label %measure\n"                                            \
+  "\n"                                                                                         \
+  "settle:\n"                                                                                  \
+  "  %default = call i64 @__ada_collection_default_bytes()\n"                                  \
+  "  store i64 %default, ptr %reservation\n"                                                   \
+  "  br label %measure\n"                                                                      \
+  "\n"                                                                                         \
+  "measure:\n"                                                                                 \
+  "  %bound = phi i64 [ %stated, %entry ], [ %default, %settle ]\n"                            \
+  POOL_FIELD ("%pool", POOL_TAKEN_OFFSET, "held")                                              \
+  "  %taken = load i64, ptr %held\n"                                                           \
+  "  %spare = sub i64 %bound, %taken\n"                                                        \
+  "  ret i64 %spare\n")                                                                        \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_collection_adjust", ("ptr", "%pool",                \
+                    "i64", "%delta"), " nounwind", "",                                         \
+  "entry:\n"                                                                                   \
+  POOL_FIELD ("%pool", POOL_TAKEN_OFFSET, "held")                                              \
+  "  %taken = load i64, ptr %held\n"                                                           \
+  "  %after = add i64 %taken, %delta\n"                                                        \
+  "  store i64 %after, ptr %held\n"                                                            \
+  "  ret void\n")                                                                              \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_collection_allocate", "ptr (ptr, iPTR)",              \
+                   "__ada_tasks_started __ada_lock_wait __ada_collection_spare "               \
+                   "__ada_collection_adjust __ada_stat_bump __ada_stat.locks __ada_heap_take " \
+                   "__exc.storage_error __ada_raise",                                          \
+  "; A collection that a pool can't serve (an unconstrained array, a\n"                        \
+  "; discriminated record, an object above the block cutoff) uses one malloc\n"                \
+  "; per object, so it is counted per object too. Next to a malloc the count\n"                \
+  "; costs nothing, and the reservation is the same one a pool grows against,\n"               \
+  "; so the two routes can't disagree about the collection.\n"                                 \
+  "define linkonce_odr noalias ptr @__ada_collection_allocate(ptr %pool"                       \
+    ", iPTR %size_word)" ADA_MAY_RAISE " {\n"                                                  \
+  "entry:\n"                                                                                   \
+  "  %size = zextPTR iPTR %size_word to i64\n"                                                 \
+  POOL_LOCK_ACQUIRE ("%pool", "take")                                                          \
+  "  %spare = call i64 @__ada_collection_spare(ptr %pool)\n"                                   \
+  "  %over  = icmp ugt i64 %size, %spare\n"                                                    \
+  "  br i1 %over, label %refuse, label %charge\n"                                              \
+  "\n"                                                                                         \
+  "charge:\n"                                                                                  \
+  "  call void @__ada_collection_adjust(ptr %pool, i64 %size)\n"                               \
+  POOL_LOCK_RELEASE ("take", "charge", "obtain")                                               \
+  "  %p      = call ptr @__ada_heap_take (i64 %size)\n"                                        \
+  "  %isnull = icmp eq ptr %p, null\n"                                                         \
+  "  br i1 %isnull, label %refund, label %ok\n"                                                \
+  "\n"                                                                                         \
+  "ok:\n"                                                                                      \
+  "  ret ptr %p\n"                                                                             \
+  "\n"                                                                                         \
+  "refuse:\n"                                                                                  \
+  POOL_LOCK_RELEASE ("take", "refuse", "refused")                                              \
+  "  br label %raise\n"                                                                        \
+  "\n"                                                                                         \
+  "refund:\n"                                                                                  \
+  "  %back = sub i64 0, %size\n"                                                               \
+  POOL_LOCK_ACQUIRE ("%pool", "give")                                                          \
+  "  call void @__ada_collection_adjust(ptr %pool, i64 %back)\n"                               \
+  POOL_LOCK_RELEASE ("give", "give", "raise")                                                  \
+  RAISE_RUNTIME_EXCEPTION ("e", "storage_error"))                                              \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_collection_free", ("ptr", "%pool", "ptr", "%p",     \
+                    "iPTR", "%size_word"), " nounwind",                                        \
+                   "__ada_tasks_started __ada_lock_wait __ada_collection_adjust "              \
+                   "__ada_stat_bump __ada_stat.locks __ada_heap_give",                         \
+  "entry:\n"                                                                                   \
+  "  %size   = zextPTR iPTR %size_word to i64\n"                                               \
+  "  %absent = icmp eq ptr %p, null\n"                                                         \
+  "  br i1 %absent, label %done, label %credit\n"                                              \
+  "\n"                                                                                         \
+  "credit:\n"                                                                                  \
+  "  %back = sub i64 0, %size\n"                                                               \
+  POOL_LOCK_ACQUIRE ("%pool", "put")                                                           \
+  "  call void @__ada_collection_adjust(ptr %pool, i64 %back)\n"                               \
+  POOL_LOCK_RELEASE ("put", "put", "hand")                                                     \
+  "  call void @__ada_heap_give (ptr %p)\n"                                                    \
+  "  br label %done\n"                                                                         \
+  "\n"                                                                                         \
+  "done:\n"                                                                                    \
+  "  ret void\n")
 
 #define POOL_LOCK_FREE_ACQUIRE(pool, tag)
 
-#define POOL_LOCK_FREE_RELEASE(tag, door, after)                            \
-  "  br label %" after "\n"                                                 \
+#define POOL_LOCK_FREE_RELEASE(tag, door, after) \
+  "  br label %" after "\n"                      \
   after ":\n"
 
-#define POOL_ALLOCATE_TEXT(name, grow, large, scrub, carve, ACQUIRE, RELEASE)                  \
+#define POOL_ALLOCATE_TEXT(name, grow, large, scrub, carve, lock)                              \
+  RUNTIME_ROUTINE (ROUTINE, name, "ptr (ptr, iPTR)",                                           \
+                   POOL_ ## lock ## _REFERENCES grow " " large,                                \
   "define linkonce_odr noalias ptr @" name "(ptr %pool, iPTR %size_word)" ADA_MAY_RAISE " {\n" \
   "entry:\n"                                                                                   \
   "  %size  = zextPTR iPTR %size_word to i64\n"                                                \
@@ -37100,7 +37356,7 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "\n"                                                                                         \
   "classed:\n"                                                                                 \
   POOL_CLASS_OF ("%size", "")                                                                  \
-  ACQUIRE ("%pool", "get")                                                                     \
+  POOL_ ## lock ## _ACQUIRE ("%pool", "get")                                                   \
   "  %head     = load ptr, ptr %list\n"                                                        \
   "  %recycled = icmp ne ptr %head, null\n"                                                    \
   "  br i1 %recycled, label %reuse, label %carve\n"                                            \
@@ -37127,68 +37383,71 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "\n"                                                                                         \
   "release:\n"                                                                                 \
   "  %got = phi ptr [ %head, %reuse ], [ %here, %take ]\n"                                     \
-  RELEASE ("get", "get", "done")                                                               \
+  POOL_ ## lock ## _RELEASE ("get", "get", "done")                                             \
   "  ret ptr %got\n"                                                                           \
   "\n"                                                                                         \
   "spent:\n"                                                                                   \
-  RELEASE ("get", "spent", "empty")                                                            \
+  POOL_ ## lock ## _RELEASE ("get", "spent", "empty")                                          \
   "  %grown = call ptr @" grow "(ptr %pool, i64 %block)\n"                                     \
   "  ret ptr %grown\n"                                                                         \
   "\n"                                                                                         \
   "large:\n"                                                                                   \
   "  %whole = call ptr @" large "(ptr %pool, iPTR %size_word)\n"                               \
-  "  ret ptr %whole\n"                                                                         \
-  "}\n"                                                                                        \
-  "\n"
+  "  ret ptr %whole\n")
 
-#define POOL_GROW_TEXT(name, ACQUIRE, RELEASE)                              \
-  "define linkonce_odr noalias ptr @" name "(ptr %pool"                     \
-    ", i64 %block)" ADA_MAY_RAISE " noinline cold {\n"                      \
-  "entry:\n"                                                                \
-  ACQUIRE ("%pool", "grow")                                                 \
-  "  %made = call ptr @__ada_pool_extend(ptr %pool, i64 %block)\n"          \
-  RELEASE ("grow", "grow", "answer")                                        \
-  "  %refused = icmp eq ptr %made, null\n"                                  \
-  "  br i1 %refused, label %exhausted, label %done\n"                       \
-  "\n"                                                                      \
-  "done:\n"                                                                 \
-  "  ret ptr %made\n"                                                       \
-  "\n"                                                                      \
-  "exhausted:\n"                                                            \
-  RAISE_RUNTIME_EXCEPTION ("e", "storage_error")                            \
-  "}\n"                                                                     \
-  "\n"
+#define POOL_GROW_TEXT(name, lock)                                      \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, name, "ptr (ptr, i64)",               \
+                   POOL_ ## lock ## _REFERENCES                         \
+                   "__ada_pool_extend __exc.storage_error __ada_raise", \
+  "define linkonce_odr noalias ptr @" name "(ptr %pool"                 \
+    ", i64 %block)" ADA_MAY_RAISE " noinline cold {\n"                  \
+  "entry:\n"                                                            \
+  POOL_ ## lock ## _ACQUIRE ("%pool", "grow")                           \
+  "  %made = call ptr @__ada_pool_extend(ptr %pool, i64 %block)\n"      \
+  POOL_ ## lock ## _RELEASE ("grow", "grow", "answer")                  \
+  "  %refused = icmp eq ptr %made, null\n"                              \
+  "  br i1 %refused, label %exhausted, label %done\n"                   \
+  "\n"                                                                  \
+  "done:\n"                                                             \
+  "  ret ptr %made\n"                                                   \
+  "\n"                                                                  \
+  "exhausted:\n"                                                        \
+  RAISE_RUNTIME_EXCEPTION ("e", "storage_error"))
 
-#define POOL_FREE_TEXT(name, large, guard, mark, erroneous, free_attrs,     \
-                       ACQUIRE, RELEASE)                                    \
-  "define linkonce_odr void @" name "(ptr %pool, ptr %block,"               \
-    " iPTR %size_word)" free_attrs " {\n"                                   \
-  "entry:\n"                                                                \
-  "  %size = zextPTR iPTR %size_word to i64\n"                              \
-  "  %absent = icmp eq ptr %block, null\n"                                  \
-  "  br i1 %absent, label %done, label %sized\n"                            \
-  "sized:\n"                                                                \
-  "  %small = icmp ule i64 %size, " TEXT_OF (POOL_CLASS_MAX_BYTES) "\n"     \
-  "  br i1 %small, label %guard, label %large\n"                            \
-  "guard:\n"                                                                \
-  guard                                                                     \
-  POOL_CLASS_OF ("%size", ".put")                                           \
-  ACQUIRE ("%pool", "put")                                                  \
-  "  %head = load ptr, ptr %list.put\n"                                     \
-  "  store ptr %head, ptr %block\n"                                         \
-  mark                                                                      \
-  "  store ptr %block, ptr %list.put\n"                                     \
-  RELEASE ("put", "put", "pushed")                                          \
-  "  ret void\n"                                                            \
-  "large:\n"                                                                \
-  "  call void @" large "(ptr %pool, ptr %block, iPTR %size_word)\n"        \
-  "  br label %done\n"                                                      \
-  "done:\n"                                                                 \
-  "  ret void\n"                                                            \
-  erroneous                                                                 \
-  "}\n\n"
+#define POOL_FREE_TEXT(references, name, large, guard, mark, erroneous, free_attrs, lock) \
+  RUNTIME_ROUTINE (ROUTINE, name, "void (ptr, ptr, iPTR)",                                \
+                   POOL_ ## lock ## _REFERENCES large " " references,                     \
+  "define linkonce_odr void @" name "(ptr %pool, ptr %block,"                             \
+    " iPTR %size_word)" free_attrs " {\n"                                                 \
+  "entry:\n"                                                                              \
+  "  %size = zextPTR iPTR %size_word to i64\n"                                            \
+  "  %absent = icmp eq ptr %block, null\n"                                                \
+  "  br i1 %absent, label %done, label %sized\n"                                          \
+  "sized:\n"                                                                              \
+  "  %small = icmp ule i64 %size, " TEXT_OF (POOL_CLASS_MAX_BYTES) "\n"                   \
+  "  br i1 %small, label %guard, label %large\n"                                          \
+  "guard:\n"                                                                              \
+  guard                                                                                   \
+  POOL_CLASS_OF ("%size", ".put")                                                         \
+  POOL_ ## lock ## _ACQUIRE ("%pool", "put")                                              \
+  "  %head = load ptr, ptr %list.put\n"                                                   \
+  "  store ptr %head, ptr %block\n"                                                       \
+  mark                                                                                    \
+  "  store ptr %block, ptr %list.put\n"                                                   \
+  POOL_ ## lock ## _RELEASE ("put", "put", "pushed")                                      \
+  "  ret void\n"                                                                          \
+  "large:\n"                                                                              \
+  "  call void @" large "(ptr %pool, ptr %block, iPTR %size_word)\n"                      \
+  "  br label %done\n"                                                                    \
+  "done:\n"                                                                               \
+  "  ret void\n"                                                                          \
+  erroneous)
 
-#define POOL_LARGE_ALLOCATE_TEXT(name, ACQUIRE, RELEASE)                                           \
+#define POOL_LARGE_ALLOCATE_TEXT(name, lock)                                                       \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, name, "ptr (ptr, iPTR)",                                         \
+                   POOL_ ## lock ## _REFERENCES                                                    \
+                   "malloc __ada_collection_spare __ada_collection_adjust free "                   \
+                   "__exc.storage_error __ada_raise",                                              \
   "define linkonce_odr noalias ptr @" name "(ptr %pool"                                            \
     ", iPTR %size_word)" ADA_MAY_RAISE " noinline {\n"                                             \
   "entry:\n"                                                                                       \
@@ -37200,7 +37459,7 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  br i1 %refused, label %exhausted, label %weigh\n"                                             \
   "\n"                                                                                             \
   "weigh:\n"                                                                                       \
-  ACQUIRE ("%pool", "link")                                                                        \
+  POOL_ ## lock ## _ACQUIRE ("%pool", "link")                                                      \
   "  %spare = call i64 @__ada_collection_spare(ptr %pool)\n"                                       \
   "  %over  = icmp ugt i64 %whole, %spare\n"                                                       \
   "  br i1 %over, label %refuse, label %charge\n"                                                  \
@@ -37222,28 +37481,28 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "\n"                                                                                             \
   "head:\n"                                                                                        \
   "  store ptr %node, ptr %large\n"                                                                \
-  RELEASE ("link", "link", "linked")                                                               \
+  POOL_ ## lock ## _RELEASE ("link", "link", "linked")                                             \
   "  %payload = getelementptr inbounds i8, ptr %node, i64 " TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n" \
   "  ret ptr %payload\n"                                                                           \
   "\n"                                                                                             \
   "refuse:\n"                                                                                      \
-  RELEASE ("link", "refuse", "refused.large")                                                      \
+  POOL_ ## lock ## _RELEASE ("link", "refuse", "refused.large")                                    \
   "  call void @free(ptr %node)\n"                                                                 \
   "  br label %exhausted\n"                                                                        \
   "\n"                                                                                             \
   "exhausted:\n"                                                                                   \
-  RAISE_RUNTIME_EXCEPTION ("e", "storage_error")                                                   \
-  "}\n"                                                                                            \
-  "\n"
+  RAISE_RUNTIME_EXCEPTION ("e", "storage_error"))
 
-#define POOL_LARGE_FREE_TEXT(name, ACQUIRE, RELEASE)                                               \
+#define POOL_LARGE_FREE_TEXT(name, lock)                                                           \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, name, "void (ptr, ptr, iPTR)",                                   \
+                   POOL_ ## lock ## _REFERENCES "__ada_collection_adjust free",                    \
   "define linkonce_odr void @" name "(ptr %pool, ptr %block"                                       \
     ", iPTR %size_word) nounwind noinline {\n"                                                     \
   "entry:\n"                                                                                       \
   "  %size  = zextPTR iPTR %size_word to i64\n"                                                    \
   "  %node  = getelementptr inbounds i8, ptr %block, i64 -" TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n" \
   "  %whole = add i64 %size, " TEXT_OF (POOL_LARGE_HEADER_BYTES) "\n"                              \
-  ACQUIRE ("%pool", "cut")                                                                         \
+  POOL_ ## lock ## _ACQUIRE ("%pool", "cut")                                                       \
   "  %next    = load ptr, ptr %node\n"                                                             \
   "  %back    = getelementptr inbounds i8, ptr %node, i64 8\n"                                     \
   "  %prev    = load ptr, ptr %back\n"                                                             \
@@ -37271,189 +37530,191 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "credit:\n"                                                                                      \
   "  %refund = sub i64 0, %whole\n"                                                                \
   "  call void @__ada_collection_adjust(ptr %pool, i64 %refund)\n"                                 \
-  RELEASE ("cut", "cut", "cut.done")                                                               \
+  POOL_ ## lock ## _RELEASE ("cut", "cut", "cut.done")                                             \
   "  call void @free(ptr %node)\n"                                                                 \
-  "  ret void\n"                                                                                   \
-  "}\n"                                                                                            \
-  "\n"
+  "  ret void\n")
 
-#define COLLECTION_POOL_RUNTIME(scrub, carve, extend, guard, mark,          \
-                                erroneous, free_attrs)                      \
-  "; Collection pools (RM 4.8): size classes over a chain of chunks.\n" \
-  "@__ada_tasks_started = linkonce_odr global i8 0\n"                       \
-  "; Every byte a pool holds stays reachable from the chunk chain, so a pool\n" \
-  "; that grows is one that is being used, never one that leaks. The chunk is\n" \
-  "; the only granularity at which the collection is counted, which is why\n" \
-  "; counting can afford to ask the machine how large it is.\n" \
-  "define linkonce_odr ptr @__ada_pool_extend(ptr %pool, i64 %block)"       \
-    " nounwind {\n"                                                         \
-  "entry:\n"                                                                \
-  "  %least = add i64 %block, " TEXT_OF (POOL_CHUNK_HEADER_BYTES) "\n"      \
-  "  %spare = call i64 @__ada_collection_spare(ptr %pool)\n"                \
-  "  %short = icmp ult i64 %spare, %least\n"                                \
-  "  br i1 %short, label %none, label %room\n"                              \
-  "room:\n"                                                                 \
-  POOL_FIELD ("%pool", POOL_NEXT_CHUNK_OFFSET, "plan")                      \
-  "  %planned = load i64, ptr %plan\n"                                      \
-  "  %fresh = icmp eq i64 %planned, 0\n"                                    \
-  "  %seeded = select i1 %fresh, i64 " TEXT_OF (POOL_FIRST_CHUNK_BYTES)     \
-    ", i64 %planned\n"                                                      \
-  "  %over = icmp ugt i64 %seeded, " TEXT_OF (POOL_MAX_CHUNK_BYTES) "\n"    \
-  "  %capped = select i1 %over, i64 " TEXT_OF (POOL_MAX_CHUNK_BYTES)        \
-    ", i64 %seeded\n"                                                       \
-  "  %tight = icmp ult i64 %capped, %least\n"                               \
-  "  %sized = select i1 %tight, i64 %least, i64 %capped\n"                  \
-  "  %greedy = icmp ugt i64 %sized, %spare\n"                               \
-  "  %wanted = select i1 %greedy, i64 %spare, i64 %sized\n"                 \
-  "  %wanted_word = truncPTR i64 %wanted to iPTR\n"                         \
-  "  %chunk = call ptr @malloc (iPTR %wanted_word)\n"                       \
-  "  %refused = icmp eq ptr %chunk, null\n"                                 \
-  "  br i1 %refused, label %retry, label %adopt\n"                          \
-  "retry:\n"                                                                \
-  "  %least_word = truncPTR i64 %least to iPTR\n"                           \
-  "  %minimal = call ptr @malloc (iPTR %least_word)\n"                      \
-  "  %exhausted = icmp eq ptr %minimal, null\n"                             \
-  "  br i1 %exhausted, label %none, label %adopt\n"                         \
-  "none:\n"                                                                 \
-  "  ret ptr null\n"                                                        \
-  "adopt:\n"                                                                \
-  "  %taken = phi ptr [ %chunk, %room ], [ %minimal, %retry ]\n"            \
-  "  %span = phi i64 [ %wanted, %room ], [ %least, %retry ]\n"              \
-  "  call void @__ada_collection_adjust(ptr %pool, i64 %span)\n"            \
-  POOL_FIELD ("%pool", POOL_CHUNKS_OFFSET, "chain")                         \
-  "  %older = load ptr, ptr %chain\n"                                       \
-  "  store ptr %older, ptr %taken  ; chunk header: the chunk before it\n"   \
-  "  store ptr %taken, ptr %chain\n"                                        \
-  "  %payload = getelementptr inbounds i8, ptr %taken, i64 "                \
-    TEXT_OF (POOL_CHUNK_HEADER_BYTES) "\n"                                  \
-  "  %second = getelementptr inbounds i8, ptr %payload, i64 %block\n"       \
-  POOL_FIELD ("%pool", POOL_BUMP_OFFSET, "bump")                            \
-  "  store ptr %second, ptr %bump\n"                                        \
-  "  %limit = getelementptr inbounds i8, ptr %taken, i64 %span\n"           \
-  POOL_FIELD ("%pool", POOL_BUMP_END_OFFSET, "edge")                        \
-  "  store ptr %limit, ptr %edge\n"                                         \
-  "  %doubled = shl i64 %span, 1\n"                                         \
-  "  store i64 %doubled, ptr %plan\n"                                       \
-  extend                                                                    \
-  "  ret ptr %payload\n"                                                    \
-  "}\n\n"                                                                   \
-  "; The slow half, kept out of line so the fast half needs no frame: one more\n" \
-  "; chunk, or the RM 11.1 Storage_Error for a collection that cannot grow. If\n" \
-  "; two tasks arrive here together, each gets a chunk; the loser's remainder\n" \
-  "; is merely unused, never unreachable, because it is chained.\n" \
-  POOL_GROW_TEXT ("__ada_pool_grow", POOL_LOCK_ACQUIRE, POOL_LOCK_RELEASE)  \
-  POOL_GROW_TEXT ("__ada_pool_grow_local", POOL_LOCK_FREE_ACQUIRE,          \
-                  POOL_LOCK_FREE_RELEASE)                                   \
-  "; A request up to the largest class takes a block of its class, from the\n" \
-  "; class's free list or carved from the chunk. A larger request gets its own\n" \
-  "; malloc on the pool's list of large blocks, so every byte of the\n" \
-  "; collection stays reachable from the pool that reclaims it. The caller\n" \
-  "; passes free the same size it passed here, so the class can be found\n" \
-  "; again without a header on the block.\n" \
-  POOL_ALLOCATE_TEXT ("__ada_pool_allocate", "__ada_pool_grow",             \
-                      "__ada_pool_allocate_large", scrub, carve,            \
-                      POOL_LOCK_ACQUIRE, POOL_LOCK_RELEASE)                 \
-  POOL_ALLOCATE_TEXT ("__ada_pool_allocate_local", "__ada_pool_grow_local", \
-                      "__ada_pool_allocate_large_local", scrub, carve,      \
-                      POOL_LOCK_FREE_ACQUIRE, POOL_LOCK_FREE_RELEASE)       \
-  POOL_LARGE_ALLOCATE_TEXT ("__ada_pool_allocate_large",                    \
-                            POOL_LOCK_ACQUIRE, POOL_LOCK_RELEASE)           \
-  POOL_LARGE_ALLOCATE_TEXT ("__ada_pool_allocate_large_local",              \
-                            POOL_LOCK_FREE_ACQUIRE, POOL_LOCK_FREE_RELEASE) \
-  POOL_FREE_TEXT ("__ada_pool_free", "__ada_pool_free_large", guard, mark,  \
-                  erroneous, free_attrs, POOL_LOCK_ACQUIRE,                 \
-                  POOL_LOCK_RELEASE)                                        \
-  POOL_FREE_TEXT ("__ada_pool_free_local", "__ada_pool_free_large_local",   \
-                  guard, mark, erroneous, free_attrs,                       \
-                  POOL_LOCK_FREE_ACQUIRE, POOL_LOCK_FREE_RELEASE)           \
-  POOL_LARGE_FREE_TEXT ("__ada_pool_free_large",                            \
-                        POOL_LOCK_ACQUIRE, POOL_LOCK_RELEASE)               \
-  POOL_LARGE_FREE_TEXT ("__ada_pool_free_large_local",                      \
-                        POOL_LOCK_FREE_ACQUIRE, POOL_LOCK_FREE_RELEASE)     \
-  "; RM 13.11(18/5): a collection is reclaimed when the master holding the\n" \
-  "; declaration of its access type is left. A pool counts the activations of\n" \
-  "; that master, and the last one out returns the chunk chain. A recursive\n" \
-  "; master, or two tasks under one master, share the pool, so no activation\n" \
-  "; frees storage that another still holds.\n" \
-  "define linkonce_odr void @__ada_pool_open(ptr %pool) nounwind {\n"       \
-  "entry:\n"                                                                \
-  POOL_FIELD ("%pool", POOL_ACTIVE_OFFSET, "active")                        \
-  "  %shared = load atomic i8, ptr @__ada_tasks_started monotonic,"         \
-    " align 1\n"                                                            \
-  "  %guarded = icmp ne i8 %shared, 0\n"                                    \
-  "  br i1 %guarded, label %atomic, label %plain\n"                         \
-  "plain:\n"                                                                \
-  "  %count = load i32, ptr %active\n"                                      \
-  "  %more = add i32 %count, 1\n"                                           \
-  "  store i32 %more, ptr %active\n"                                        \
-  "  ret void\n"                                                            \
-  "atomic:\n"                                                               \
-  "  %entered = atomicrmw add ptr %active, i32 1 seq_cst\n"                 \
-  "  ret void\n"                                                            \
-  "}\n\n"                                                                   \
-  "define linkonce_odr void @__ada_pool_close(ptr %pool) nounwind {\n"      \
-  "entry:\n"                                                                \
-  POOL_FIELD ("%pool", POOL_ACTIVE_OFFSET, "active")                        \
-  "  %shared = load atomic i8, ptr @__ada_tasks_started monotonic,"         \
-    " align 1\n"                                                            \
-  "  %guarded = icmp ne i8 %shared, 0\n"                                    \
-  "  br i1 %guarded, label %atomic, label %plain\n"                         \
-  "plain:\n"                                                                \
-  "  %count = load i32, ptr %active\n"                                      \
-  "  %less = sub i32 %count, 1\n"                                           \
-  "  store i32 %less, ptr %active\n"                                        \
-  "  br label %counted\n"                                                   \
-  "atomic:\n"                                                               \
-  "  %was = atomicrmw sub ptr %active, i32 1 seq_cst\n"                     \
-  "  br label %counted\n"                                                   \
-  "counted:\n"                                                              \
-  "  %before = phi i32 [ %count, %plain ], [ %was, %atomic ]\n"             \
-  "  %last = icmp eq i32 %before, 1\n"                                      \
-  "  br i1 %last, label %reclaim, label %done\n"                            \
-  "reclaim:\n"                                                              \
-  POOL_FIELD ("%pool", POOL_CHUNKS_OFFSET, "chain")                         \
-  "  %first = load ptr, ptr %chain\n"                                       \
-  "  store ptr null, ptr %chain\n"                                          \
-  "  call void @llvm.memset.p0.i64(ptr %pool, i8 0, i64 "                   \
-    TEXT_OF (POOL_CLASS_LISTS_BYTES)                                        \
-    ", i1 false)  ; the free lists went with the chunks\n"                  \
-  POOL_FIELD ("%pool", POOL_LARGE_OFFSET, "large")                          \
-  "  %big = load ptr, ptr %large\n"                                         \
-  "  store ptr null, ptr %large\n"                                          \
-  POOL_FIELD ("%pool", POOL_BUMP_OFFSET, "bump")                            \
-  "  store ptr null, ptr %bump\n"                                           \
-  POOL_FIELD ("%pool", POOL_BUMP_END_OFFSET, "edge")                        \
-  "  store ptr null, ptr %edge\n"                                           \
-  POOL_FIELD ("%pool", POOL_NEXT_CHUNK_OFFSET, "plan")                      \
-  "  store i64 0, ptr %plan\n"                                              \
-  POOL_FIELD ("%pool", POOL_TAKEN_OFFSET, "held")                           \
-  "  store i64 0, ptr %held  ; the reservation is whole again\n"            \
-  "  br label %walk\n"                                                      \
-  "walk:\n"                                                                 \
-  "  %chunk = phi ptr [ %first, %reclaim ], [ %next, %drop ]\n"             \
-  "  %more = icmp ne ptr %chunk, null\n"                                    \
-  "  br i1 %more, label %drop, label %sweep\n"                              \
-  "drop:\n"                                                                 \
-  "  %next = load ptr, ptr %chunk  ; chunk header: the chunk before it\n"   \
-  "  call void @free (ptr %chunk)\n"                                        \
-  "  br label %walk\n"                                                      \
-  "sweep:\n"                                                                \
-  "  %each = phi ptr [ %big, %walk ], [ %later, %shed ]\n"                  \
-  "  %some = icmp ne ptr %each, null\n"                                     \
-  "  br i1 %some, label %shed, label %done\n"                               \
-  "shed:\n"                                                                 \
-  "  %later = load ptr, ptr %each  ; the next large block\n"                \
-  "  call void @free (ptr %each)\n"                                         \
-  "  br label %sweep\n"                                                     \
-  "done:\n"                                                                 \
-  "  ret void\n"                                                            \
-  "}\n\n"
+#define COLLECTION_POOL_RUNTIME(references, scrub, carve, extend, guard, mark, erroneous,    \
+                                free_attrs)                                                  \
+  RUNTIME_ROW (OBJECT, "__ada_tasks_started", "i8", "",                                      \
+  "; Collection pools (RM 4.8): size classes over a chain of chunks.\n"                      \
+  "@__ada_tasks_started = linkonce_odr global i8 0\n")                                       \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_pool_extend", "ptr (ptr, i64)",                           \
+                   "__ada_collection_spare malloc __ada_collection_adjust",                  \
+  "; Every byte a pool holds stays reachable from the chunk chain, so a pool\n"              \
+  "; that grows is one that is being used, never one that leaks. The chunk is\n"             \
+  "; the only granularity at which the collection is counted, which is why\n"                \
+  "; counting can afford to ask the machine how large it is.\n"                              \
+  "define linkonce_odr ptr @__ada_pool_extend(ptr %pool, i64 %block)"                        \
+    " nounwind {\n"                                                                          \
+  "entry:\n"                                                                                 \
+  "  %least = add i64 %block, " TEXT_OF (POOL_CHUNK_HEADER_BYTES) "\n"                       \
+  "  %spare = call i64 @__ada_collection_spare(ptr %pool)\n"                                 \
+  "  %short = icmp ult i64 %spare, %least\n"                                                 \
+  "  br i1 %short, label %none, label %room\n"                                               \
+  "room:\n"                                                                                  \
+  POOL_FIELD ("%pool", POOL_NEXT_CHUNK_OFFSET, "plan")                                       \
+  "  %planned = load i64, ptr %plan\n"                                                       \
+  "  %fresh = icmp eq i64 %planned, 0\n"                                                     \
+  "  %seeded = select i1 %fresh, i64 " TEXT_OF (POOL_FIRST_CHUNK_BYTES)                      \
+    ", i64 %planned\n"                                                                       \
+  "  %over = icmp ugt i64 %seeded, " TEXT_OF (POOL_MAX_CHUNK_BYTES) "\n"                     \
+  "  %capped = select i1 %over, i64 " TEXT_OF (POOL_MAX_CHUNK_BYTES)                         \
+    ", i64 %seeded\n"                                                                        \
+  "  %tight = icmp ult i64 %capped, %least\n"                                                \
+  "  %sized = select i1 %tight, i64 %least, i64 %capped\n"                                   \
+  "  %greedy = icmp ugt i64 %sized, %spare\n"                                                \
+  "  %wanted = select i1 %greedy, i64 %spare, i64 %sized\n"                                  \
+  "  %wanted_word = truncPTR i64 %wanted to iPTR\n"                                          \
+  "  %chunk = call ptr @malloc (iPTR %wanted_word)\n"                                        \
+  "  %refused = icmp eq ptr %chunk, null\n"                                                  \
+  "  br i1 %refused, label %retry, label %adopt\n"                                           \
+  "retry:\n"                                                                                 \
+  "  %least_word = truncPTR i64 %least to iPTR\n"                                            \
+  "  %minimal = call ptr @malloc (iPTR %least_word)\n"                                       \
+  "  %exhausted = icmp eq ptr %minimal, null\n"                                              \
+  "  br i1 %exhausted, label %none, label %adopt\n"                                          \
+  "none:\n"                                                                                  \
+  "  ret ptr null\n"                                                                         \
+  "adopt:\n"                                                                                 \
+  "  %taken = phi ptr [ %chunk, %room ], [ %minimal, %retry ]\n"                             \
+  "  %span = phi i64 [ %wanted, %room ], [ %least, %retry ]\n"                               \
+  "  call void @__ada_collection_adjust(ptr %pool, i64 %span)\n"                             \
+  POOL_FIELD ("%pool", POOL_CHUNKS_OFFSET, "chain")                                          \
+  "  %older = load ptr, ptr %chain\n"                                                        \
+  "  store ptr %older, ptr %taken  ; chunk header: the chunk before it\n"                    \
+  "  store ptr %taken, ptr %chain\n"                                                         \
+  "  %payload = getelementptr inbounds i8, ptr %taken, i64 "                                 \
+    TEXT_OF (POOL_CHUNK_HEADER_BYTES) "\n"                                                   \
+  "  %second = getelementptr inbounds i8, ptr %payload, i64 %block\n"                        \
+  POOL_FIELD ("%pool", POOL_BUMP_OFFSET, "bump")                                             \
+  "  store ptr %second, ptr %bump\n"                                                         \
+  "  %limit = getelementptr inbounds i8, ptr %taken, i64 %span\n"                            \
+  POOL_FIELD ("%pool", POOL_BUMP_END_OFFSET, "edge")                                         \
+  "  store ptr %limit, ptr %edge\n"                                                          \
+  "  %doubled = shl i64 %span, 1\n"                                                          \
+  "  store i64 %doubled, ptr %plan\n"                                                        \
+  extend                                                                                     \
+  "  ret ptr %payload\n")                                                                    \
+  RUNTIME_PROSE (                                                                            \
+  "; The slow half, kept out of line so the fast half needs no frame: one more\n"            \
+  "; chunk, or the RM 11.1 Storage_Error for a collection that cannot grow. If\n"            \
+  "; two tasks arrive here together, each gets a chunk; the loser's remainder\n"             \
+  "; is merely unused, never unreachable, because it is chained.\n")                         \
+  POOL_GROW_TEXT ("__ada_pool_grow", LOCK)                                                   \
+  POOL_GROW_TEXT ("__ada_pool_grow_local", LOCK_FREE)                                        \
+  RUNTIME_PROSE (                                                                            \
+  "; A request up to the largest class takes a block of its class, from the\n"               \
+  "; class's free list or carved from the chunk. A larger request gets its own\n"            \
+  "; malloc on the pool's list of large blocks, so every byte of the\n"                      \
+  "; collection stays reachable from the pool that reclaims it. The caller\n"                \
+  "; passes free the same size it passed here, so the class can be found\n"                  \
+  "; again without a header on the block.\n")                                                \
+  POOL_ALLOCATE_TEXT ("__ada_pool_allocate", "__ada_pool_grow",                              \
+                      "__ada_pool_allocate_large", scrub, carve,                             \
+                      LOCK)                                                                  \
+  POOL_ALLOCATE_TEXT ("__ada_pool_allocate_local", "__ada_pool_grow_local",                  \
+                      "__ada_pool_allocate_large_local", scrub, carve,                       \
+                      LOCK_FREE)                                                             \
+  POOL_LARGE_ALLOCATE_TEXT ("__ada_pool_allocate_large",                                     \
+                            LOCK)                                                            \
+  POOL_LARGE_ALLOCATE_TEXT ("__ada_pool_allocate_large_local",                               \
+                            LOCK_FREE)                                                       \
+  POOL_FREE_TEXT (references,                                                                \
+                  "__ada_pool_free", "__ada_pool_free_large", guard, mark,                   \
+                  erroneous, free_attrs, LOCK)                                               \
+  POOL_FREE_TEXT (references,                                                                \
+                  "__ada_pool_free_local", "__ada_pool_free_large_local",                    \
+                  guard, mark, erroneous, free_attrs,                                        \
+                  LOCK_FREE)                                                                 \
+  POOL_LARGE_FREE_TEXT ("__ada_pool_free_large",                                             \
+                        LOCK)                                                                \
+  POOL_LARGE_FREE_TEXT ("__ada_pool_free_large_local",                                       \
+                        LOCK_FREE)                                                           \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_pool_open", "void (ptr)", "__ada_tasks_started",          \
+  "; RM 13.11(18/5): a collection is reclaimed when the master holding the\n"                \
+  "; declaration of its access type is left. A pool counts the activations of\n"             \
+  "; that master, and the last one out returns the chunk chain. A recursive\n"               \
+  "; master, or two tasks under one master, share the pool, so no activation\n"              \
+  "; frees storage that another still holds.\n"                                              \
+  "define linkonce_odr void @__ada_pool_open(ptr %pool) nounwind {\n"                        \
+  "entry:\n"                                                                                 \
+  POOL_FIELD ("%pool", POOL_ACTIVE_OFFSET, "active")                                         \
+  "  %shared = load atomic i8, ptr @__ada_tasks_started monotonic,"                          \
+    " align 1\n"                                                                             \
+  "  %guarded = icmp ne i8 %shared, 0\n"                                                     \
+  "  br i1 %guarded, label %atomic, label %plain\n"                                          \
+  "plain:\n"                                                                                 \
+  "  %count = load i32, ptr %active\n"                                                       \
+  "  %more = add i32 %count, 1\n"                                                            \
+  "  store i32 %more, ptr %active\n"                                                         \
+  "  ret void\n"                                                                             \
+  "atomic:\n"                                                                                \
+  "  %entered = atomicrmw add ptr %active, i32 1 seq_cst\n"                                  \
+  "  ret void\n")                                                                            \
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_pool_close", ("ptr", "%pool"), " nounwind", \
+                   "__ada_tasks_started llvm.memset.p0.i64 free",                            \
+  "entry:\n"                                                                                 \
+  POOL_FIELD ("%pool", POOL_ACTIVE_OFFSET, "active")                                         \
+  "  %shared = load atomic i8, ptr @__ada_tasks_started monotonic,"                          \
+    " align 1\n"                                                                             \
+  "  %guarded = icmp ne i8 %shared, 0\n"                                                     \
+  "  br i1 %guarded, label %atomic, label %plain\n"                                          \
+  "plain:\n"                                                                                 \
+  "  %count = load i32, ptr %active\n"                                                       \
+  "  %less = sub i32 %count, 1\n"                                                            \
+  "  store i32 %less, ptr %active\n"                                                         \
+  "  br label %counted\n"                                                                    \
+  "atomic:\n"                                                                                \
+  "  %was = atomicrmw sub ptr %active, i32 1 seq_cst\n"                                      \
+  "  br label %counted\n"                                                                    \
+  "counted:\n"                                                                               \
+  "  %before = phi i32 [ %count, %plain ], [ %was, %atomic ]\n"                              \
+  "  %last = icmp eq i32 %before, 1\n"                                                       \
+  "  br i1 %last, label %reclaim, label %done\n"                                             \
+  "reclaim:\n"                                                                               \
+  POOL_FIELD ("%pool", POOL_CHUNKS_OFFSET, "chain")                                          \
+  "  %first = load ptr, ptr %chain\n"                                                        \
+  "  store ptr null, ptr %chain\n"                                                           \
+  "  call void @llvm.memset.p0.i64(ptr %pool, i8 0, i64 "                                    \
+    TEXT_OF (POOL_CLASS_LISTS_BYTES)                                                         \
+    ", i1 false)  ; the free lists went with the chunks\n"                                   \
+  POOL_FIELD ("%pool", POOL_LARGE_OFFSET, "large")                                           \
+  "  %big = load ptr, ptr %large\n"                                                          \
+  "  store ptr null, ptr %large\n"                                                           \
+  POOL_FIELD ("%pool", POOL_BUMP_OFFSET, "bump")                                             \
+  "  store ptr null, ptr %bump\n"                                                            \
+  POOL_FIELD ("%pool", POOL_BUMP_END_OFFSET, "edge")                                         \
+  "  store ptr null, ptr %edge\n"                                                            \
+  POOL_FIELD ("%pool", POOL_NEXT_CHUNK_OFFSET, "plan")                                       \
+  "  store i64 0, ptr %plan\n"                                                               \
+  POOL_FIELD ("%pool", POOL_TAKEN_OFFSET, "held")                                            \
+  "  store i64 0, ptr %held  ; the reservation is whole again\n"                             \
+  "  br label %walk\n"                                                                       \
+  "walk:\n"                                                                                  \
+  "  %chunk = phi ptr [ %first, %reclaim ], [ %next, %drop ]\n"                              \
+  "  %more = icmp ne ptr %chunk, null\n"                                                     \
+  "  br i1 %more, label %drop, label %sweep\n"                                               \
+  "drop:\n"                                                                                  \
+  "  %next = load ptr, ptr %chunk  ; chunk header: the chunk before it\n"                    \
+  "  call void @free (ptr %chunk)\n"                                                         \
+  "  br label %walk\n"                                                                       \
+  "sweep:\n"                                                                                 \
+  "  %each = phi ptr [ %big, %walk ], [ %later, %shed ]\n"                                   \
+  "  %some = icmp ne ptr %each, null\n"                                                      \
+  "  br i1 %some, label %shed, label %done\n"                                                \
+  "shed:\n"                                                                                  \
+  "  %later = load ptr, ptr %each  ; the next large block\n"                                 \
+  "  call void @free (ptr %each)\n"                                                          \
+  "  br label %sweep\n"                                                                      \
+  "done:\n"                                                                                  \
+  "  ret void\n")
 
-#define TASK_MARK_DEAD(state, outcome, retire)                              \
-  "  %" state " = " TASK_FIELD ("%tcb", ACTIVATION_STATE) "\n"              \
-  "  store atomic i8 " outcome ", ptr %" state " release, align 1\n"        \
-  "  call void @__ada_task_complete(ptr %tcb, i8 1)\n"                      \
-  retire                                                                    \
+#define TASK_MARK_DEAD(state, outcome, retire)                       \
+  "  %" state " = " TASK_FIELD ("%tcb", ACTIVATION_STATE) "\n"       \
+  "  store atomic i8 " outcome ", ptr %" state " release, align 1\n" \
+  "  call void @__ada_task_complete(ptr %tcb, i8 1)\n"               \
+  retire                                                             \
   "  call void @__ada_rt_unlock()\n"
 
 #define RENDEZVOUS_QUEUE_UNLINK(match, miss, hit)                           \
@@ -37489,16 +37750,18 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  store ptr %current_next, ptr %prev_next_addr\n"                        \
   "  br label %" hit "\n"
 
-#define RUNTIME_SELECT_RETIRE(self, suffix)                                                   \
-  "  %accepting_entry_addr" suffix " = " TASK_FIELD (self, ACCEPTING_ENTRY_INDEX) "\n"        \
-  "  store i64 " TEXT_OF (ACCEPTING_ENTRY_NONE)                                               \
-    ", ptr %accepting_entry_addr" suffix "  ; no longer in a selective wait\n"                \
-  "  %open_list_addr" suffix " = " TASK_FIELD (self, OPEN_ENTRY_LIST) "\n"                    \
-  "  store ptr null, ptr %open_list_addr" suffix "\n"                                         \
-  "  %at_terminate_addr" suffix " = " TASK_FIELD (self, AWAITING_TERMINATE_ALTERNATIVE) "\n"  \
+#define RUNTIME_SELECT_RETIRE(self, suffix)                                                  \
+  "  %accepting_entry_addr" suffix " = " TASK_FIELD (self, ACCEPTING_ENTRY_INDEX) "\n"       \
+  "  store i64 " TEXT_OF (ACCEPTING_ENTRY_NONE)                                              \
+    ", ptr %accepting_entry_addr" suffix "  ; no longer in a selective wait\n"               \
+  "  %open_list_addr" suffix " = " TASK_FIELD (self, OPEN_ENTRY_LIST) "\n"                   \
+  "  store ptr null, ptr %open_list_addr" suffix "\n"                                        \
+  "  %at_terminate_addr" suffix " = " TASK_FIELD (self, AWAITING_TERMINATE_ALTERNATIVE) "\n" \
   "  store i8 0, ptr %at_terminate_addr" suffix "\n"
 
-#define RUNTIME_WORD_WAIT(prologue, sleep_body)                                               \
+#define RUNTIME_WORD_WAIT(references, prologue, sleep_body)                                   \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_word_sleep", "i32 (ptr, i32, ptr, i32, i64)",        \
+                   "__ada_cpu_relax __ada_rt_monotonic_ns " references,                       \
   "; A thread's only sleep. Spin while the word still reads %expected, then\n"                \
   "; sleep on it until it changes or the absolute deadline passes, reading\n"                 \
   "; the clock only if there is a deadline. The spin is spent once, so a wait\n"              \
@@ -37552,11 +37815,10 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  ret i32 0\n"                                                                             \
   "\n"                                                                                        \
   "expired:\n"                                                                                \
-  "  ret i32 1\n"                                                                             \
-  "}\n"                                                                                       \
-  "\n"
+  "  ret i32 1\n")
 
-#define RUNTIME_WORD_WAKE(wake_body)                                           \
+#define RUNTIME_WORD_WAKE(references, wake_body)                               \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_word_wake", "void (ptr, ptr)", references,  \
   "; The fence orders the caller's store to the word before the read of the\n" \
   "; parked count, so no caller has to make that store seq_cst itself.\n"      \
   "define linkonce_odr void @__ada_word_wake(ptr %w, ptr %parked) {\n"         \
@@ -37571,29 +37833,27 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  br label %out\n"                                                          \
   "\n"                                                                         \
   "out:\n"                                                                     \
-  "  ret void\n"                                                               \
-  "}\n"                                                                        \
-  "\n"
+  "  ret void\n")
 
-#define RUNTIME_WORD_TIMESPEC_PROLOGUE                                   \
+#define RUNTIME_WORD_TIMESPEC_PROLOGUE             \
   "  %ts = alloca " TIMESPEC_STORAGE ", align 8\n"
 
-#define RUNTIME_WORD_CONDITION_SLEEP(acquire, release, block_body)       \
-  acquire                                                                \
-  "  %held  = load atomic i32, ptr %w seq_cst, align 4\n"                \
-  "  %still = icmp eq i32 %held, %expected\n"                            \
-  "  br i1 %still, label %block, label %unlock\n"                        \
-  "\n"                                                                   \
-  "block:\n"                                                             \
-  block_body                                                             \
-  "  br label %unlock\n"                                                 \
-  "\n"                                                                   \
-  "unlock:\n"                                                            \
+#define RUNTIME_WORD_CONDITION_SLEEP(acquire, release, block_body) \
+  acquire                                                          \
+  "  %held  = load atomic i32, ptr %w seq_cst, align 4\n"          \
+  "  %still = icmp eq i32 %held, %expected\n"                      \
+  "  br i1 %still, label %block, label %unlock\n"                  \
+  "\n"                                                             \
+  "block:\n"                                                       \
+  block_body                                                       \
+  "  br label %unlock\n"                                           \
+  "\n"                                                             \
+  "unlock:\n"                                                      \
   release
 
-#define RUNTIME_WORD_MILLISECONDS_LEFT                                   \
-  "  %left = sub i64 %deadline, %now\n"                                  \
-  MILLISECONDS_FROM_NANOSECONDS ("%left")                                \
+#define RUNTIME_WORD_MILLISECONDS_LEFT               \
+  "  %left = sub i64 %deadline, %now\n"              \
+  MILLISECONDS_FROM_NANOSECONDS ("%left")            \
   "  %wait_ms = select i1 %timed, i32 %ms, i32 -1\n"
 
 #define INTEGRITY_TASK_STACK_BYTES   "1048576"
@@ -37601,37 +37861,42 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
 #define INTEGRITY_DOZE_NANOSECONDS   "1000000"
 #define INTEGRITY_THREAD_TYPE        "{ ptr, ptr, ptr, ptr }"
 
-#define INTEGRITY_THREAD_FIELD(base, index)                                  \
-  "getelementptr inbounds " INTEGRITY_THREAD_TYPE ", ptr " base ", i32 0,"   \
+#define INTEGRITY_THREAD_FIELD(base, index)                                \
+  "getelementptr inbounds " INTEGRITY_THREAD_TYPE ", ptr " base ", i32 0," \
     " i32 " index
 
-#define INTEGRITY_SEMAPHORE_CALL(call, semaphore, suffix)                    \
-  "  %" semaphore suffix " = load ptr, ptr @__ada_" semaphore "\n"           \
+#define INTEGRITY_SEMAPHORE_CALL(call, semaphore, suffix)                      \
+  "  %" semaphore suffix " = load ptr, ptr @__ada_" semaphore "\n"             \
   "  %_" semaphore suffix " = call i32 @" call "(ptr %" semaphore suffix ")\n"
 
-#define INTEGRITY_CLOCK_FUNCTION(clock)                                               \
-  "define linkonce_odr i64 @__ada_rt_" clock "() nounwind willreturn {\n"             \
-  "  %time          = alloca { i64, i32 }, align 8\n"                                 \
-  "  %clock         = load ptr, ptr @HighestResStandardClock\n"                       \
-  "  %_g            = call i32 @GetClockTime(ptr %clock, ptr %time)\n"                \
-  "  %seconds       = load i64, ptr %time\n"                                          \
-  "  %fraction_p    = getelementptr inbounds { i64, i32 }, ptr %time, i32 0, i32 1\n" \
-  "  %fraction      = load i32, ptr %fraction_p\n"                                    \
-  "  %fraction_wide = zext i32 %fraction to i64\n"                                    \
-  "  %scaled        = mul i64 %fraction_wide, " TEXT_OF (NANOSECONDS_PER_SECOND) "\n" \
-  "  %part          = lshr i64 %scaled, 32\n"                                         \
-  "  %whole         = mul i64 %seconds, " TEXT_OF (NANOSECONDS_PER_SECOND) "\n"       \
-  "  %instant       = add i64 %whole, %part\n"                                        \
-  "  ret i64 %instant\n"                                                              \
-  "}\n"
+#define INTEGRITY_CLOCK_FUNCTION(clock)                                                      \
+  RUNTIME_ROW (ROUTINE, "__ada_rt_" clock, "i64 ()", "HighestResStandardClock GetClockTime", \
+  "define linkonce_odr i64 @__ada_rt_" clock "() nounwind willreturn {\n"                    \
+  "  %time          = alloca { i64, i32 }, align 8\n"                                        \
+  "  %clock         = load ptr, ptr @HighestResStandardClock\n"                              \
+  "  %_g            = call i32 @GetClockTime(ptr %clock, ptr %time)\n"                       \
+  "  %seconds       = load i64, ptr %time\n"                                                 \
+  "  %fraction_p    = getelementptr inbounds { i64, i32 }, ptr %time, i32 0, i32 1\n"        \
+  "  %fraction      = load i32, ptr %fraction_p\n"                                           \
+  "  %fraction_wide = zext i32 %fraction to i64\n"                                           \
+  "  %scaled        = mul i64 %fraction_wide, " TEXT_OF (NANOSECONDS_PER_SECOND) "\n"        \
+  "  %part          = lshr i64 %scaled, 32\n"                                                \
+  "  %whole         = mul i64 %seconds, " TEXT_OF (NANOSECONDS_PER_SECOND) "\n"              \
+  "  %instant       = add i64 %whole, %part\n"                                               \
+  "  ret i64 %instant\n"                                                                     \
+  "}\n")
 
-const char Runtime_Integrity_Threads_Text[] =
+const Runtime_Row Runtime_Integrity_Threads_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_park_semaphore", "ptr", "",
     "; INTEGRITY: a task's thread is a kernel Task at its creator's priority,\n"
     "; named after the task, with a semaphore to park on and a virtual clock to\n"
     "; sleep on. All four live in one record that its entry reads and its join\n"
     "; releases.\n"
-    "@__ada_park_semaphore = linkonce_odr thread_local(initialexec) global ptr null\n"
-    "@__ada_alarm_clock = linkonce_odr thread_local(initialexec) global ptr null\n"
+    "@__ada_park_semaphore = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__ada_alarm_clock", "ptr", "",
+    "@__ada_alarm_clock = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (ROUTINE, "__ada_task_entry", "ptr (ptr)",
+               "__ada_park_semaphore __ada_alarm_clock __ada_task_wrapper",
     "define linkonce_odr ptr @__ada_task_entry(ptr %thread) {\n"
     "  %semaphore_p = " INTEGRITY_THREAD_FIELD ("%thread", "2") "\n"
     "  %semaphore   = load ptr, ptr %semaphore_p\n"
@@ -37642,7 +37907,8 @@ const char Runtime_Integrity_Threads_Text[] =
     "  %tcb    = load ptr, ptr %thread\n"
     "  %result = call ptr @__ada_task_wrapper(ptr %tcb)\n"
     "  ret ptr %result\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_thread_release", "void (ptr)", "CloseSemaphore CloseClock free",
     "define linkonce_odr void @__ada_thread_release(ptr %thread) {\n"
     "entry:\n"
     "  %semaphore_p = " INTEGRITY_THREAD_FIELD ("%thread", "2") "\n"
@@ -37667,7 +37933,11 @@ const char Runtime_Integrity_Threads_Text[] =
     "free:\n"
     "  call void @free(ptr %thread)\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_spawn", "i32 (ptr, ptr, i64)",
+               "calloc HighestResStandardClock CreateVirtualClock CreateSemaphore CurrentTask "
+               "GetPriorityAndWeight CommonCreateTaskWithArgument __ada_task_entry RunTask "
+               "__ada_thread_release",
     "define linkonce_odr i32 @__ada_rt_thread_spawn(ptr %slot, ptr %arg, i64 %stack) {\n"
     "entry:\n"
     "  %priority = alloca i64, align 8\n"
@@ -37711,7 +37981,9 @@ const char Runtime_Integrity_Threads_Text[] =
     "  %rc = phi i32 [ %parking, %entry ], [ %asked, %ask ], [ %made, %create ]\n"
     "  call void @__ada_thread_release(ptr %thread)\n"
     "  ret i32 %rc\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_join", "void (ptr)",
+               "SynchronousReceive CommonCloseTask __ada_thread_release",
     "define linkonce_odr void @__ada_rt_thread_join(ptr %thread) {\n"
     "  %task_p = " INTEGRITY_THREAD_FIELD ("%thread", "1") "\n"
     "  %task   = load ptr, ptr %task_p\n"
@@ -37719,19 +37991,26 @@ const char Runtime_Integrity_Threads_Text[] =
     "  %_c     = call i32 @CommonCloseTask(ptr %task)\n"
     "  call void @__ada_thread_release(ptr %thread)\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_settle", "void (ptr)", "",
     "define linkonce_odr void @__ada_rt_thread_settle(ptr %thread) {\n"
     "  ret void\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Integrity_Clock_Text[] =
+const Runtime_Row Runtime_Integrity_Clock_Text[] = {
+  RUNTIME_PROSE (
     "; The highest-resolution clock, whose seconds come with a 32-bit binary\n"
     "; fraction, in nanoseconds. It serves as both the wall clock and the\n"
-    "; monotonic clock.\n"
+    "; monotonic clock.\n")
   INTEGRITY_CLOCK_FUNCTION ("now_ns")
-  INTEGRITY_CLOCK_FUNCTION ("monotonic_ns");
+  INTEGRITY_CLOCK_FUNCTION ("monotonic_ns")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Integrity_Sleep_Text[] =
+const Runtime_Row Runtime_Integrity_Sleep_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_rt_sleep_until", "void (i64)",
+               "__ada_rt_monotonic_ns __ada_alarm_clock HighestResStandardClock "
+               "CreateVirtualClock SetClockAlarm SynchronousReceive Yield",
     "; Sleep by setting an alarm on the task's own virtual clock for what is\n"
     "; left of the deadline, and waiting for it. A task the runtime didn't\n"
     "; create makes its clock on its first sleep; if it can't, it yields until\n"
@@ -37788,8 +38067,9 @@ const char Runtime_Integrity_Sleep_Text[] =
     "\n"
     "done:\n"
     "  ret void\n"
-    "}\n"
-  RUNTIME_VOID_HOOK ("rt_yield", "  call void @Yield()\n");
+    "}\n")
+  RUNTIME_VOID_HOOK ("Yield", "rt_yield", "  call void @Yield()\n")
+  RUNTIME_ROWS_END };
 
 #define INTEGRITY_STACK_QUERY                                                      \
   "  %self   = call ptr @CurrentTask()\n"                                          \
@@ -37804,19 +38084,23 @@ const char Runtime_Integrity_Sleep_Text[] =
   "  store i64 %l2, ptr @__stk_limit\n"                                            \
   "  br label %check\n"
 
-const char Runtime_Integrity_Synchronisation_Text[] =
+const Runtime_Row Runtime_Integrity_Synchronisation_Text[] = {
+  RUNTIME_ROW (OBJECT, "__rv_mutex", "i32", "",
     "; INTEGRITY: the runtime lock is a word counting its holder and waiters,\n"
     "; who sleep on a kernel semaphore only while it is contended. Sleepers on\n"
     "; a parked word queue their own semaphores under a word lock, and a wake\n"
     "; releases every queued one.\n"
-    "@__rv_mutex = linkonce_odr global i32 0, align 4\n"
-    "@__ada_lock_waiters = linkonce_odr global ptr null, align 8\n"
-    "@__ada_word_mutex = linkonce_odr global ptr null, align 8\n"
-    "@__ada_word_sleepers = linkonce_odr global ptr null, align 8\n"
-  RUNTIME_TASKING_INIT (
+    "@__rv_mutex = linkonce_odr global i32 0, align 4\n")
+  RUNTIME_ROW (OBJECT, "__ada_lock_waiters", "ptr", "",
+    "@__ada_lock_waiters = linkonce_odr global ptr null, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_word_mutex", "ptr", "",
+    "@__ada_word_mutex = linkonce_odr global ptr null, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_word_sleepers", "ptr", "",
+    "@__ada_word_sleepers = linkonce_odr global ptr null, align 8\n")
+  RUNTIME_TASKING_INIT ("CreateSemaphore __ada_lock_waiters __ada_word_mutex",
     "  %_l = call i32 @CreateSemaphore(i64 0, ptr @__ada_lock_waiters)\n"
     "  %_m = call i32 @CreateSemaphore(i64 1, ptr @__ada_word_mutex)\n")
-  RUNTIME_SPINNING_LOCK (WORD_LOCK_ATTEMPT,
+  RUNTIME_SPINNING_LOCK ("__rv_mutex __ada_lock_waiters WaitForSemaphore", WORD_LOCK_ATTEMPT,
     "  %was  = atomicrmw add ptr @__rv_mutex, i32 1 acquire\n"
     "  %free = icmp eq i32 %was, 0\n"
     "  br i1 %free, label %taken, label %queue\n"
@@ -37827,6 +38111,8 @@ const char Runtime_Integrity_Synchronisation_Text[] =
     "  br label %taken\n"
     "\n"
     "taken:\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_unlock", "void ()",
+               "__rv_mutex __ada_lock_waiters ReleaseSemaphore",
     "define linkonce_odr void @__ada_rt_unlock() {\n"
     "entry:\n"
     "  %was    = atomicrmw sub ptr @__rv_mutex, i32 1 release\n"
@@ -37839,8 +38125,10 @@ const char Runtime_Integrity_Synchronisation_Text[] =
     "\n"
     "out:\n"
     "  ret void\n"
-    "}\n"
-  RUNTIME_WORD_WAIT (
+    "}\n")
+  RUNTIME_WORD_WAIT ("__ada_word_mutex WaitForSemaphore ReleaseSemaphore __ada_rt_sleep_until "
+                     "__ada_park_semaphore CreateSemaphore __ada_word_sleepers",
+
     "  %sleeper = alloca { ptr, ptr }, align 8\n",
     RUNTIME_WORD_CONDITION_SLEEP (
       INTEGRITY_SEMAPHORE_CALL ("WaitForSemaphore", "word_mutex", "_taken"),
@@ -37876,7 +38164,7 @@ const char Runtime_Integrity_Synchronisation_Text[] =
       INTEGRITY_SEMAPHORE_CALL ("ReleaseSemaphore", "word_mutex", "_sleeping")
       "  %_o = call i32 @WaitForSemaphore(ptr %own)\n"
       INTEGRITY_SEMAPHORE_CALL ("WaitForSemaphore", "word_mutex", "_woken")))
-  RUNTIME_WORD_WAKE (
+  RUNTIME_WORD_WAKE ("__ada_word_mutex WaitForSemaphore __ada_word_sleepers ReleaseSemaphore",
     INTEGRITY_SEMAPHORE_CALL ("WaitForSemaphore", "word_mutex", "_taken")
     "  %first = load ptr, ptr @__ada_word_sleepers\n"
     "  store ptr null, ptr @__ada_word_sleepers\n"
@@ -37895,9 +38183,12 @@ const char Runtime_Integrity_Synchronisation_Text[] =
     "  %_o    = call i32 @ReleaseSemaphore(ptr %own)\n"
     "  br label %signal\n"
     "\n"
-    "signalled:\n");
+    "signalled:\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Bare_Metal_Threads_Text[] =
+const Runtime_Row Runtime_Bare_Metal_Threads_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_spawn", "i32 (ptr, ptr, i64)",
+               "__ada_os_thread_spawn __ada_task_wrapper",
     "; Bare metal: the image supplies the thread and clock primitives declared\n"
     "; among the externals above. A sleep polls that clock, and a yield has\n"
     "; nothing to yield to.\n"
@@ -37905,16 +38196,20 @@ const char Runtime_Bare_Metal_Threads_Text[] =
     "  %rc = call i32 @__ada_os_thread_spawn(ptr %slot, ptr @__ada_task_wrapper, ptr %arg"
       ", i64 %stack)\n"
     "  ret i32 %rc\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_join", "void (ptr)", "__ada_os_thread_join",
     "define linkonce_odr void @__ada_rt_thread_join(ptr %tid) {\n"
     "  call void @__ada_os_thread_join(ptr %tid)\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_settle", "void (ptr)", "",
     "define linkonce_odr void @__ada_rt_thread_settle(ptr %tid) {\n"
     "  ret void\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Bare_Metal_Clock_Text[] =
+const Runtime_Row Runtime_Bare_Metal_Clock_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_rt_now_ns", "i64 ()", "__ada_os_now_us",
     "; The image's clock, in microseconds, is the only clock, so it serves as\n"
     "; both the wall clock and the monotonic clock, and is only as monotonic as\n"
     "; the image makes it.\n"
@@ -37922,16 +38217,19 @@ const char Runtime_Bare_Metal_Clock_Text[] =
     "  %us = call i64 @__ada_os_now_us()\n"
     "  %ns = mul i64 %us, 1000\n"
     "  ret i64 %ns\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_monotonic_ns", "i64 ()", "__ada_os_now_us",
     "define linkonce_odr i64 @__ada_rt_monotonic_ns() nounwind willreturn {\n"
     "  %us = call i64 @__ada_os_now_us()\n"
     "  %ns = mul i64 %us, 1000\n"
     "  ret i64 %ns\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Bare_Metal_Sleep_Text[] =
-  RUNTIME_SLEEP_FOR_WHAT_IS_LEFT ("", "  call void @__ada_cpu_relax()\n")
-  RUNTIME_VOID_HOOK ("rt_yield", "  call void @__ada_cpu_relax()\n");
+const Runtime_Row Runtime_Bare_Metal_Sleep_Text[] = {
+  RUNTIME_SLEEP_FOR_WHAT_IS_LEFT ("__ada_cpu_relax", "", "  call void @__ada_cpu_relax()\n")
+  RUNTIME_VOID_HOOK ("__ada_cpu_relax", "rt_yield", "  call void @__ada_cpu_relax()\n")
+  RUNTIME_ROWS_END };
 
 #define WASI_CLOCK_REALTIME               0
 #define WASI_CLOCK_MONOTONIC              1
@@ -37941,43 +38239,49 @@ const char Runtime_Bare_Metal_Sleep_Text[] =
 #define WASI_SUBSCRIPTION_OFFSET_TIMEOUT 24
 #define WASI_EVENT_SIZE                  32
 
-#define WASI_IMPORT(name)                                                      \
-  " \"wasm-import-module\"=\"wasi_snapshot_preview1\""                         \
+#define WASI_IMPORT(name)                              \
+  " \"wasm-import-module\"=\"wasi_snapshot_preview1\"" \
   " \"wasm-import-name\"=\"" name "\""
 
-#define WASI_SUBSCRIPTION_FIELD(base, field)                                   \
-  RECORD_FIELD_POINTER (base, WASI_SUBSCRIPTION_OFFSET_ ## field,              \
+#define WASI_SUBSCRIPTION_FIELD(base, field)                      \
+  RECORD_FIELD_POINTER (base, WASI_SUBSCRIPTION_OFFSET_ ## field, \
                         "subscription_clock." #field)
 
 #define WASI_CLOCK_FUNCTION(clock, identity)                                                      \
+  RUNTIME_ROW (ROUTINE, "__ada_rt_" clock, "i64 ()", "__ada_wasi_clock_time_get",                 \
   "define linkonce_odr i64 @__ada_rt_" clock "() nounwind willreturn {\n"                         \
   "  %time = alloca i64, align 8\n"                                                               \
   "  %_e   = call i32 @__ada_wasi_clock_time_get(i32 " TEXT_OF (identity) ", i64 1, ptr %time)\n" \
   "  %ns   = load i64, ptr %time\n"                                                               \
   "  ret i64 %ns\n"                                                                               \
-  "}\n"
+  "}\n")
 
-const char Runtime_Wasi_Threads_Text[] =
+const Runtime_Row Runtime_Wasi_Threads_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_spawn", "i32 (ptr, ptr, i64)", "",
     "; WASI: the program runs on a single thread, so creating a task's thread is\n"
     "; refused. The clocks are the system's own, and a sleep is its only\n"
     "; blocking call: a poll whose only subscription is the time left until the\n"
     "; deadline on the monotonic clock.\n"
     "define linkonce_odr i32 @__ada_rt_thread_spawn(ptr %slot, ptr %arg, i64 %stack) {\n"
     "  ret i32 " TEXT_OF (WASI_ERRNO_NOTSUP) "\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_join", "void (ptr)", "",
     "define linkonce_odr void @__ada_rt_thread_join(ptr %tid) {\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_settle", "void (ptr)", "",
     "define linkonce_odr void @__ada_rt_thread_settle(ptr %tid) {\n"
     "  ret void\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Wasi_Clock_Text[] =
+const Runtime_Row Runtime_Wasi_Clock_Text[] = {
   WASI_CLOCK_FUNCTION ("now_ns",       WASI_CLOCK_REALTIME)
-  WASI_CLOCK_FUNCTION ("monotonic_ns", WASI_CLOCK_MONOTONIC);
+  WASI_CLOCK_FUNCTION ("monotonic_ns", WASI_CLOCK_MONOTONIC)
+  RUNTIME_ROWS_END };
 
-const char Runtime_Wasi_Sleep_Text[] =
-  RUNTIME_SLEEP_FOR_WHAT_IS_LEFT (
+const Runtime_Row Runtime_Wasi_Sleep_Text[] = {
+  RUNTIME_SLEEP_FOR_WHAT_IS_LEFT ("llvm.memset.p0.i64 __ada_wasi_poll_oneoff",
     "  %subscription = alloca [" TEXT_OF (WASI_SUBSCRIPTION_SIZE) " x i8], align 8\n"
     "  %event        = alloca [" TEXT_OF (WASI_EVENT_SIZE) " x i8], align 8\n"
     "  %events       = alloca i32, align 4\n"
@@ -37988,7 +38292,8 @@ const char Runtime_Wasi_Sleep_Text[] =
     "  %timeout = " WASI_SUBSCRIPTION_FIELD ("%subscription", TIMEOUT) "\n",
     "  store i64 %left, ptr %timeout\n"
     "  %_e = call i32 @__ada_wasi_poll_oneoff(ptr %subscription, ptr %event, i32 1, ptr %events)\n")
-  RUNTIME_VOID_HOOK ("rt_yield", "");
+  RUNTIME_VOID_HOOK ("", "rt_yield", "")
+  RUNTIME_ROWS_END };
 
 #define LINKED_STACK_QUERY                                                                     \
   "  %l2 = add i64 0"                                                                          \
@@ -37996,12 +38301,14 @@ const char Runtime_Wasi_Sleep_Text[] =
   "  store i64 %l2, ptr @__stk_limit\n"                                                        \
   "  br label %check\n"
 
-const char Runtime_Spin_Word_Synchronisation_Text[] =
+const Runtime_Row Runtime_Spin_Word_Synchronisation_Text[] = {
+  RUNTIME_ROW (OBJECT, "__rv_mutex", "i32", "",
     "; One thread, or threads the runtime can't park: the runtime lock is a bare\n"
     "; spin word, and a parked waiter polls its word with the processor's pause\n"
     "; hint.\n"
-    "@__rv_mutex = linkonce_odr global i32 0, align 4\n"
-  RUNTIME_TASKING_INIT ("")
+    "@__rv_mutex = linkonce_odr global i32 0, align 4\n")
+  RUNTIME_TASKING_INIT ("", "")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_lock", "void ()", "__rv_mutex __ada_cpu_relax",
     "define linkonce_odr void @__ada_rt_lock() {\n"
     "entry:\n"
     "  br label %try\n"
@@ -38017,12 +38324,15 @@ const char Runtime_Spin_Word_Synchronisation_Text[] =
     "\n"
     "out:\n"
     "  ret void\n"
-    "}\n"
-  RUNTIME_VOID_HOOK ("rt_unlock", "  store atomic i32 0, ptr @__rv_mutex release, align 4\n")
-  RUNTIME_WORD_WAIT ("", "  call void @__ada_cpu_relax()\n")
-  RUNTIME_WORD_WAKE ("");
+    "}\n")
+  RUNTIME_VOID_HOOK ("__rv_mutex",
+                     "rt_unlock", "  store atomic i32 0, ptr @__rv_mutex release, align 4\n")
+  RUNTIME_WORD_WAIT ("__ada_cpu_relax", "", "  call void @__ada_cpu_relax()\n")
+  RUNTIME_WORD_WAKE ("", "")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Exception_Index_Personality_Text[] =
+const Runtime_Row Runtime_Exception_Index_Personality_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_personality", "i32 (i32, ptr, ptr)", "__gcc_personality_v0",
     "; Choose a frame's landing pad on targets with exception-index tables. The\n"
     "; unwinder hands over its state, the control block and the frame, and the\n"
     "; frame's own call-site table gives the answer.\n"
@@ -38031,16 +38341,17 @@ const char Runtime_Exception_Index_Personality_Text[] =
     "entry:\n"
     "  %verdict = tail call " C_INT_TYPE " @" ADA_EH_LSDA_PERSONALITY "(" C_INT_TYPE " %state"
       ", ptr %exception, ptr %context)\n"
-    "  ret " C_INT_TYPE " %verdict\n"
-    "}\n"
-    "\n";
+    "  ret " C_INT_TYPE " %verdict\n")
+  RUNTIME_ROWS_END };
 
-const char Module_Header_Text[] =
+const Runtime_Row Module_Header_Text[] = {
+  RUNTIME_PROSE (
     "; Ada83 Compiler Output\n"
     "; A check's raise arm is the exceptional one (RM 11.1). A null loop range\n"
     "; (RM 5.5), a polled select (RM 9.7.1) and a pending abort (RM 9.10) are\n"
     "; merely biased. These are the only weights the front end claims to know.\n"
-    BRANCH_WEIGHTING_METADATA;
+    BRANCH_WEIGHTING_METADATA)
+  RUNTIME_ROWS_END };
 
 typedef enum {
   EXTERNAL_FOR_EVERY_TARGET,
@@ -38051,320 +38362,325 @@ typedef enum {
 
 External_Audience Target_Audience (void);
 
-#define EXTERNAL_PLATFORM_LIST(_)                                              \
-  _ (ANY,           EXTERNAL_FOR_EVERY_TARGET)                                 \
-  _ (ANY_AND_PURE,  EXTERNAL_FOR_EVERY_TARGET)                                 \
-  _ (ANY_AND_WIN32, EXTERNAL_FOR_EVERY_TARGET)                                 \
-  _ (WIN32,         EXTERNAL_FOR_WINDOWS)                                      \
-  _ (UCRT,          EXTERNAL_FOR_WINDOWS)                                      \
-  _ (POSIX,         EXTERNAL_FOR_OTHER_SYSTEMS)                                \
-  _ (PURE,          EXTERNAL_FOR_THE_PURE_MODULE)                              \
+#define EXTERNAL_PLATFORM_LIST(_)                 \
+  _ (ANY,           EXTERNAL_FOR_EVERY_TARGET)    \
+  _ (ANY_AND_PURE,  EXTERNAL_FOR_EVERY_TARGET)    \
+  _ (ANY_AND_WIN32, EXTERNAL_FOR_EVERY_TARGET)    \
+  _ (WIN32,         EXTERNAL_FOR_WINDOWS)         \
+  _ (UCRT,          EXTERNAL_FOR_WINDOWS)         \
+  _ (POSIX,         EXTERNAL_FOR_OTHER_SYSTEMS)   \
+  _ (PURE,          EXTERNAL_FOR_THE_PURE_MODULE) \
   _ (PURE_WIN32,    EXTERNAL_FOR_THE_PURE_MODULE)
 
 typedef struct {
   External_Audience audience;
+  const char       *name;
   const char       *text;
 } External_Declaration;
 
-#define EXTERNAL_WIDTH_ROWS(_, w)                                                  \
-  _ (ANY, "declare {i" w ", i1} @llvm.sadd.with.overflow.i" w " (i" w ", i" w ")") \
-  _ (ANY, "declare {i" w ", i1} @llvm.ssub.with.overflow.i" w " (i" w ", i" w ")") \
-  _ (ANY, "declare {i" w ", i1} @llvm.smul.with.overflow.i" w " (i" w ", i" w ")") \
-  _ (ANY, "declare {i" w ", i1} @llvm.uadd.with.overflow.i" w " (i" w ", i" w ")") \
-  _ (ANY, "declare {i" w ", i1} @llvm.usub.with.overflow.i" w " (i" w ", i" w ")") \
-  _ (ANY, "declare {i" w ", i1} @llvm.umul.with.overflow.i" w " (i" w ", i" w ")") \
-  _ (ANY, "declare i" w " @llvm.abs.i" w " (i" w ", i1)")                          \
-  _ (ANY, "declare i" w " @llvm.umax.i" w " (i" w ", i" w ")")                     \
-  _ (ANY, "declare i" w " @llvm.ctlz.i" w " (i" w ", i1)")
+#define EXTERNAL_WIDTH_ROWS(_, w)                                                      \
+  _ (ANY, "llvm.sadd.with.overflow.i" w, "declare {i" w ", i1} ", " (i" w ", i" w ")") \
+  _ (ANY, "llvm.ssub.with.overflow.i" w, "declare {i" w ", i1} ", " (i" w ", i" w ")") \
+  _ (ANY, "llvm.smul.with.overflow.i" w, "declare {i" w ", i1} ", " (i" w ", i" w ")") \
+  _ (ANY, "llvm.uadd.with.overflow.i" w, "declare {i" w ", i1} ", " (i" w ", i" w ")") \
+  _ (ANY, "llvm.usub.with.overflow.i" w, "declare {i" w ", i1} ", " (i" w ", i" w ")") \
+  _ (ANY, "llvm.umul.with.overflow.i" w, "declare {i" w ", i1} ", " (i" w ", i" w ")") \
+  _ (ANY, "llvm.abs.i" w, "declare i" w " ", " (i" w ", i1)")                          \
+  _ (ANY, "llvm.umax.i" w, "declare i" w " ", " (i" w ", i" w ")")                     \
+  _ (ANY, "llvm.ctlz.i" w, "declare i" w " ", " (i" w ", i1)")
 
-#define EXTERNAL_MEMORY_ROWS(_, w)                                             \
-  _ (ANY, "declare void @llvm.memcpy.p0.p0.i" w " (ptr, ptr, i" w ", i1)")     \
-  _ (ANY, "declare void @llvm.memmove.p0.p0.i" w " (ptr, ptr, i" w ", i1)")    \
-  _ (ANY, "declare void @llvm.memset.p0.i" w " (ptr, i8, i" w ", i1)")
+#define EXTERNAL_MEMORY_ROWS(_, w)                                              \
+  _ (ANY, "llvm.memcpy.p0.p0.i" w, "declare void ", " (ptr, ptr, i" w ", i1)")  \
+  _ (ANY, "llvm.memmove.p0.p0.i" w, "declare void ", " (ptr, ptr, i" w ", i1)") \
+  _ (ANY, "llvm.memset.p0.i" w, "declare void ", " (ptr, i8, i" w ", i1)")
 
-#define EXTERNAL_REAL_ROWS(_, type, suffix)                                    \
-  _ (ANY_AND_PURE, "declare " type " @llvm.fabs." suffix " (" type ")")        \
-  _ (ANY_AND_PURE, "declare " type " @llvm.copysign." suffix " (" type ", "    \
-                   type ")")                                                   \
-  _ (ANY, "declare " type " @llvm.sqrt." suffix " (" type ")")                 \
-  _ (ANY, "declare " type " @llvm.floor." suffix " (" type ")")                \
-  _ (ANY, "declare " type " @llvm.ceil." suffix " (" type ")")                 \
-  _ (ANY, "declare " type " @llvm.trunc." suffix " (" type ")")                \
-  _ (ANY, "declare " type " @llvm.round." suffix " (" type ")")                \
-  _ (ANY, "declare " type " @llvm.rint." suffix " (" type ")")                 \
-  _ (ANY, "declare " type " @llvm.nearbyint." suffix " (" type ")")            \
-  _ (ANY, "declare " type " @llvm.minnum." suffix " (" type ", " type ")")     \
-  _ (ANY, "declare " type " @llvm.maxnum." suffix " (" type ", " type ")")
+#define EXTERNAL_REAL_ROWS(_, type, suffix)                                               \
+  _ (ANY_AND_PURE, "llvm.fabs." suffix, "declare " type " ", " (" type ")")               \
+  _ (ANY_AND_PURE, "llvm.copysign." suffix, "declare " type " ", " (" type ", " type ")") \
+  _ (ANY, "llvm.sqrt." suffix, "declare " type " ", " (" type ")")                        \
+  _ (ANY, "llvm.floor." suffix, "declare " type " ", " (" type ")")                       \
+  _ (ANY, "llvm.ceil." suffix, "declare " type " ", " (" type ")")                        \
+  _ (ANY, "llvm.trunc." suffix, "declare " type " ", " (" type ")")                       \
+  _ (ANY, "llvm.round." suffix, "declare " type " ", " (" type ")")                       \
+  _ (ANY, "llvm.rint." suffix, "declare " type " ", " (" type ")")                        \
+  _ (ANY, "llvm.nearbyint." suffix, "declare " type " ", " (" type ")")                   \
+  _ (ANY, "llvm.minnum." suffix, "declare " type " ", " (" type ", " type ")")            \
+  _ (ANY, "llvm.maxnum." suffix, "declare " type " ", " (" type ", " type ")")
 
 #define WEBASSEMBLY_PERSONALITY   "__gxx_wasm_personality_v0"
 #define WEBASSEMBLY_EXCEPTION_TAG 0
 
-#define EXTERNAL_DECLARATION_LIST(_)                                                         \
-  _ (ANY,       "declare i32 @memcmp (ptr, ptr, iPTR)")                                      \
-  _ (ANY,       "declare void @exit (i32)")                                                  \
-  _ (ANY,       "declare ptr @malloc (iPTR)")                                                \
-  _ (ANY,       "declare ptr @calloc (iPTR, iPTR)")                                          \
-  _ (ANY,       "declare void @free (ptr)")                                                  \
-  _ (UCRT,      "declare ptr @_aligned_malloc (iPTR, iPTR)")                                 \
-  _ (UCRT,      "declare i32 @_setmode (i32, i32)")                                          \
-  _ (WIN32,     "declare ptr @GetCurrentProcess ()")                                         \
-  _ (WIN32,     "declare i32 @GetEnvironmentVariableA (ptr, ptr, i32)")                      \
-  _ (POSIX,     "declare ptr @getenv (ptr)")                                                 \
-  _ (POSIX,     "declare i32 @setenv (ptr, ptr, i32)")                                       \
-  _ (POSIX,     "declare i32 @unsetenv (ptr)")                                               \
-  _ (POSIX,     "@environ = external global ptr")                                            \
-  _ (POSIX,     "declare ptr @localtime_r (ptr, ptr)")                                       \
-  _ (UCRT,      "declare i32 @_localtime64_s (ptr, ptr)")                                    \
-  _ (UCRT,      "declare i32 @_putenv_s (ptr, ptr)")                                         \
-  _ (UCRT,      "declare ptr @__p__environ ()")                                              \
-  _ (POSIX,     "declare ptr @opendir (ptr)")                                                \
-  _ (POSIX,     "declare ptr @readdir (ptr)")                                                \
-  _ (POSIX,     "declare i32 @closedir (ptr)")                                               \
-  _ (POSIX,     "declare i32 @mkdir (ptr, i32)")                                             \
-  _ (POSIX,     "declare i32 @chdir (ptr)")                                                  \
-  _ (POSIX,     "declare ptr @getcwd (ptr, iPTR)")                                           \
-  _ (ANY,       "declare i32 @rename (ptr, ptr)")                                            \
-  _ (UCRT,      "declare i32 @_mkdir (ptr)")                                                 \
-  _ (UCRT,      "declare i32 @_rmdir (ptr)")                                                 \
-  _ (UCRT,      "declare i32 @_chdir (ptr)")                                                 \
-  _ (UCRT,      "declare ptr @_getcwd (ptr, iPTR)")                                          \
-  _ (UCRT,      "declare iPTR @_findfirst64 (ptr, ptr)")                                     \
-  _ (UCRT,      "declare i32 @_findnext64 (iPTR, ptr)")                                      \
-  _ (UCRT,      "declare i32 @_findclose (iPTR)")                                            \
-  _ (WIN32,     "declare i32 @K32GetProcessMemoryInfo (ptr, ptr, i32)")                      \
-  _ (UCRT,      "declare i32 @_heapmin ()")                                                  \
-  _ (POSIX,     "declare ptr @aligned_alloc (iPTR, iPTR)")                                   \
-  _ (ANY,       "declare iPTR @fopen (iPTR, iPTR)")                                          \
-  _ (ANY,       "declare i32 @fclose (iPTR)")                                                \
-  _ (ANY,       "declare i32 @fputc (i32, iPTR)")                                            \
-  _ (ANY,       "declare i32 @fgetc (iPTR)")                                                 \
-  _ (ANY,       "declare i32 @ungetc (i32, iPTR)")                                           \
-  _ (ANY,       "declare iPTR @fwrite (iPTR, iPTR, iPTR, iPTR)")                             \
-  _ (ANY,       "declare iPTR @fread (iPTR, iPTR, iPTR, iPTR)")                              \
-  _ (ANY,       "declare i32 @fflush (iPTR)")                                                \
-  _ (ANY,       "declare i64 @_ftelli64 (iPTR)")                                             \
-  _ (ANY,       "declare i32 @_fseeki64 (iPTR, i64, i32)")                                   \
-  _ (ANY,       "declare iPTR @ftell (iPTR)")                                                \
-  _ (ANY,       "declare i32 @fseek (iPTR, iPTR, i32)")                                      \
-  _ (ANY,       "declare i64 @ftello (iPTR)")                                                \
-  _ (ANY,       "declare i32 @fseeko (iPTR, i64, i32)")                                      \
-  _ (ANY,       "declare iPTR @fgets (iPTR, i32, iPTR)")                                     \
-  _ (ANY,       "declare iPTR @tmpfile ()")                                                  \
-  _ (ANY,       "declare i32 @remove (iPTR)")                                                \
-  _ (ANY,       "declare ptr @memchr (ptr, i32, iPTR)")                                      \
-  _ (ANY,       "declare i32 @snprintf (ptr, iPTR, ptr, ...)")                               \
-  _ (ANY,       "declare iPTR @strlen (ptr nocapture)")                                      \
-  _ (UCRT,      "declare ptr @__acrt_iob_func (i32)")                                        \
-  _ (POSIX,     "@__stdinp = external global ptr")                                           \
-  _ (POSIX,     "@__stdoutp = external global ptr")                                          \
-  _ (POSIX,     "@__stderrp = external global ptr")                                          \
-  _ (POSIX,     "@stdin = external global ptr")                                              \
-  _ (POSIX,     "@stdout = external global ptr")                                             \
-  _ (POSIX,     "@stderr = external global ptr")                                             \
-  _ (POSIX,     "declare ptr @__stdin ()")                                                   \
-  _ (POSIX,     "declare ptr @__stdout ()")                                                  \
-  _ (POSIX,     "declare ptr @__stderr ()")                                                  \
-  _ (ANY_AND_WIN32, "declare void @RaiseException (i32, i32, i32, ptr)")                     \
-  _ (ANY_AND_WIN32, "declare ptr @SetUnhandledExceptionFilter (ptr)")                        \
-  _ (ANY_AND_WIN32, "declare void @RtlUnwindEx (ptr, ptr, ptr, ptr, ptr, ptr)")              \
-  _ (ANY,       "declare " C_INT_TYPE " @" ADA_EH_GNU_SEH_PERSONALITY                        \
-                " (ptr, ptr, ptr, ptr)")                                                     \
-  _ (ANY,       "declare " C_INT_TYPE " @" ADA_EH_LSDA_PERSONALITY                           \
-                " (PERSONALITY)")                                                            \
-  _ (ANY,       "declare " C_INT_TYPE " @_Unwind_ForcedUnwind (ptr, ptr, ptr)")              \
-  _ (ANY,       "declare " PTR_INT_TYPE " @_Unwind_GetIPInfo (ptr, ptr)")                    \
-  _ (ANY,       "declare " PTR_INT_TYPE " @_Unwind_GetIP (ptr)")                             \
-  _ (ANY,       "declare ptr @_Unwind_Find_FDE (ptr, ptr)")                                  \
-  _ (ANY,       "declare void @_Unwind_SetGR (ptr, " C_INT_TYPE ", "                         \
-                PTR_INT_TYPE ")")                                                            \
-  _ (ANY,       "declare void @_Unwind_SetIP (ptr, " PTR_INT_TYPE ")")                       \
-  _ (ANY,       "declare " C_INT_TYPE " @" WEBASSEMBLY_PERSONALITY " (...)")                 \
-  _ (ANY,       "declare void @llvm.wasm.throw (i32, ptr)")                                  \
-  _ (ANY,       "declare ptr @llvm.wasm.get.exception (token)")                              \
-  _ (WIN32,     "declare void @GetCurrentThreadStackLimits (ptr, ptr)")                      \
-  _ (WIN32,     "declare void @AcquireSRWLockExclusive (ptr)")                               \
-  _ (WIN32,     "declare i8 @TryAcquireSRWLockExclusive (ptr)")                              \
-  _ (WIN32,     "declare void @ReleaseSRWLockExclusive (ptr)")                               \
-  _ (WIN32,     "declare i32 @SleepConditionVariableSRW (ptr, ptr, i32, i32)")               \
-  _ (WIN32,     "declare void @WakeAllConditionVariable (ptr)")                              \
-  _ (WIN32,     "declare ptr @CreateThread (ptr, iPTR, ptr, ptr, i32, ptr)")                 \
-  _ (WIN32,     "declare i32 @WaitForSingleObject (ptr, i32)")                               \
-  _ (WIN32,     "declare i32 @CloseHandle (ptr)")                                            \
-  _ (WIN32,     "declare ptr @GetCurrentThread ()")                                          \
-  _ (WIN32,     "declare i32 @SetThreadDescription (ptr, ptr)")                              \
-  _ (WIN32,     "declare void @GetSystemTimeAsFileTime (ptr)")                               \
-  _ (WIN32,     "declare void @Sleep (i32)")                                                 \
-  _ (WIN32,     "declare i32 @GetActiveProcessorCount (i16)")                                \
-  _ (WIN32,     "declare i32 @SwitchToThread ()")                                            \
-  _ (WIN32,     "declare i32 @GlobalMemoryStatusEx (ptr)")                                   \
-  _ (WIN32,     "declare ptr @GetModuleHandleA (ptr)")                                       \
-  _ (WIN32,     "declare ptr @GetProcAddress (ptr, ptr)")                                    \
-  _ (WIN32,     "declare ptr @LoadLibraryA (ptr)")                                           \
-  _ (WIN32,     "declare i32 @GetModuleFileNameA (ptr, ptr, i32)")                           \
-  _ (WIN32,     "declare i32 @ReadFile (ptr, ptr, i32, ptr, ptr)")                           \
-  _ (WIN32,     "declare i32 @WriteFile (ptr, ptr, i32, ptr, ptr)")                          \
-  _ (WIN32,     "declare i32 @SetFilePointerEx (ptr, i64, ptr, i32)")                        \
-  _ (WIN32,     "declare i32 @GetFileType (ptr)")                                            \
-  _ (WIN32,     "declare i32 @GetConsoleMode (ptr, ptr)")                                    \
-  _ (WIN32,     "declare ptr @CreateFileW (ptr, i32, i32, ptr, i32, i32, ptr)")              \
-  _ (WIN32,     "declare i32 @DeleteFileW (ptr)")                                            \
-  _ (WIN32,     "declare i32 @RemoveDirectoryW (ptr)")                                       \
-  _ (WIN32,     "declare i32 @MultiByteToWideChar (i32, i32, ptr, i32, ptr, i32)")           \
-  _ (WIN32,     "declare i32 @GetTempPathW (i32, ptr)")                                      \
-  _ (WIN32,     "declare i32 @GetTempFileNameW (ptr, ptr, i32, ptr)")                        \
-  _ (WIN32,     "declare ptr @GetStdHandle (i32)")                                           \
-  _ (WIN32,     "declare i32 @GetLastError ()")                                              \
-  _ (WIN32,     "declare i32 @QueryPerformanceCounter (ptr)")                                \
-  _ (WIN32,     "declare i32 @QueryPerformanceFrequency (ptr)")                              \
-  _ (WIN32,     "declare ptr @GetCommandLineW ()")                                           \
-  _ (WIN32,     "declare i32 @WideCharToMultiByte (i32, i32, ptr, i32, ptr, i32, ptr, ptr)") \
-  _ (WIN32,     "declare ptr @VirtualAlloc (ptr, iPTR, i32, i32)")                           \
-  _ (WIN32,     "declare i32 @VirtualFree (ptr, iPTR, i32)")                                 \
-  _ (WIN32,     "declare void @ExitProcess (i32)")                                           \
-  _ (POSIX,     "declare ptr @dlopen (ptr, i32)")                                            \
-  _ (POSIX,     "declare ptr @dlsym (ptr, ptr)")                                             \
-  _ (POSIX,     "declare iPTR @readlink (ptr, ptr, iPTR)")                                   \
-  _ (POSIX,     "declare i32 @_NSGetExecutablePath (ptr, ptr)")                              \
-  _ (POSIX,     "declare i32 @elf_aux_info (i32, ptr, i32)")                                 \
-  _ (POSIX,     "declare ptr @_cmdname (ptr)")                                               \
-  _ (POSIX,     "declare iPTR @read (i32, ptr, iPTR)")                                       \
-  _ (POSIX,     "declare iPTR @write (i32, ptr, iPTR)")                                      \
-  _ (POSIX,     "declare i32 @close (i32)")                                                  \
-  _ (POSIX,     "declare i64 @lseek (i32, i64, i32)")                                        \
-  _ (POSIX,     "declare i32 @open (ptr, i32, ...)")                                         \
-  _ (POSIX,     "declare i32 @unlink (ptr)")                                                 \
-  _ (POSIX,     "declare i32 @flock (i32, i32)")                                             \
-  _ (POSIX,     "declare i32 @creat (ptr, i32)")                                             \
-  _ (POSIX,     "declare i32 @symlink (ptr, ptr)")                                           \
-  _ (POSIX,     "declare i32 @getpid ()")                                                    \
-  _ (POSIX,     "declare i32 @kill (i32, i32)")                                              \
-  _ (POSIX,     "declare ptr @signal (i32, ptr)")                                            \
-  _ (POSIX,     "declare i32 @socket (i32, i32, i32)")                                       \
-  _ (POSIX,     "declare i32 @bind (i32, ptr, i32)")                                         \
-  _ (POSIX,     "declare i32 @listen (i32, i32)")                                            \
-  _ (POSIX,     "declare i32 @accept (i32, ptr, ptr)")                                       \
-  _ (POSIX,     "declare i32 @connect (i32, ptr, i32)")                                      \
-  _ (POSIX,     "declare i32 @shutdown (i32, i32)")                                          \
-  _ (POSIX,     "declare i32 @strncasecmp (ptr, ptr, iPTR)")                                 \
-  _ (POSIX,     "declare i32 @ftruncate (i32, iPTR)")                                        \
-  _ (POSIX,     "declare ptr @mmap (ptr, iPTR, i32, i32, i32, iPTR)")                        \
-  _ (ANY,       "@__turboada_partition_self = extern_weak global i32")                       \
-  _ (ANY,       "@__turboada_program_key = extern_weak global i8")                           \
-  _ (ANY,       "@__turboada_unit_versions = extern_weak global i8")                         \
-  _ (ANY,       "@__turboada_partition_serves = extern_weak global i8")                      \
-  _ (POSIX,     "declare i32 @rmdir (ptr)")                                                  \
-  _ (POSIX,     "declare i32 @isatty (i32)")                                                 \
-  _ (POSIX,     "declare ptr @__error ()")                                                   \
-  _ (POSIX,     "declare ptr @__errno ()")                                                   \
-  _ (POSIX,     "declare ptr @__get_errno_ptr ()")                                           \
-  _ (POSIX,     "declare i32 @_umtx_op (ptr, i32, iPTR, ptr, ptr)")                          \
-  _ (POSIX,     "declare iPTR @pthread_self ()")                                             \
-  _ (POSIX,     "declare iPTR @pthread_get_stacksize_np (iPTR)")                             \
-  _ (POSIX,     "declare i32 @pthread_setname_np (iPTR, ptr)")                               \
-  _ (POSIX,     "declare iPTR @taskIdSelf ()")                                               \
-  _ (POSIX,     "declare i32 @taskNameSet (iPTR, ptr)")                                      \
-  _ (POSIX,     "declare i32 @taskInfoGet (iPTR, ptr)")                                      \
-  _ (POSIX,     "declare i32 @vxCpuEnabledGet ()")                                           \
-  _ (POSIX,     "declare i32 @llvm.ctpop.i32 (i32)")                                         \
-  _ (POSIX,     "declare <16 x i64> @llvm.ctpop.v16i64 (<16 x i64>)")                        \
-  _ (POSIX,     "declare i64 @llvm.vector.reduce.add.v16i64 (<16 x i64>)")                   \
-  _ (POSIX,     "declare iPTR @sysconf (i32)")                                               \
-  _ (POSIX,     "declare i32 @getrlimit (i32, ptr)")                                         \
-  _ (POSIX,     "declare i32 @nanosleep (ptr, ptr)")                                         \
-  _ (POSIX,     "declare i32 @clock_nanosleep (i32, i32, ptr, ptr)")                         \
-  _ (POSIX,     "declare i32 @sched_yield ()")                                               \
-  _ (POSIX,     "declare i32 @clock_gettime (i32, ptr)")                                     \
-  _ (POSIX,     "declare i32 @pthread_create (ptr, ptr, ptr, ptr)")                          \
-  _ (POSIX,     "declare i32 @pthread_attr_init (ptr)")                                      \
-  _ (POSIX,     "declare i32 @pthread_attr_setstacksize (ptr, iPTR)")                        \
-  _ (POSIX,     "declare i32 @pthread_attr_destroy (ptr)")                                   \
-  _ (POSIX,     "declare i32 @pthread_attr_get_np (iPTR, ptr)")                              \
-  _ (POSIX,     "declare i32 @pthread_attr_getstacksize (ptr, ptr)")                         \
-  _ (POSIX,     "declare i32 @pthread_join (ptr, ptr)")                                      \
-  _ (POSIX,     "declare i32 @pthread_mutex_init (ptr, ptr)")                                \
-  _ (POSIX,     "declare i32 @pthread_cond_init (ptr, ptr)")                                 \
-  _ (POSIX,     "declare i32 @pthread_mutex_lock (ptr)")                                     \
-  _ (POSIX,     "declare i32 @pthread_mutex_trylock (ptr)")                                  \
-  _ (POSIX,     "declare i32 @pthread_mutex_unlock (ptr)")                                   \
-  _ (POSIX,     "declare i32 @pthread_cond_wait (ptr, ptr)")                                 \
-  _ (POSIX,     "declare i32 @pthread_cond_timedwait (ptr, ptr, ptr)")                       \
-  _ (POSIX,     "declare i32 @pthread_cond_timedwait_relative_np (ptr, ptr, ptr)")           \
-  _ (POSIX,     "declare i32 @pthread_condattr_init (ptr)")                                  \
-  _ (POSIX,     "declare i32 @pthread_condattr_setclock (ptr, i32)")                         \
-  _ (POSIX,     "declare i32 @pthread_condattr_destroy (ptr)")                               \
-  _ (POSIX,     "declare i32 @pthread_cond_broadcast (ptr)")                                 \
-  _ (ANY,       "declare i32 @__ada_os_thread_spawn (ptr, ptr, ptr, i64)")                   \
-  _ (ANY,       "declare void @__ada_os_thread_join (ptr)")                                  \
-  _ (ANY,       "declare i64 @__ada_os_now_us ()")                                           \
-  _ (ANY,       "declare i32 @__ada_wasi_clock_time_get (i32, i64, ptr)"                     \
-                WASI_IMPORT ("clock_time_get"))                                              \
-  _ (ANY,       "declare i32 @__ada_wasi_poll_oneoff (ptr, ptr, i32, ptr)"                   \
-                WASI_IMPORT ("poll_oneoff"))                                                 \
-  _ (ANY,       "@HighestResStandardClock = external global ptr")                            \
-  _ (ANY,       "declare ptr @CurrentTask ()")                                               \
-  _ (ANY,       "declare i32 @GetPriorityAndWeight (ptr, ptr, ptr)")                         \
-  _ (ANY,       "declare i32 @CommonCreateTaskWithArgument (i64, ptr, ptr,"                  \
-                " i64, ptr, ptr)")                                                           \
-  _ (ANY,       "declare i32 @RunTask (ptr)")                                                \
-  _ (ANY,       "declare i32 @SynchronousReceive (ptr, ptr)")                                \
-  _ (ANY,       "declare i32 @CommonCloseTask (ptr)")                                        \
-  _ (ANY,       "declare i32 @GetTaskStackLimits (ptr, ptr, ptr)")                           \
-  _ (ANY,       "declare void @Yield ()")                                                    \
-  _ (ANY,       "declare i32 @CreateSemaphore (i64, ptr)")                                   \
-  _ (ANY,       "declare i32 @WaitForSemaphore (ptr)")                                       \
-  _ (ANY,       "declare i32 @ReleaseSemaphore (ptr)")                                       \
-  _ (ANY,       "declare i32 @CloseSemaphore (ptr)")                                         \
-  _ (ANY,       "declare i32 @GetClockTime (ptr, ptr)")                                      \
-  _ (ANY,       "declare i32 @CreateVirtualClock (ptr, i64, ptr)")                           \
-  _ (ANY,       "declare i32 @SetClockAlarm (ptr, i32, ptr, ptr)")                           \
-  _ (ANY,       "declare i32 @CloseClock (ptr)")                                             \
-  _ (PURE,      "@__ehdr_start = external hidden global i8")                                 \
-  _ (PURE,      "@__init_array_start = external hidden global ptr")                          \
-  _ (PURE,      "@__init_array_end = external hidden global ptr")                            \
-  _ (PURE,      "@__fini_array_start = external hidden global ptr")                          \
-  _ (PURE,      "@__fini_array_end = external hidden global ptr")                            \
-  _ (PURE,      "declare i32 @main (i32, ptr)")                                              \
-  _ (PURE_WIN32, "@__CTOR_LIST__ = extern_weak global ptr")                                  \
-  _ (PURE_WIN32, "@__DTOR_LIST__ = extern_weak global ptr")                                  \
-  _ (PURE,      "declare extern_weak ptr @__ada_task_wrapper (ptr)")                         \
-  _ (ANY,       "declare ptr @llvm.returnaddress (i32)")                                     \
-  _ (ANY,       "declare ptr @llvm.addressofreturnaddress.p0 ()")                            \
-  _ (ANY,       "declare ptr @llvm.stacksave.p0 ()")                                         \
-  _ (ANY,       "declare i64 @llvm.cttz.i64 (i64, i1)")                                      \
-  _ (ANY,       "declare i64 @llvm.ssub.sat.i64 (i64, i64)")                                 \
-  _ (ANY,       "declare void @llvm.stackrestore.p0 (ptr)")                                  \
-  EXTERNAL_MEMORY_ROWS (_, "32") EXTERNAL_MEMORY_ROWS (_, "64")                              \
-  _ (ANY,       "declare i64 @llvm.fptosi.sat.i64.f64 (double)")                             \
-  _ (ANY,       "declare float @llvm.pow.f32 (float, float)")                                \
-  _ (ANY,       "declare double @llvm.pow.f64 (double, double)")                             \
-  EXTERNAL_REAL_ROWS (_, "float", "f32")                                                     \
-  EXTERNAL_REAL_ROWS (_, "double", "f64")                                                    \
-  _ (ANY,       "declare void @llvm.dbg.declare (metadata, metadata, metadata)")             \
-  EXTERNAL_WIDTH_ROWS (_, "8")   EXTERNAL_WIDTH_ROWS (_, "16")                               \
-  EXTERNAL_WIDTH_ROWS (_, "32")  EXTERNAL_WIDTH_ROWS (_, "64")                               \
-  EXTERNAL_WIDTH_ROWS (_, "128")                                                             \
-  _ (ANY,       "declare i16 @llvm.bswap.i16 (i16)")                                         \
-  _ (ANY,       "declare i32 @llvm.bswap.i32 (i32)")                                         \
-  _ (ANY,       "declare i64 @llvm.bswap.i64 (i64)")                                         \
-  _ (ANY,       "declare i128 @llvm.bswap.i128 (i128)")                                      \
-  _ (ANY,       "declare i256 @llvm.ctlz.i256 (i256, i1)")
+#define EXTERNAL_DECLARATION_LIST(_)                                                            \
+  _ (ANY, "memcmp", "declare i32 ", " (ptr, ptr, iPTR)")                                        \
+  _ (ANY, "exit", "declare void ", " (i32)")                                                    \
+  _ (ANY, "malloc", "declare ptr ", " (iPTR)")                                                  \
+  _ (ANY, "calloc", "declare ptr ", " (iPTR, iPTR)")                                            \
+  _ (ANY, "free", "declare void ", " (ptr)")                                                    \
+  _ (UCRT, "_aligned_malloc", "declare ptr ", " (iPTR, iPTR)")                                  \
+  _ (UCRT, "_setmode", "declare i32 ", " (i32, i32)")                                           \
+  _ (WIN32, "GetCurrentProcess", "declare ptr ", " ()")                                         \
+  _ (WIN32, "GetEnvironmentVariableA", "declare i32 ", " (ptr, ptr, i32)")                      \
+  _ (ANY, "getenv", "declare ptr ", " (ptr)")                                                   \
+  _ (POSIX, "setenv", "declare i32 ", " (ptr, ptr, i32)")                                       \
+  _ (POSIX, "unsetenv", "declare i32 ", " (ptr)")                                               \
+  _ (POSIX, "environ", "", " = external global ptr")                                            \
+  _ (POSIX, "localtime_r", "declare ptr ", " (ptr, ptr)")                                       \
+  _ (UCRT, "_localtime64_s", "declare i32 ", " (ptr, ptr)")                                     \
+  _ (UCRT, "_putenv_s", "declare i32 ", " (ptr, ptr)")                                          \
+  _ (UCRT, "__p__environ", "declare ptr ", " ()")                                               \
+  _ (POSIX, "opendir", "declare ptr ", " (ptr)")                                                \
+  _ (POSIX, "readdir", "declare ptr ", " (ptr)")                                                \
+  _ (POSIX, "closedir", "declare i32 ", " (ptr)")                                               \
+  _ (POSIX, "mkdir", "declare i32 ", " (ptr, i32)")                                             \
+  _ (POSIX, "chdir", "declare i32 ", " (ptr)")                                                  \
+  _ (POSIX, "getcwd", "declare ptr ", " (ptr, iPTR)")                                           \
+  _ (ANY, "rename", "declare i32 ", " (ptr, ptr)")                                              \
+  _ (UCRT, "_mkdir", "declare i32 ", " (ptr)")                                                  \
+  _ (UCRT, "_rmdir", "declare i32 ", " (ptr)")                                                  \
+  _ (UCRT, "_chdir", "declare i32 ", " (ptr)")                                                  \
+  _ (UCRT, "_getcwd", "declare ptr ", " (ptr, iPTR)")                                           \
+  _ (UCRT, "_findfirst64", "declare iPTR ", " (ptr, ptr)")                                      \
+  _ (UCRT, "_findnext64", "declare i32 ", " (iPTR, ptr)")                                       \
+  _ (UCRT, "_findclose", "declare i32 ", " (iPTR)")                                             \
+  _ (WIN32, "K32GetProcessMemoryInfo", "declare i32 ", " (ptr, ptr, i32)")                      \
+  _ (UCRT, "_heapmin", "declare i32 ", " ()")                                                   \
+  _ (POSIX, "aligned_alloc", "declare ptr ", " (iPTR, iPTR)")                                   \
+  _ (ANY, "fopen", "declare iPTR ", " (iPTR, iPTR)")                                            \
+  _ (ANY, "fclose", "declare i32 ", " (iPTR)")                                                  \
+  _ (ANY, "fputc", "declare i32 ", " (i32, iPTR)")                                              \
+  _ (ANY, "fgetc", "declare i32 ", " (iPTR)")                                                   \
+  _ (ANY, "ungetc", "declare i32 ", " (i32, iPTR)")                                             \
+  _ (ANY, "fwrite", "declare iPTR ", " (iPTR, iPTR, iPTR, iPTR)")                               \
+  _ (ANY, "fread", "declare iPTR ", " (iPTR, iPTR, iPTR, iPTR)")                                \
+  _ (ANY, "fflush", "declare i32 ", " (iPTR)")                                                  \
+  _ (ANY, "_ftelli64", "declare i64 ", " (iPTR)")                                               \
+  _ (ANY, "_fseeki64", "declare i32 ", " (iPTR, i64, i32)")                                     \
+  _ (ANY, "ftell", "declare iPTR ", " (iPTR)")                                                  \
+  _ (ANY, "fseek", "declare i32 ", " (iPTR, iPTR, i32)")                                        \
+  _ (ANY, "ftello", "declare i64 ", " (iPTR)")                                                  \
+  _ (ANY, "fseeko", "declare i32 ", " (iPTR, i64, i32)")                                        \
+  _ (ANY, "fgets", "declare iPTR ", " (iPTR, i32, iPTR)")                                       \
+  _ (ANY, "tmpfile", "declare iPTR ", " ()")                                                    \
+  _ (ANY, "remove", "declare i32 ", " (iPTR)")                                                  \
+  _ (ANY, "memchr", "declare ptr ", " (ptr, i32, iPTR)")                                        \
+  _ (ANY, "snprintf", "declare i32 ", " (ptr, iPTR, ptr, ...)")                                 \
+  _ (ANY, "strlen", "declare iPTR ", " (ptr nocapture)")                                        \
+  _ (UCRT, "__acrt_iob_func", "declare ptr ", " (i32)")                                         \
+  _ (POSIX, "__stdinp", "", " = external global ptr")                                           \
+  _ (POSIX, "__stdoutp", "", " = external global ptr")                                          \
+  _ (POSIX, "__stderrp", "", " = external global ptr")                                          \
+  _ (POSIX, "stdin", "", " = external global ptr")                                              \
+  _ (POSIX, "stdout", "", " = external global ptr")                                             \
+  _ (POSIX, "stderr", "", " = external global ptr")                                             \
+  _ (POSIX, "__stdin", "declare ptr ", " ()")                                                   \
+  _ (POSIX, "__stdout", "declare ptr ", " ()")                                                  \
+  _ (POSIX, "__stderr", "declare ptr ", " ()")                                                  \
+  _ (ANY_AND_WIN32, "RaiseException", "declare void ", " (i32, i32, i32, ptr)")                 \
+  _ (ANY_AND_WIN32, "SetUnhandledExceptionFilter", "declare ptr ", " (ptr)")                    \
+  _ (ANY_AND_WIN32, "RtlUnwindEx", "declare void ", " (ptr, ptr, ptr, ptr, ptr, ptr)")          \
+  _ (ANY, ADA_EH_GNU_SEH_PERSONALITY, "declare " C_INT_TYPE " ", " (ptr, ptr, ptr, ptr)")       \
+  _ (ANY, ADA_EH_LSDA_PERSONALITY, "declare " C_INT_TYPE " ", " (PERSONALITY)")                 \
+  _ (ANY, "_Unwind_ForcedUnwind", "declare " C_INT_TYPE " ", " (ptr, ptr, ptr)")                \
+  _ (ANY, "_Unwind_GetIPInfo", "declare " PTR_INT_TYPE " ", " (ptr, ptr)")                      \
+  _ (ANY, "_Unwind_GetIP", "declare " PTR_INT_TYPE " ", " (ptr)")                               \
+  _ (ANY, "_Unwind_Find_FDE", "declare ptr ", " (ptr, ptr)")                                    \
+  _ (ANY, "_Unwind_SetGR", "declare void ", " (ptr, " C_INT_TYPE ", " PTR_INT_TYPE ")")         \
+  _ (ANY, "_Unwind_SetIP", "declare void ", " (ptr, " PTR_INT_TYPE ")")                         \
+  _ (ANY, WEBASSEMBLY_PERSONALITY, "declare " C_INT_TYPE " ", " (...)")                         \
+  _ (ANY, "llvm.wasm.throw", "declare void ", " (i32, ptr)")                                    \
+  _ (ANY, "llvm.wasm.get.exception", "declare ptr ", " (token)")                                \
+  _ (WIN32, "GetCurrentThreadStackLimits", "declare void ", " (ptr, ptr)")                      \
+  _ (WIN32, "AcquireSRWLockExclusive", "declare void ", " (ptr)")                               \
+  _ (WIN32, "TryAcquireSRWLockExclusive", "declare i8 ", " (ptr)")                              \
+  _ (WIN32, "ReleaseSRWLockExclusive", "declare void ", " (ptr)")                               \
+  _ (WIN32, "SleepConditionVariableSRW", "declare i32 ", " (ptr, ptr, i32, i32)")               \
+  _ (WIN32, "WakeAllConditionVariable", "declare void ", " (ptr)")                              \
+  _ (WIN32, "CreateThread", "declare ptr ", " (ptr, iPTR, ptr, ptr, i32, ptr)")                 \
+  _ (WIN32, "WaitForSingleObject", "declare i32 ", " (ptr, i32)")                               \
+  _ (WIN32, "CloseHandle", "declare i32 ", " (ptr)")                                            \
+  _ (WIN32, "GetCurrentThread", "declare ptr ", " ()")                                          \
+  _ (WIN32, "SetThreadDescription", "declare i32 ", " (ptr, ptr)")                              \
+  _ (WIN32, "GetSystemTimeAsFileTime", "declare void ", " (ptr)")                               \
+  _ (WIN32, "Sleep", "declare void ", " (i32)")                                                 \
+  _ (WIN32, "GetActiveProcessorCount", "declare i32 ", " (i16)")                                \
+  _ (WIN32, "SwitchToThread", "declare i32 ", " ()")                                            \
+  _ (WIN32, "GlobalMemoryStatusEx", "declare i32 ", " (ptr)")                                   \
+  _ (WIN32, "GetModuleHandleA", "declare ptr ", " (ptr)")                                       \
+  _ (WIN32, "GetProcAddress", "declare ptr ", " (ptr, ptr)")                                    \
+  _ (WIN32, "LoadLibraryA", "declare ptr ", " (ptr)")                                           \
+  _ (WIN32, "GetModuleFileNameA", "declare i32 ", " (ptr, ptr, i32)")                           \
+  _ (WIN32, "ReadFile", "declare i32 ", " (ptr, ptr, i32, ptr, ptr)")                           \
+  _ (WIN32, "WriteFile", "declare i32 ", " (ptr, ptr, i32, ptr, ptr)")                          \
+  _ (WIN32, "SetFilePointerEx", "declare i32 ", " (ptr, i64, ptr, i32)")                        \
+  _ (WIN32, "GetFileType", "declare i32 ", " (ptr)")                                            \
+  _ (WIN32, "GetConsoleMode", "declare i32 ", " (ptr, ptr)")                                    \
+  _ (WIN32, "CreateFileW", "declare ptr ", " (ptr, i32, i32, ptr, i32, i32, ptr)")              \
+  _ (WIN32, "DeleteFileW", "declare i32 ", " (ptr)")                                            \
+  _ (WIN32, "RemoveDirectoryW", "declare i32 ", " (ptr)")                                       \
+  _ (WIN32, "MultiByteToWideChar", "declare i32 ", " (i32, i32, ptr, i32, ptr, i32)")           \
+  _ (WIN32, "GetTempPathW", "declare i32 ", " (i32, ptr)")                                      \
+  _ (WIN32, "GetTempFileNameW", "declare i32 ", " (ptr, ptr, i32, ptr)")                        \
+  _ (WIN32, "GetStdHandle", "declare ptr ", " (i32)")                                           \
+  _ (WIN32, "GetLastError", "declare i32 ", " ()")                                              \
+  _ (WIN32, "QueryPerformanceCounter", "declare i32 ", " (ptr)")                                \
+  _ (WIN32, "QueryPerformanceFrequency", "declare i32 ", " (ptr)")                              \
+  _ (WIN32, "GetCommandLineW", "declare ptr ", " ()")                                           \
+  _ (WIN32, "WideCharToMultiByte", "declare i32 ", " (i32, i32, ptr, i32, ptr, i32, ptr, ptr)") \
+  _ (WIN32, "VirtualAlloc", "declare ptr ", " (ptr, iPTR, i32, i32)")                           \
+  _ (WIN32, "VirtualFree", "declare i32 ", " (ptr, iPTR, i32)")                                 \
+  _ (WIN32, "ExitProcess", "declare void ", " (i32)")                                           \
+  _ (POSIX, "dlopen", "declare ptr ", " (ptr, i32)")                                            \
+  _ (POSIX, "dlsym", "declare ptr ", " (ptr, ptr)")                                             \
+  _ (POSIX, "readlink", "declare iPTR ", " (ptr, ptr, iPTR)")                                   \
+  _ (POSIX, "_NSGetExecutablePath", "declare i32 ", " (ptr, ptr)")                              \
+  _ (POSIX, "elf_aux_info", "declare i32 ", " (i32, ptr, i32)")                                 \
+  _ (POSIX, "_cmdname", "declare ptr ", " (ptr)")                                               \
+  _ (POSIX, "read", "declare iPTR ", " (i32, ptr, iPTR)")                                       \
+  _ (POSIX, "write", "declare iPTR ", " (i32, ptr, iPTR)")                                      \
+  _ (POSIX, "close", "declare i32 ", " (i32)")                                                  \
+  _ (POSIX, "lseek", "declare i64 ", " (i32, i64, i32)")                                        \
+  _ (POSIX, "open", "declare i32 ", " (ptr, i32, ...)")                                         \
+  _ (POSIX, "unlink", "declare i32 ", " (ptr)")                                                 \
+  _ (POSIX, "flock", "declare i32 ", " (i32, i32)")                                             \
+  _ (POSIX, "creat", "declare i32 ", " (ptr, i32)")                                             \
+  _ (POSIX, "symlink", "declare i32 ", " (ptr, ptr)")                                           \
+  _ (POSIX, "getpid", "declare i32 ", " ()")                                                    \
+  _ (POSIX, "kill", "declare i32 ", " (i32, i32)")                                              \
+  _ (ANY, "signal", "declare ptr ", " (i32, ptr)")                                              \
+  _ (POSIX, "sigaction", "declare i32 ", " (i32, ptr, ptr)")                                    \
+  _ (POSIX, "pipe", "declare i32 ", " (ptr)")                                                   \
+  _ (UCRT, "_pipe", "declare i32 ", " (ptr, i32, i32)")                                         \
+  _ (UCRT, "_read", "declare i32 ", " (i32, ptr, i32)")                                         \
+  _ (UCRT, "_write", "declare i32 ", " (i32, ptr, i32)")                                        \
+  _ (POSIX, "socket", "declare i32 ", " (i32, i32, i32)")                                       \
+  _ (POSIX, "bind", "declare i32 ", " (i32, ptr, i32)")                                         \
+  _ (POSIX, "listen", "declare i32 ", " (i32, i32)")                                            \
+  _ (POSIX, "accept", "declare i32 ", " (i32, ptr, ptr)")                                       \
+  _ (POSIX, "connect", "declare i32 ", " (i32, ptr, i32)")                                      \
+  _ (POSIX, "shutdown", "declare i32 ", " (i32, i32)")                                          \
+  _ (POSIX, "strncasecmp", "declare i32 ", " (ptr, ptr, iPTR)")                                 \
+  _ (POSIX, "ftruncate", "declare i32 ", " (i32, iPTR)")                                        \
+  _ (POSIX, "mmap", "declare ptr ", " (ptr, iPTR, i32, i32, i32, iPTR)")                        \
+  _ (ANY, "__turboada_partition_self", "", " = extern_weak global i32")                         \
+  _ (ANY, "__turboada_program_key", "", " = extern_weak global i8")                             \
+  _ (ANY, "__turboada_unit_versions", "", " = extern_weak global i8")                           \
+  _ (ANY, "__turboada_partition_serves", "", " = extern_weak global i8")                        \
+  _ (POSIX, "rmdir", "declare i32 ", " (ptr)")                                                  \
+  _ (POSIX, "isatty", "declare i32 ", " (i32)")                                                 \
+  _ (POSIX, "__error", "declare ptr ", " ()")                                                   \
+  _ (POSIX, "__errno", "declare ptr ", " ()")                                                   \
+  _ (POSIX, "__get_errno_ptr", "declare ptr ", " ()")                                           \
+  _ (POSIX, "_umtx_op", "declare i32 ", " (ptr, i32, iPTR, ptr, ptr)")                          \
+  _ (POSIX, "pthread_self", "declare iPTR ", " ()")                                             \
+  _ (POSIX, "pthread_get_stacksize_np", "declare iPTR ", " (iPTR)")                             \
+  _ (POSIX, "pthread_setname_np", "declare i32 ", " (iPTR, ptr)")                               \
+  _ (POSIX, "taskIdSelf", "declare iPTR ", " ()")                                               \
+  _ (POSIX, "taskNameSet", "declare i32 ", " (iPTR, ptr)")                                      \
+  _ (POSIX, "taskInfoGet", "declare i32 ", " (iPTR, ptr)")                                      \
+  _ (POSIX, "vxCpuEnabledGet", "declare i32 ", " ()")                                           \
+  _ (POSIX, "llvm.ctpop.i32", "declare i32 ", " (i32)")                                         \
+  _ (POSIX, "llvm.ctpop.v16i64", "declare <16 x i64> ", " (<16 x i64>)")                        \
+  _ (POSIX, "llvm.vector.reduce.add.v16i64", "declare i64 ", " (<16 x i64>)")                   \
+  _ (POSIX, "sysconf", "declare iPTR ", " (i32)")                                               \
+  _ (POSIX, "getrlimit", "declare i32 ", " (i32, ptr)")                                         \
+  _ (POSIX, "nanosleep", "declare i32 ", " (ptr, ptr)")                                         \
+  _ (POSIX, "clock_nanosleep", "declare i32 ", " (i32, i32, ptr, ptr)")                         \
+  _ (POSIX, "sched_yield", "declare i32 ", " ()")                                               \
+  _ (POSIX, "clock_gettime", "declare i32 ", " (i32, ptr)")                                     \
+  _ (POSIX, "pthread_create", "declare i32 ", " (ptr, ptr, ptr, ptr)")                          \
+  _ (POSIX, "pthread_attr_init", "declare i32 ", " (ptr)")                                      \
+  _ (POSIX, "pthread_attr_setstacksize", "declare i32 ", " (ptr, iPTR)")                        \
+  _ (POSIX, "pthread_attr_destroy", "declare i32 ", " (ptr)")                                   \
+  _ (POSIX, "pthread_attr_get_np", "declare i32 ", " (iPTR, ptr)")                              \
+  _ (POSIX, "pthread_attr_getstacksize", "declare i32 ", " (ptr, ptr)")                         \
+  _ (POSIX, "pthread_join", "declare i32 ", " (ptr, ptr)")                                      \
+  _ (POSIX, "pthread_mutex_init", "declare i32 ", " (ptr, ptr)")                                \
+  _ (POSIX, "pthread_cond_init", "declare i32 ", " (ptr, ptr)")                                 \
+  _ (POSIX, "pthread_mutex_lock", "declare i32 ", " (ptr)")                                     \
+  _ (POSIX, "pthread_mutex_trylock", "declare i32 ", " (ptr)")                                  \
+  _ (POSIX, "pthread_mutex_unlock", "declare i32 ", " (ptr)")                                   \
+  _ (POSIX, "pthread_cond_wait", "declare i32 ", " (ptr, ptr)")                                 \
+  _ (POSIX, "pthread_cond_timedwait", "declare i32 ", " (ptr, ptr, ptr)")                       \
+  _ (POSIX, "pthread_cond_timedwait_relative_np", "declare i32 ", " (ptr, ptr, ptr)")           \
+  _ (POSIX, "pthread_condattr_init", "declare i32 ", " (ptr)")                                  \
+  _ (POSIX, "pthread_condattr_setclock", "declare i32 ", " (ptr, i32)")                         \
+  _ (POSIX, "pthread_condattr_destroy", "declare i32 ", " (ptr)")                               \
+  _ (POSIX, "pthread_cond_broadcast", "declare i32 ", " (ptr)")                                 \
+  _ (ANY, "__ada_os_thread_spawn", "declare i32 ", " (ptr, ptr, ptr, i64)")                     \
+  _ (ANY, "__ada_os_thread_join", "declare void ", " (ptr)")                                    \
+  _ (ANY, "__ada_os_now_us", "declare i64 ", " ()")                                             \
+  _ (ANY, "__ada_wasi_clock_time_get", "declare i32 ", " (i32, i64, ptr)"                       \
+     WASI_IMPORT ("clock_time_get"))                                                            \
+  _ (ANY, "__ada_wasi_poll_oneoff", "declare i32 ", " (ptr, ptr, i32, ptr)"                     \
+     WASI_IMPORT ("poll_oneoff"))                                                               \
+  _ (ANY, "HighestResStandardClock", "", " = external global ptr")                              \
+  _ (ANY, "CurrentTask", "declare ptr ", " ()")                                                 \
+  _ (ANY, "GetPriorityAndWeight", "declare i32 ", " (ptr, ptr, ptr)")                           \
+  _ (ANY, "CommonCreateTaskWithArgument", "declare i32 ", " (i64, ptr, ptr," " i64, ptr, ptr)") \
+  _ (ANY, "RunTask", "declare i32 ", " (ptr)")                                                  \
+  _ (ANY, "SynchronousReceive", "declare i32 ", " (ptr, ptr)")                                  \
+  _ (ANY, "CommonCloseTask", "declare i32 ", " (ptr)")                                          \
+  _ (ANY, "GetTaskStackLimits", "declare i32 ", " (ptr, ptr, ptr)")                             \
+  _ (ANY, "Yield", "declare void ", " ()")                                                      \
+  _ (ANY, "CreateSemaphore", "declare i32 ", " (i64, ptr)")                                     \
+  _ (ANY, "WaitForSemaphore", "declare i32 ", " (ptr)")                                         \
+  _ (ANY, "ReleaseSemaphore", "declare i32 ", " (ptr)")                                         \
+  _ (ANY, "CloseSemaphore", "declare i32 ", " (ptr)")                                           \
+  _ (ANY, "GetClockTime", "declare i32 ", " (ptr, ptr)")                                        \
+  _ (ANY, "CreateVirtualClock", "declare i32 ", " (ptr, i64, ptr)")                             \
+  _ (ANY, "SetClockAlarm", "declare i32 ", " (ptr, i32, ptr, ptr)")                             \
+  _ (ANY, "CloseClock", "declare i32 ", " (ptr)")                                               \
+  _ (PURE, "__ehdr_start", "", " = external hidden global i8")                                  \
+  _ (PURE, "__init_array_start", "", " = external hidden global ptr")                           \
+  _ (PURE, "__init_array_end", "", " = external hidden global ptr")                             \
+  _ (PURE, "__fini_array_start", "", " = external hidden global ptr")                           \
+  _ (PURE, "__fini_array_end", "", " = external hidden global ptr")                             \
+  _ (PURE, "main", "declare i32 ", " (i32, ptr)")                                               \
+  _ (PURE_WIN32, "__CTOR_LIST__", "", " = extern_weak global ptr")                              \
+  _ (PURE_WIN32, "__DTOR_LIST__", "", " = extern_weak global ptr")                              \
+  _ (PURE, "__ada_task_wrapper", "declare extern_weak ptr ", " (ptr)")                          \
+  _ (ANY, "llvm.returnaddress", "declare ptr ", " (i32)")                                       \
+  _ (ANY, "llvm.addressofreturnaddress.p0", "declare ptr ", " ()")                              \
+  _ (ANY, "llvm.stacksave.p0", "declare ptr ", " ()")                                           \
+  _ (ANY, "llvm.cttz.i64", "declare i64 ", " (i64, i1)")                                        \
+  _ (ANY, "llvm.ssub.sat.i64", "declare i64 ", " (i64, i64)")                                   \
+  _ (ANY, "llvm.stackrestore.p0", "declare void ", " (ptr)")                                    \
+  EXTERNAL_MEMORY_ROWS (_, "32") EXTERNAL_MEMORY_ROWS (_, "64")                                 \
+  _ (ANY, "llvm.fptosi.sat.i64.f64", "declare i64 ", " (double)")                               \
+  _ (ANY, "llvm.pow.f32", "declare float ", " (float, float)")                                  \
+  _ (ANY, "llvm.pow.f64", "declare double ", " (double, double)")                               \
+  EXTERNAL_REAL_ROWS (_, "float", "f32")                                                        \
+  EXTERNAL_REAL_ROWS (_, "double", "f64")                                                       \
+  _ (ANY, "llvm.dbg.declare", "declare void ", " (metadata, metadata, metadata)")               \
+  EXTERNAL_WIDTH_ROWS (_, "8")   EXTERNAL_WIDTH_ROWS (_, "16")                                  \
+  EXTERNAL_WIDTH_ROWS (_, "32")  EXTERNAL_WIDTH_ROWS (_, "64")                                  \
+  EXTERNAL_WIDTH_ROWS (_, "128")                                                                \
+  _ (ANY, "llvm.bswap.i16", "declare i16 ", " (i16)")                                           \
+  _ (ANY, "llvm.bswap.i32", "declare i32 ", " (i32)")                                           \
+  _ (ANY, "llvm.bswap.i64", "declare i64 ", " (i64)")                                           \
+  _ (ANY, "llvm.bswap.i128", "declare i128 ", " (i128)")                                        \
+  _ (ANY, "llvm.ctlz.i256", "declare i256 ", " (i256, i1)")
 
-#define EXTERNAL_PLATFORM_AUDIENCE(platform, audience)                         \
+#define EXTERNAL_PLATFORM_AUDIENCE(platform, audience) \
   enum { EXTERNAL_AUDIENCE_OF_##platform = audience };
 EXTERNAL_PLATFORM_LIST (EXTERNAL_PLATFORM_AUDIENCE)
 #undef EXTERNAL_PLATFORM_AUDIENCE
 
 const External_Declaration External_Declarations[] = {
-#define EXTERNAL_DECLARATION_ROW(platform, text)                               \
-  { (External_Audience) EXTERNAL_AUDIENCE_OF_##platform, text "\n" },
+#define EXTERNAL_DECLARATION_ROW(platform, name, before, after) \
+  { (External_Audience) EXTERNAL_AUDIENCE_OF_##platform, name,  \
+    before "@" name after "\n" },
   EXTERNAL_DECLARATION_LIST (EXTERNAL_DECLARATION_ROW)
 #undef EXTERNAL_DECLARATION_ROW
 };
 
-const char C_Math_Reduce_Text[] =
+const Runtime_Row C_Math_Reduce_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_math_two_over_pi", "[5 x i64]", "",
     "@__ada_math_two_over_pi = linkonce_odr hidden constant [5 x i64] [i64 1217115939432622839"
       ", i64 5564039245504800335, i64 -7996903653840128899, i64 174992710547, i64 0], align 8\n"
-    "\n"
+    "\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_math_reduce", "{ i32, double } (float)",
+                   "llvm.fabs.f32 __ada_math_two_over_pi __ada_math_turn",
     "define linkonce_odr hidden { i32"
       ", double } @__ada_math_reduce(float %x) nounwind willreturn memory(read) {\n"
     "entry:\n"
@@ -38412,9 +38728,8 @@ const char C_Math_Reduce_Text[] =
     "  %placed   = shl i256 %wide, 64\n"
     "  %xneg     = fcmp olt float %x, 0.0\n"
     "  %t        = call { i32, double } @__ada_math_turn(i256 %placed, i1 %xneg)\n"
-    "  ret { i32, double } %t\n"
-    "}\n"
-    "\n"
+    "  ret { i32, double } %t\n")
+  RUNTIME_ROW (OBJECT, "__ada_math_two_over_pi_wide", "[24 x i64]", "",
     "@__ada_math_two_over_pi_wide = linkonce_odr hidden constant "
       "[24 x i64] [i64 -1094449336203069923, i64 6197850593633725355, i64 7780917995555872008, "
       "i64 4397547296490951402, i64 8441921394348257659, i64 5712322887342352941, "
@@ -38423,7 +38738,9 @@ const char C_Math_Reduce_Text[] =
       "i64 -1692731182770600828, i64 -135693905287338178, i64 452944820249399836, "
       "i64 -5249950069107600672, i64 -121206125134887583, i64 -2638381946312093631, "
       "i64 -277156292786332224, i64 -6703182060581546711, i64 0, i64 0, i64 0, i64 0], align 8\n"
-    "\n"
+    "\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_math_reduce_wide", "{ i32, double } (double)",
+                   "llvm.fabs.f64 __ada_math_two_over_pi_wide __ada_math_turn",
     "define linkonce_odr hidden { i32"
       ", double } @__ada_math_reduce_wide(double %x) nounwind willreturn memory(read) {\n"
     "entry:\n"
@@ -38479,9 +38796,8 @@ const char C_Math_Reduce_Text[] =
     "  %product   = mul i256 %m, %window\n"
     "  %xneg      = fcmp olt double %x, 0.0\n"
     "  %t         = call { i32, double } @__ada_math_turn(i256 %product, i1 %xneg)\n"
-    "  ret { i32, double } %t\n"
-    "}\n"
-    "\n"
+    "  ret { i32, double } %t\n")
+  RUNTIME_ROW (ROUTINE, "__ada_math_turn", "{ i32, double } (i256, i1)", "llvm.ctlz.i256",
     "define linkonce_odr hidden { i32, double } @__ada_math_turn(i256 %product"
       ", i1 %xneg) nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -38516,10 +38832,11 @@ const char C_Math_Reduce_Text[] =
     "  %l0v       = insertvalue { i32, double } undef, i32 %qf, 0\n"
     "  %l1v       = insertvalue { i32, double } %l0v, double %r, 1\n"
     "  ret { i32, double } %l1v\n"
-    "}\n"
-  ;
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Circle_Text[] =
+const Runtime_Row C_Math_Circle_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_math_sine", "double (double)", "",
   "define linkonce_odr hidden double @__ada_math_sine(double %r) nounwind willreturn memory(none) "
     "{\n"
     "entry:\n"
@@ -38541,9 +38858,8 @@ const char C_Math_Circle_Text[] =
     "  %p1 = fmul double %z, %q2\n"
     "  %q1 = fadd double %p1, 1.0\n"
     "  %s  = fmul double %r, %q1\n"
-    "  ret double %s\n"
-    "}\n"
-    "\n"
+    "  ret double %s\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_math_cosine", "double (double)", "",
     "define linkonce_odr hidden double @__ada_math_cosine(double %r) nounwind willreturn "
       "memory(none) {\n"
     "entry:\n"
@@ -38566,9 +38882,9 @@ const char C_Math_Circle_Text[] =
     "  %q2 = fadd double %p2, 0xBFE0000000000000\n"
     "  %p1 = fmul double %z, %q2\n"
     "  %c  = fadd double %p1, 1.0\n"
-    "  ret double %c\n"
-    "}\n"
-    "\n"
+    "  ret double %c\n")
+  RUNTIME_ROW (ROUTINE, "__ada_math_rotate", "{ double, double } (i32, double)",
+               "__ada_math_sine __ada_math_cosine",
     "define linkonce_odr hidden { double, double } @__ada_math_rotate(i32 %q"
       ", double %r) nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -38590,10 +38906,11 @@ const char C_Math_Circle_Text[] =
     "  %p0     = insertvalue { double, double } undef, double %sine, 0\n"
     "  %p1     = insertvalue { double, double } %p0, double %cosine, 1\n"
     "  ret { double, double } %p1\n"
-    "}\n"
-  ;
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Arc_Text[] =
+const Runtime_Row C_Math_Arc_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_math_arc", "double (double)", "",
     "define linkonce_odr hidden double @__ada_math_arc(double %t) nounwind willreturn memory(none) "
       "{\n"
     "entry:\n"
@@ -38638,11 +38955,12 @@ const char C_Math_Arc_Text[] =
     "  %res     = select i1 %mid, double %shifted, double %series\n"
     "  %rest    = fsub double 0x3FF921FB54442D18, %res\n"
     "  %out     = select i1 %big, double %rest, double %res\n"
-    "  ret double %out\n"
-    "}\n"
-    "\n";
+    "  ret double %out\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Exponential_Text[] =
+const Runtime_Row C_Math_Exponential_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_math_exp", "double (double, double, i32)",
+                   "llvm.copysign.f64 __ada_math_scale",
     "define linkonce_odr hidden double @__ada_math_exp(double %z, double %tail"
       ", i32 %extra) nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -38690,11 +39008,11 @@ const char C_Math_Exponential_Text[] =
     "  %total   = add i32 %k, %extra\n"
     "  %e2      = call double @__ada_math_scale(double %q1, i32 %total)\n"
     "  %out     = select i1 %nan, double %z, double %e2\n"
-    "  ret double %out\n"
-    "}\n"
-    "\n";
+    "  ret double %out\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Product_Text[] =
+const Runtime_Row C_Math_Product_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_math_product", "{ double, double } (double, double)", "",
     "define linkonce_odr hidden { double, double } @__ada_math_product(double %a"
       ", double %b) alwaysinline nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -38717,11 +39035,12 @@ const char C_Math_Product_Text[] =
     "  %error   = fadd double %error3, %lows\n"
     "  %r0      = insertvalue { double, double } undef, double %product, 0\n"
     "  %r1      = insertvalue { double, double } %r0, double %error, 1\n"
-    "  ret { double, double } %r1\n"
-    "}\n"
-    "\n";
+    "  ret { double, double } %r1\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Logarithm_Text[] =
+const Runtime_Row C_Math_Logarithm_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_math_log", "{ double, double, double } (double)",
+                   "__ada_math_product",
     "define linkonce_odr hidden { double, double"
       ", double } @__ada_math_log(double %v) nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -38791,21 +39110,20 @@ const char C_Math_Logarithm_Text[] =
     "  %r0            = insertvalue { double, double, double } undef, double %ed, 0\n"
     "  %r1            = insertvalue { double, double, double } %r0, double %high, 1\n"
     "  %r2            = insertvalue { double, double, double } %r1, double %high_low, 2\n"
-    "  ret { double, double, double } %r2\n"
-    "}\n"
-    "\n";
+    "  ret { double, double, double } %r2\n")
+  RUNTIME_ROWS_END };
 
 #define C_MATH_LOGARITHM_PARTS(argument)                                              \
   "  %parts = call { double, double, double } @__ada_math_log(double " argument ")\n" \
   "  %e     = extractvalue { double, double, double } %parts, 0\n"                    \
   "  %hi    = extractvalue { double, double, double } %parts, 1\n"                    \
   "  %lo    = extractvalue { double, double, double } %parts, 2\n"
-#define C_MATH_LOGARITHM_SUM(exponent, carry)                                \
-  "  %whole    = fmul double " exponent ", 0x3FE62E42FEE00000\n"             \
-  "  %part_low = fmul double " exponent ", 0x3DEA39EF35793C76\n"             \
-  "  %carried  = fadd double %lo, " carry "\n"                               \
-  "  %low      = fadd double %carried, %part_low\n"                          \
-  "  %part     = fadd double %hi, %low\n"                                    \
+#define C_MATH_LOGARITHM_SUM(exponent, carry)                    \
+  "  %whole    = fmul double " exponent ", 0x3FE62E42FEE00000\n" \
+  "  %part_low = fmul double " exponent ", 0x3DEA39EF35793C76\n" \
+  "  %carried  = fadd double %lo, " carry "\n"                   \
+  "  %low      = fadd double %carried, %part_low\n"              \
+  "  %part     = fadd double %hi, %low\n"                        \
   "  %ln       = fadd double %whole, %part\n"
 #define C_MATH_LOGARITHM_EDGE(argument)                                                \
   "  %positive = fcmp ogt double " argument ", 0.0\n"                                  \
@@ -38823,7 +39141,8 @@ const char C_Math_Logarithm_Text[] =
   "compute:\n"                                                                         \
   C_MATH_LOGARITHM_PARTS (argument)
 
-const char C_Math_Logarithm_Plus_One_Text[] =
+const Runtime_Row C_Math_Logarithm_Plus_One_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_math_log1p", "double (double)", "__ada_math_log",
   "define linkonce_odr hidden double @__ada_math_log1p(double %y) nounwind willreturn memory(none) "
     "{\n"
     "entry:\n"
@@ -38837,9 +39156,8 @@ const char C_Math_Logarithm_Plus_One_Text[] =
     "  %lost     = select i1 %above, double %from_one, double %from_y\n"
     "  %ratio    = fdiv double %lost, %u\n"
   C_MATH_LOGARITHM_SUM ("%e", "%ratio")
-    "  ret double %ln\n"
-    "}\n"
-    "\n";
+    "  ret double %ln\n")
+  RUNTIME_ROWS_END };
 
 #define C_MATH_TYPE_F32   "float"
 #define C_MATH_TYPE_F64   "double"
@@ -38848,63 +39166,79 @@ const char C_Math_Logarithm_Plus_One_Text[] =
 #define C_MATH_BITS_F32   32
 #define C_MATH_BITS_F64   64
 
-#define C_MATH_SINE_PICK                                                     \
+#define C_MATH_SINE_PICK                            \
   "  %v = extractvalue { double, double } %sc, 0\n"
-#define C_MATH_COSINE_PICK                                                   \
+#define C_MATH_COSINE_PICK                          \
   "  %v = extractvalue { double, double } %sc, 1\n"
-#define C_MATH_TANGENT_PICK                                                   \
-  "  %s = extractvalue { double, double } %sc, 0\n"                           \
-  "  %c = extractvalue { double, double } %sc, 1\n"                           \
+#define C_MATH_TANGENT_PICK                         \
+  "  %s = extractvalue { double, double } %sc, 0\n" \
+  "  %c = extractvalue { double, double } %sc, 1\n" \
   "  %v = fdiv double %s, %c\n"
-#define C_MATH_FINISH_F32                                                    \
-  "  %f = fptrunc double %v to float\n"                                      \
+#define C_MATH_FINISH_F32               \
+  "  %f = fptrunc double %v to float\n" \
   "  ret float %f\n"
 #define C_MATH_FINISH_F64 "  ret double %v\n"
 #define C_MATH_REDUCE_F32 "__ada_math_reduce"
 #define C_MATH_REDUCE_F64 "__ada_math_reduce_wide"
 
-#define C_MATH_CIRCLE_TEXT(name, width, pick)                                 \
-  "define linkonce_odr hidden " C_MATH_TYPE_ ## width " @__ada_" name "("     \
-    C_MATH_TYPE_ ## width " %x) nounwind willreturn memory(read) {\n"         \
-  "entry:\n"                                                                  \
-  "  %a = call " C_MATH_TYPE_ ## width " @llvm.fabs." C_MATH_SUFFIX_ ## width \
-    "(" C_MATH_TYPE_ ## width " %x)\n"                                        \
-  "  %finite = fcmp olt " C_MATH_TYPE_ ## width " %a, 0x7FF0000000000000\n"   \
-  "  br i1 %finite, label %reduce, label %nan\n"                              \
-  "\n"                                                                        \
-  "nan:\n"                                                                    \
-  "  %n = fsub " C_MATH_TYPE_ ## width " %x, %x\n"                            \
-  "  ret " C_MATH_TYPE_ ## width " %n\n"                                      \
-  "\n"                                                                        \
-  "reduce:\n"                                                                 \
-  "  %red = call { i32, double } @" C_MATH_REDUCE_ ## width "("               \
-    C_MATH_TYPE_ ## width " %x)\n"                                            \
-  "  %q  = extractvalue { i32, double } %red, 0\n"                            \
-  "  %r  = extractvalue { i32, double } %red, 1\n"                            \
-  "  %sc = call { double, double } @__ada_math_rotate(i32 %q, double %r)\n"   \
-  pick                                                                        \
-  C_MATH_FINISH_ ## width                                                     \
-  "}\n"                                                                       \
-  "\n"
+#define C_MATH_CIRCLE_TEXT(name, width, pick)                                                    \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_" name, C_MATH_TYPE_ ## width " (" C_MATH_TYPE_ ## width ")", \
+                   "llvm.fabs." C_MATH_SUFFIX_ ## width " " C_MATH_REDUCE_ ## width              \
+                   " __ada_math_rotate",                                                         \
+  "define linkonce_odr hidden " C_MATH_TYPE_ ## width " @__ada_" name "("                        \
+    C_MATH_TYPE_ ## width " %x) nounwind willreturn memory(read) {\n"                            \
+  "entry:\n"                                                                                     \
+  "  %a = call " C_MATH_TYPE_ ## width " @llvm.fabs." C_MATH_SUFFIX_ ## width                    \
+    "(" C_MATH_TYPE_ ## width " %x)\n"                                                           \
+  "  %finite = fcmp olt " C_MATH_TYPE_ ## width " %a, 0x7FF0000000000000\n"                      \
+  "  br i1 %finite, label %reduce, label %nan\n"                                                 \
+  "\n"                                                                                           \
+  "nan:\n"                                                                                       \
+  "  %n = fsub " C_MATH_TYPE_ ## width " %x, %x\n"                                               \
+  "  ret " C_MATH_TYPE_ ## width " %n\n"                                                         \
+  "\n"                                                                                           \
+  "reduce:\n"                                                                                    \
+  "  %red = call { i32, double } @" C_MATH_REDUCE_ ## width "("                                  \
+    C_MATH_TYPE_ ## width " %x)\n"                                                               \
+  "  %q  = extractvalue { i32, double } %red, 0\n"                                               \
+  "  %r  = extractvalue { i32, double } %red, 1\n"                                               \
+  "  %sc = call { double, double } @__ada_math_rotate(i32 %q, double %r)\n"                      \
+  pick                                                                                           \
+  C_MATH_FINISH_ ## width)
 
-const char C_Math_Sinf_Text[] = C_MATH_CIRCLE_TEXT ("sinf", F32, C_MATH_SINE_PICK);
-const char C_Math_Cosf_Text[] = C_MATH_CIRCLE_TEXT ("cosf", F32, C_MATH_COSINE_PICK);
-const char C_Math_Tanf_Text[] = C_MATH_CIRCLE_TEXT ("tanf", F32, C_MATH_TANGENT_PICK);
-const char C_Math_Sin_Text[]  = C_MATH_CIRCLE_TEXT ("sin",  F64, C_MATH_SINE_PICK);
-const char C_Math_Cos_Text[]  = C_MATH_CIRCLE_TEXT ("cos",  F64, C_MATH_COSINE_PICK);
-const char C_Math_Tan_Text[]  = C_MATH_CIRCLE_TEXT ("tan",  F64, C_MATH_TANGENT_PICK);
+const Runtime_Row C_Math_Sinf_Text[] = {
+C_MATH_CIRCLE_TEXT ("sinf", F32, C_MATH_SINE_PICK)
+  RUNTIME_ROWS_END };
+const Runtime_Row C_Math_Cosf_Text[] = {
+C_MATH_CIRCLE_TEXT ("cosf", F32, C_MATH_COSINE_PICK)
+  RUNTIME_ROWS_END };
+const Runtime_Row C_Math_Tanf_Text[] = {
+C_MATH_CIRCLE_TEXT ("tanf", F32, C_MATH_TANGENT_PICK)
+  RUNTIME_ROWS_END };
+const Runtime_Row C_Math_Sin_Text[] = {
+C_MATH_CIRCLE_TEXT ("sin",  F64, C_MATH_SINE_PICK)
+  RUNTIME_ROWS_END };
+const Runtime_Row C_Math_Cos_Text[] = {
+C_MATH_CIRCLE_TEXT ("cos",  F64, C_MATH_COSINE_PICK)
+  RUNTIME_ROWS_END };
+const Runtime_Row C_Math_Tan_Text[] = {
+C_MATH_CIRCLE_TEXT ("tan",  F64, C_MATH_TANGENT_PICK)
+  RUNTIME_ROWS_END };
 
-const char C_Math_Atan_Text[] =
+const Runtime_Row C_Math_Atan_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_atan", "double (double)",
+                   "llvm.fabs.f64 __ada_math_arc llvm.copysign.f64",
     "define linkonce_odr hidden double @__ada_atan(double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
     "  %a = call double @llvm.fabs.f64(double %x)\n"
     "  %t = call double @__ada_math_arc(double %a)\n"
     "  %r = call double @llvm.copysign.f64(double %t, double %x)\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n";
+    "  ret double %r\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Atan2_Text[] =
+const Runtime_Row C_Math_Atan2_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_atan2", "double (double, double)",
+                   "llvm.fabs.f64 __ada_math_arc llvm.copysign.f64",
     "define linkonce_odr hidden double @__ada_atan2(double %y"
       ", double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -38933,11 +39267,12 @@ const char C_Math_Atan2_Text[] =
     "  %back     = fsub double 0x400921FB54442D18, %b2\n"
     "  %angle    = select i1 %west, double %back, double %b2\n"
     "  %r        = call double @llvm.copysign.f64(double %angle, double %y)\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n";
+    "  ret double %r\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Asin_Text[] =
+const Runtime_Row C_Math_Asin_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_asin", "double (double)",
+                   "llvm.fabs.f64 llvm.sqrt.f64 __ada_math_arc llvm.copysign.f64",
     "define linkonce_odr hidden double @__ada_asin(double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
     "  %a     = call double @llvm.fabs.f64(double %x)\n"
@@ -38948,11 +39283,11 @@ const char C_Math_Asin_Text[] =
     "  %t     = fdiv double %a, %root\n"
     "  %angle = call double @__ada_math_arc(double %t)\n"
     "  %r     = call double @llvm.copysign.f64(double %angle, double %x)\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n";
+    "  ret double %r\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Acos_Text[] =
+const Runtime_Row C_Math_Acos_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_acos", "double (double)", "llvm.sqrt.f64 __ada_math_arc",
     "define linkonce_odr hidden double @__ada_acos(double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
     "  %num   = fsub double 1.0, %x\n"
@@ -38961,19 +39296,19 @@ const char C_Math_Acos_Text[] =
     "  %root  = call double @llvm.sqrt.f64(double %q)\n"
     "  %half  = call double @__ada_math_arc(double %root)\n"
     "  %angle = fadd double %half, %half\n"
-    "  ret double %angle\n"
-    "}\n"
-    "\n";
+    "  ret double %angle\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Exp_Text[] =
+const Runtime_Row C_Math_Exp_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_exp", "double (double)", "__ada_math_exp",
     "define linkonce_odr hidden double @__ada_exp(double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
     "  %e = call double @__ada_math_exp(double %x, double 0.0, i32 0)\n"
-    "  ret double %e\n"
-    "}\n"
-    "\n";
+    "  ret double %e\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Exp2_Text[] =
+const Runtime_Row C_Math_Exp2_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_exp2", "double (double)", "llvm.copysign.f64 __ada_math_exp",
     "define linkonce_odr hidden double @__ada_exp2(double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
     "  %above   = fcmp ogt double %x, 1100.0\n"
@@ -38989,44 +39324,45 @@ const char C_Math_Exp2_Text[] =
     "  %e       = call double @__ada_math_exp(double %z, double 0.0, i32 %k)\n"
     "  %nan     = fcmp uno double %x, 0.0\n"
     "  %v       = select i1 %nan, double %x, double %e\n"
-    "  ret double %v\n"
-    "}\n"
-    "\n";
+    "  ret double %v\n")
+  RUNTIME_ROWS_END };
 
-#define C_MATH_HYPERBOLIC_SERIES_HEAD(name)                                   \
-  "define linkonce_odr hidden double @__ada_"                                 \
-    name "(double %x) nounwind willreturn memory(none) {\n"                   \
-  "entry:\n"                                                                  \
-  "  %a     = call double @llvm.fabs.f64(double %x)\n"                        \
-  "  %small = fcmp olt double %a, 0.35\n"                                     \
-  "  br i1 %small, label %series, label %grown\n"                             \
-  "\n"                                                                        \
-  "series:\n"                                                                 \
-  "  %w  = fmul double %a, %a\n"                                              \
-  "  %p7 = fmul double %w, 0x3D6AE7F3E733B81F\n"                              \
-  "  %q7 = fadd double %p7, 0x3DE6124613A86D09\n"                             \
-  "  %p6 = fmul double %w, %q7\n"                                             \
-  "  %q6 = fadd double %p6, 0x3E5AE64567F544E4\n"                             \
-  "  %p5 = fmul double %w, %q6\n"                                             \
-  "  %q5 = fadd double %p5, 0x3EC71DE3A556C734\n"                             \
-  "  %p4 = fmul double %w, %q5\n"                                             \
-  "  %q4 = fadd double %p4, 0x3F2A01A01A01A01A\n"                             \
-  "  %p3 = fmul double %w, %q4\n"                                             \
-  "  %q3 = fadd double %p3, 0x3F81111111111111\n"                             \
-  "  %p2 = fmul double %w, %q3\n"                                             \
-  "  %q2 = fadd double %p2, 0x3FC5555555555555\n"                             \
-  "  %p1 = fmul double %w, %q2\n"                                             \
+#define C_MATH_HYPERBOLIC_SERIES_HEAD(name)                 \
+  "define linkonce_odr hidden double @__ada_"               \
+    name "(double %x) nounwind willreturn memory(none) {\n" \
+  "entry:\n"                                                \
+  "  %a     = call double @llvm.fabs.f64(double %x)\n"      \
+  "  %small = fcmp olt double %a, 0.35\n"                   \
+  "  br i1 %small, label %series, label %grown\n"           \
+  "\n"                                                      \
+  "series:\n"                                               \
+  "  %w  = fmul double %a, %a\n"                            \
+  "  %p7 = fmul double %w, 0x3D6AE7F3E733B81F\n"            \
+  "  %q7 = fadd double %p7, 0x3DE6124613A86D09\n"           \
+  "  %p6 = fmul double %w, %q7\n"                           \
+  "  %q6 = fadd double %p6, 0x3E5AE64567F544E4\n"           \
+  "  %p5 = fmul double %w, %q6\n"                           \
+  "  %q5 = fadd double %p5, 0x3EC71DE3A556C734\n"           \
+  "  %p4 = fmul double %w, %q5\n"                           \
+  "  %q4 = fadd double %p4, 0x3F2A01A01A01A01A\n"           \
+  "  %p3 = fmul double %w, %q4\n"                           \
+  "  %q3 = fadd double %p3, 0x3F81111111111111\n"           \
+  "  %p2 = fmul double %w, %q3\n"                           \
+  "  %q2 = fadd double %p2, 0x3FC5555555555555\n"           \
+  "  %p1 = fmul double %w, %q2\n"                           \
   "  %q1 = fadd double %p1, 1.0\n"
-#define C_MATH_HYPERBOLIC_SIGNED                                              \
-  "\n"                                                                        \
-  "signed:\n"                                                                 \
-  "  %m = phi double [ %near, %series ], [ %far, %grown ]\n"                  \
-  "  %r = call double @llvm.copysign.f64(double %m, double %x)\n"             \
-  "  ret double %r\n"                                                         \
-  "}\n"                                                                       \
+#define C_MATH_HYPERBOLIC_SIGNED                                  \
+  "\n"                                                            \
+  "signed:\n"                                                     \
+  "  %m = phi double [ %near, %series ], [ %far, %grown ]\n"      \
+  "  %r = call double @llvm.copysign.f64(double %m, double %x)\n" \
+  "  ret double %r\n"                                             \
+  "}\n"                                                           \
   "\n"
 
-const char C_Math_Sinh_Text[] =
+const Runtime_Row C_Math_Sinh_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_sinh", "double (double)",
+               "llvm.fabs.f64 __ada_math_exp llvm.copysign.f64",
   C_MATH_HYPERBOLIC_SERIES_HEAD ("sinh")
     "  %near = fmul double %a, %q1\n"
     "  br label %signed\n"
@@ -39036,20 +39372,23 @@ const char C_Math_Sinh_Text[] =
     "  %quarter = fdiv double 0.25, %half\n"
     "  %far     = fsub double %half, %quarter\n"
     "  br label %signed\n"
-  C_MATH_HYPERBOLIC_SIGNED;
+  C_MATH_HYPERBOLIC_SIGNED)
+  RUNTIME_ROWS_END };
 
-const char C_Math_Cosh_Text[] =
+const Runtime_Row C_Math_Cosh_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_cosh", "double (double)", "llvm.fabs.f64 __ada_math_exp",
     "define linkonce_odr hidden double @__ada_cosh(double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
     "  %a       = call double @llvm.fabs.f64(double %x)\n"
     "  %half    = call double @__ada_math_exp(double %a, double 0.0, i32 -1)\n"
     "  %quarter = fdiv double 0.25, %half\n"
     "  %r       = fadd double %half, %quarter\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n";
+    "  ret double %r\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Tanh_Text[] =
+const Runtime_Row C_Math_Tanh_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_tanh", "double (double)",
+               "llvm.fabs.f64 llvm.sqrt.f64 __ada_math_exp llvm.copysign.f64",
   C_MATH_HYPERBOLIC_SERIES_HEAD ("tanh")
     "  %sh   = fmul double %a, %q1\n"
     "  %sq   = fmul double %sh, %sh\n"
@@ -39067,9 +39406,12 @@ const char C_Math_Tanh_Text[] =
     "  %ratio     = fdiv double %num, %den\n"
     "  %far       = select i1 %saturated, double 1.0, double %ratio\n"
     "  br label %signed\n"
-  C_MATH_HYPERBOLIC_SIGNED;
+  C_MATH_HYPERBOLIC_SIGNED)
+  RUNTIME_ROWS_END };
 
-const char C_Math_Asinh_Text[] =
+const Runtime_Row C_Math_Asinh_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_asinh", "double (double)",
+                   "llvm.fabs.f64 llvm.sqrt.f64 __ada_math_log1p __ada_math_log llvm.copysign.f64",
     "define linkonce_odr hidden double @__ada_asinh(double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
     "  %a    = call double @llvm.fabs.f64(double %x)\n"
@@ -39097,11 +39439,12 @@ const char C_Math_Asinh_Text[] =
     "signed:\n"
     "  %m = phi double [ %vn, %near ], [ %vf, %far ]\n"
     "  %r = call double @llvm.copysign.f64(double %m, double %x)\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n";
+    "  ret double %r\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Acosh_Text[] =
+const Runtime_Row C_Math_Acosh_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_acosh", "double (double)",
+                   "llvm.sqrt.f64 __ada_math_log1p __ada_math_log",
     "define linkonce_odr hidden double @__ada_acosh(double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
     "  %huge = fcmp ogt double %x, 0x41B0000000000000\n"
@@ -39122,11 +39465,12 @@ const char C_Math_Acosh_Text[] =
   C_MATH_LOGARITHM_SUM ("%doubled", "0.0")
     "  %infinite = fcmp oeq double %x, 0x7FF0000000000000\n"
     "  %vf       = select i1 %infinite, double %x, double %ln\n"
-    "  ret double %vf\n"
-    "}\n"
-    "\n";
+    "  ret double %vf\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Atanh_Text[] =
+const Runtime_Row C_Math_Atanh_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_atanh", "double (double)",
+                   "llvm.fabs.f64 __ada_math_log1p llvm.copysign.f64",
     "define linkonce_odr hidden double @__ada_atanh(double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
     "  %a      = call double @llvm.fabs.f64(double %x)\n"
@@ -39141,41 +39485,43 @@ const char C_Math_Atanh_Text[] =
     "  %l      = call double @__ada_math_log1p(double %step)\n"
     "  %h      = fmul double %l, 0.5\n"
     "  %r      = call double @llvm.copysign.f64(double %h, double %x)\n"
-    "  ret double %r\n"
-    "}\n"
-    "\n";
+    "  ret double %r\n")
+  RUNTIME_ROWS_END };
 
-#define C_MATH_LOGARITHM_HEAD(name)                                           \
-  "define linkonce_odr hidden double @__ada_"                                 \
-    name "(double %x) nounwind willreturn memory(none) {\n"                   \
-  "entry:\n"                                                                  \
+#define C_MATH_LOGARITHM_HEAD(name)                         \
+  "define linkonce_odr hidden double @__ada_"               \
+    name "(double %x) nounwind willreturn memory(none) {\n" \
+  "entry:\n"                                                \
   C_MATH_LOGARITHM_EDGE ("%x")
 
-const char C_Math_Log_Text[] =
+const Runtime_Row C_Math_Log_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_log", "double (double)", "__ada_math_log",
   C_MATH_LOGARITHM_HEAD ("log")
   C_MATH_LOGARITHM_SUM ("%e", "0.0")
-    "  ret double %ln\n"
-    "}\n"
-    "\n";
+    "  ret double %ln\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Log2_Text[] =
+const Runtime_Row C_Math_Log2_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_log2", "double (double)", "__ada_math_log",
   C_MATH_LOGARITHM_HEAD ("log2")
     "  %part = fmul double %hi, 0x3FF71547652B82FE\n"
     "  %v    = fadd double %e, %part\n"
-    "  ret double %v\n"
-    "}\n"
-    "\n";
+    "  ret double %v\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Log10_Text[] =
+const Runtime_Row C_Math_Log10_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_log10", "double (double)", "__ada_math_log",
   C_MATH_LOGARITHM_HEAD ("log10")
     "  %whole = fmul double %e, 0x3FD34413509F79FF\n"
     "  %part  = fmul double %hi, 0x3FDBCB7B1526E50E\n"
     "  %v     = fadd double %whole, %part\n"
-    "  ret double %v\n"
-    "}\n"
-    "\n";
+    "  ret double %v\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Pow_Text[] =
+const Runtime_Row C_Math_Pow_Text[] = {
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_pow", "double (double, double)",
+                   "llvm.fabs.f64 llvm.copysign.f64 __ada_math_log __ada_math_product "
+                   "__ada_math_exp",
     "define linkonce_odr hidden double @__ada_pow(double %x"
       ", double %y) nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -39279,11 +39625,12 @@ const char C_Math_Pow_Text[] =
     "  %flip         = and i1 %xneg, %odd\n"
     "  %vn           = fneg double %v\n"
     "  %vs           = select i1 %flip, double %vn, double %v\n"
-    "  ret double %vs\n"
-    "}\n"
-    "\n";
+    "  ret double %vs\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Cbrt_Text[] =
+const Runtime_Row C_Math_Cbrt_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_cbrt", "double (double)",
+                   "llvm.fabs.f64 __ada_math_log __ada_math_exp llvm.copysign.f64",
     "define linkonce_odr hidden double @__ada_cbrt(double %x) nounwind willreturn memory(none) {\n"
     "entry:\n"
     "  %a        = call double @llvm.fabs.f64(double %x)\n"
@@ -39308,11 +39655,12 @@ const char C_Math_Cbrt_Text[] =
     "  %step   = fmul double %excess, 0x3FD5555555555555\n"
     "  %r      = fsub double %r0, %step\n"
     "  %s      = call double @llvm.copysign.f64(double %r, double %x)\n"
-    "  ret double %s\n"
-    "}\n"
-    "\n";
+    "  ret double %s\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Hypot_Text[] =
+const Runtime_Row C_Math_Hypot_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_hypot", "double (double, double)",
+                   "llvm.fabs.f64 llvm.maxnum.f64 llvm.minnum.f64 llvm.sqrt.f64",
     "define linkonce_odr hidden double @__ada_hypot(double %x"
       ", double %y) nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -39333,11 +39681,11 @@ const char C_Math_Hypot_Text[] =
     "  %finite     = select i1 %zero, double 0.0, double %scaled\n"
     "  %ordered    = select i1 %unordered, double 0x7FF8000000000000, double %finite\n"
     "  %v          = select i1 %infinite, double 0x7FF0000000000000, double %ordered\n"
-    "  ret double %v\n"
-    "}\n"
-    "\n";
+    "  ret double %v\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Scale_Text[] =
+const Runtime_Row C_Math_Scale_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_math_scale", "double (double, i32)", "",
     "define linkonce_odr hidden double @__ada_math_scale(double %v"
       ", i32 %power) nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -39354,10 +39702,11 @@ const char C_Math_Scale_Text[] =
     "  %v1     = fmul double %v, %fscale\n"
     "  %r      = fmul double %v1, %sscale\n"
     "  ret double %r\n"
-    "}\n"
-  ;
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char C_Math_Modular_Text[] =
+const Runtime_Row C_Math_Modular_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_math_modular_shift", "i64 (i64, i64, i32, i32)", "",
     "define linkonce_odr hidden i64 @__ada_math_modular_shift(i64 %x, i64 %y, i32 %distance"
       ", i32 %chunk) alwaysinline nounwind willreturn memory(none) {\n"
     "entry:\n"
@@ -39381,129 +39730,130 @@ const char C_Math_Modular_Text[] =
     "\n"
     "done:\n"
     "  ret i64 %r\n"
-    "}\n"
-  ;
+    "}\n")
+  RUNTIME_ROWS_END };
 
-#define C_MATH_INSTRUCTION_TEXT_1(name, type, suffix, operation)               \
-  "define linkonce_odr hidden " type " @__ada_" name "("                       \
-    type " %x) nounwind willreturn memory(none) {\n"                           \
-  "entry:\n"                                                                   \
-  "  %r = call " type " @llvm." operation "." suffix "(" type " %x)\n"         \
-  "  ret " type " %r\n"                                                        \
-  "}\n"                                                                        \
-  "\n"
+#define C_MATH_INSTRUCTION_TEXT_1(name, type, suffix, operation)                             \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_" name, type " (" type ")", "llvm." operation "." suffix, \
+  "define linkonce_odr hidden " type " @__ada_" name "("                                     \
+    type " %x) nounwind willreturn memory(none) {\n"                                         \
+  "entry:\n"                                                                                 \
+  "  %r = call " type " @llvm." operation "." suffix "(" type " %x)\n"                       \
+  "  ret " type " %r\n")
 #define C_MATH_INSTRUCTION_TEXT_2(name, type, suffix, operation)                    \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_" name, type " (" type ", " type ")",            \
+                   "llvm." operation "." suffix,                                    \
   "define linkonce_odr hidden " type " @__ada_" name "(" type " %x"                 \
     ", " type " %y) nounwind willreturn memory(none) {\n"                           \
   "entry:\n"                                                                        \
   "  %r = call " type " @llvm." operation "." suffix "(" type " %x, " type " %y)\n" \
-  "  ret " type " %r\n"                                                             \
-  "}\n"                                                                             \
-  "\n"
+  "  ret " type " %r\n")
 
-#define C_MATH_FMOD_BITS_F32                                                  \
-  "  %xn = bitcast float %ax to i32\n"                                        \
-  "  %yn = bitcast float %ay to i32\n"                                        \
-  "  %xb = zext i32 %xn to i64\n"                                             \
+#define C_MATH_FMOD_BITS_F32           \
+  "  %xn = bitcast float %ax to i32\n" \
+  "  %yn = bitcast float %ay to i32\n" \
+  "  %xb = zext i32 %xn to i64\n"      \
   "  %yb = zext i32 %yn to i64\n"
-#define C_MATH_FMOD_BITS_F64                                                 \
-  "  %xb = bitcast double %ax to i64\n"                                      \
+#define C_MATH_FMOD_BITS_F64            \
+  "  %xb = bitcast double %ax to i64\n" \
   "  %yb = bitcast double %ay to i64\n"
-#define C_MATH_FMOD_SIGN_F32                                                 \
-  "  %m   = fptrunc double %v to float\n"                                    \
+#define C_MATH_FMOD_SIGN_F32                                     \
+  "  %m   = fptrunc double %v to float\n"                        \
   "  %res = call float @llvm.copysign.f32(float %m, float %x)\n"
-#define C_MATH_FMOD_SIGN_F64                                                 \
+#define C_MATH_FMOD_SIGN_F64                                        \
   "  %res = call double @llvm.copysign.f64(double %v, double %x)\n"
 
-#define C_MATH_FMOD_TEXT(name, width, infinite, mantissa, implicit, exponent, \
-                         bias, chunk)                                         \
-  "define linkonce_odr hidden " C_MATH_TYPE_ ## width " @__ada_" name "("      \
-    C_MATH_TYPE_ ## width " %x, " C_MATH_TYPE_ ## width " %y) nounwind"         \
-    " willreturn memory(none) {\n"                                            \
-  "entry:\n"                                                                  \
-  "  %ax = call " C_MATH_TYPE_ ## width " @llvm.fabs." C_MATH_SUFFIX_ ## width  \
-    "(" C_MATH_TYPE_ ## width " %x)\n"                                         \
-  "  %ay = call " C_MATH_TYPE_ ## width " @llvm.fabs." C_MATH_SUFFIX_ ## width  \
-    "(" C_MATH_TYPE_ ## width " %y)\n"                                         \
-  C_MATH_FMOD_BITS_ ## width                                                  \
-  "  %xbad = icmp uge i64 %xb, " infinite "\n"                                \
-  "  %ynan = icmp ugt i64 %yb, " infinite "\n"                                \
-  "  %yzero = icmp eq i64 %yb, 0\n"                                           \
-  "  %bad0 = or i1 %xbad, %ynan\n"                                            \
-  "  %bad = or i1 %bad0, %yzero\n"                                            \
-  "  br i1 %bad, label %nan, label %finite\n"                                 \
-  "nan:\n"                                                                    \
-  "  %n0 = fmul " C_MATH_TYPE_ ## width " %x, %y\n"                            \
-  "  %n = fdiv " C_MATH_TYPE_ ## width " %n0, %n0\n"                           \
-  "  ret " C_MATH_TYPE_ ## width " %n\n"                                       \
-  "finite:\n"                                                                 \
-  "  %smaller = icmp ult i64 %xb, %yb\n"                                      \
-  "  br i1 %smaller, label %keep, label %divide\n"                            \
-  "keep:\n"                                                                   \
-  "  ret " C_MATH_TYPE_ ## width " %x\n"                                       \
-  "divide:\n"                                                                 \
-  "  %ex = lshr i64 %xb, " exponent "\n"                                      \
-  "  %ey = lshr i64 %yb, " exponent "\n"                                      \
-  "  %mx0 = and i64 %xb, " mantissa "\n"                                      \
-  "  %my0 = and i64 %yb, " mantissa "\n"                                      \
-  "  %xnormal = icmp ne i64 %ex, 0\n"                                         \
-  "  %ynormal = icmp ne i64 %ey, 0\n"                                         \
-  "  %mx1 = or i64 %mx0, " implicit "\n"                                      \
-  "  %my1 = or i64 %my0, " implicit "\n"                                      \
-  "  %mx = select i1 %xnormal, i64 %mx1, i64 %mx0\n"                          \
-  "  %my = select i1 %ynormal, i64 %my1, i64 %my0\n"                          \
-  "  %exa = select i1 %xnormal, i64 %ex, i64 1\n"                             \
-  "  %eya = select i1 %ynormal, i64 %ey, i64 1\n"                             \
-  "  %distance64 = sub i64 %exa, %eya\n"                                      \
-  "  %distance = trunc i64 %distance64 to i32\n"                              \
-  "  %r = call i64 @__ada_math_modular_shift(i64 %mx, i64 %my, i32 %distance," \
-    " i32 " chunk ")\n"                                                       \
-  "  %rd = uitofp i64 %r to double\n"                                         \
-  "  %eyi = trunc i64 %eya to i32\n"                                          \
-  "  %t = sub i32 %eyi, " bias "\n"                                           \
-  "  %v = call double @__ada_math_scale(double %rd, i32 %t)\n"                \
-  C_MATH_FMOD_SIGN_ ## width                                                  \
-  "  ret " C_MATH_TYPE_ ## width " %res\n"                                     \
-  "}\n\n"
+#define C_MATH_FMOD_TEXT(name, width, infinite, mantissa, implicit, exponent, bias, chunk)     \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_" name,                                                     \
+                   C_MATH_TYPE_ ## width " (" C_MATH_TYPE_ ## width ", " C_MATH_TYPE_ ## width \
+                   ")", "llvm.fabs." C_MATH_SUFFIX_ ## width " llvm.copysign."                 \
+                   C_MATH_SUFFIX_ ## width " __ada_math_modular_shift __ada_math_scale",       \
+  "define linkonce_odr hidden " C_MATH_TYPE_ ## width " @__ada_" name "("                      \
+    C_MATH_TYPE_ ## width " %x, " C_MATH_TYPE_ ## width " %y) nounwind"                        \
+    " willreturn memory(none) {\n"                                                             \
+  "entry:\n"                                                                                   \
+  "  %ax = call " C_MATH_TYPE_ ## width " @llvm.fabs." C_MATH_SUFFIX_ ## width                 \
+    "(" C_MATH_TYPE_ ## width " %x)\n"                                                         \
+  "  %ay = call " C_MATH_TYPE_ ## width " @llvm.fabs." C_MATH_SUFFIX_ ## width                 \
+    "(" C_MATH_TYPE_ ## width " %y)\n"                                                         \
+  C_MATH_FMOD_BITS_ ## width                                                                   \
+  "  %xbad = icmp uge i64 %xb, " infinite "\n"                                                 \
+  "  %ynan = icmp ugt i64 %yb, " infinite "\n"                                                 \
+  "  %yzero = icmp eq i64 %yb, 0\n"                                                            \
+  "  %bad0 = or i1 %xbad, %ynan\n"                                                             \
+  "  %bad = or i1 %bad0, %yzero\n"                                                             \
+  "  br i1 %bad, label %nan, label %finite\n"                                                  \
+  "nan:\n"                                                                                     \
+  "  %n0 = fmul " C_MATH_TYPE_ ## width " %x, %y\n"                                            \
+  "  %n = fdiv " C_MATH_TYPE_ ## width " %n0, %n0\n"                                           \
+  "  ret " C_MATH_TYPE_ ## width " %n\n"                                                       \
+  "finite:\n"                                                                                  \
+  "  %smaller = icmp ult i64 %xb, %yb\n"                                                       \
+  "  br i1 %smaller, label %keep, label %divide\n"                                             \
+  "keep:\n"                                                                                    \
+  "  ret " C_MATH_TYPE_ ## width " %x\n"                                                       \
+  "divide:\n"                                                                                  \
+  "  %ex = lshr i64 %xb, " exponent "\n"                                                       \
+  "  %ey = lshr i64 %yb, " exponent "\n"                                                       \
+  "  %mx0 = and i64 %xb, " mantissa "\n"                                                       \
+  "  %my0 = and i64 %yb, " mantissa "\n"                                                       \
+  "  %xnormal = icmp ne i64 %ex, 0\n"                                                          \
+  "  %ynormal = icmp ne i64 %ey, 0\n"                                                          \
+  "  %mx1 = or i64 %mx0, " implicit "\n"                                                       \
+  "  %my1 = or i64 %my0, " implicit "\n"                                                       \
+  "  %mx = select i1 %xnormal, i64 %mx1, i64 %mx0\n"                                           \
+  "  %my = select i1 %ynormal, i64 %my1, i64 %my0\n"                                           \
+  "  %exa = select i1 %xnormal, i64 %ex, i64 1\n"                                              \
+  "  %eya = select i1 %ynormal, i64 %ey, i64 1\n"                                              \
+  "  %distance64 = sub i64 %exa, %eya\n"                                                       \
+  "  %distance = trunc i64 %distance64 to i32\n"                                               \
+  "  %r = call i64 @__ada_math_modular_shift(i64 %mx, i64 %my, i32 %distance,"                 \
+    " i32 " chunk ")\n"                                                                        \
+  "  %rd = uitofp i64 %r to double\n"                                                          \
+  "  %eyi = trunc i64 %eya to i32\n"                                                           \
+  "  %t = sub i32 %eyi, " bias "\n"                                                            \
+  "  %v = call double @__ada_math_scale(double %rd, i32 %t)\n"                                 \
+  C_MATH_FMOD_SIGN_ ## width                                                                   \
+  "  ret " C_MATH_TYPE_ ## width " %res\n")
 
-const char C_Math_Fmodf_Text[] =
+const Runtime_Row C_Math_Fmodf_Text[] = {
   C_MATH_FMOD_TEXT ("fmodf", F32, "2139095040", "8388607", "8388608", "23",
-                    "150", "39");
-const char C_Math_Fmod_Text[] =
+                    "150", "39")
+  RUNTIME_ROWS_END };
+const Runtime_Row C_Math_Fmod_Text[] = {
   C_MATH_FMOD_TEXT ("fmod", F64, "9218868437227405312", "4503599627370495",
-                    "4503599627370496", "52", "1075", "10");
+                    "4503599627370496", "52", "1075", "10")
+  RUNTIME_ROWS_END };
 
-#define C_MATH_NARROW_TEXT_1(name)                                            \
-  "define linkonce_odr hidden float @__ada_"                                  \
-    name "f(float %x) nounwind willreturn memory(none) {\n"                   \
-  "entry:\n"                                                                  \
-  "  %wide   = fpext float %x to double\n"                                    \
-  "  %v      = call double @__ada_" name "(double %wide)\n"                   \
-  "  %narrow = fptrunc double %v to float\n"                                  \
-  "  ret float %narrow\n"                                                     \
-  "}\n"                                                                       \
-  "\n"
-#define C_MATH_NARROW_TEXT_2(name)                                            \
-  "define linkonce_odr hidden float @__ada_" name "f(float %x"                \
-    ", float %y) nounwind willreturn memory(none) {\n"                        \
-  "entry:\n"                                                                  \
-  "  %wide_x = fpext float %x to double\n"                                    \
-  "  %wide_y = fpext float %y to double\n"                                    \
-  "  %v      = call double @__ada_" name "(double %wide_x, double %wide_y)\n" \
-  "  %narrow = fptrunc double %v to float\n"                                  \
-  "  ret float %narrow\n"                                                     \
-  "}\n"                                                                       \
-  "\n"
+#define C_MATH_NARROW_TEXT_1(name)                                             \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_" name "f", "float (float)", "__ada_" name, \
+  "define linkonce_odr hidden float @__ada_"                                   \
+    name "f(float %x) nounwind willreturn memory(none) {\n"                    \
+  "entry:\n"                                                                   \
+  "  %wide   = fpext float %x to double\n"                                     \
+  "  %v      = call double @__ada_" name "(double %wide)\n"                    \
+  "  %narrow = fptrunc double %v to float\n"                                   \
+  "  ret float %narrow\n")
+#define C_MATH_NARROW_TEXT_2(name)                                                    \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_" name "f", "float (float, float)", "__ada_" name, \
+  "define linkonce_odr hidden float @__ada_" name "f(float %x"                        \
+    ", float %y) nounwind willreturn memory(none) {\n"                                \
+  "entry:\n"                                                                          \
+  "  %wide_x = fpext float %x to double\n"                                            \
+  "  %wide_y = fpext float %y to double\n"                                            \
+  "  %v      = call double @__ada_" name "(double %wide_x, double %wide_y)\n"         \
+  "  %narrow = fptrunc double %v to float\n"                                          \
+  "  ret float %narrow\n")
 
-#define C_MATH_CORE_LIST(_)                                                    \
-  _ (REDUCE,      C_Math_Reduce_Text)                                          \
-  _ (CIRCLE,      C_Math_Circle_Text)                                          \
-  _ (ARC,         C_Math_Arc_Text)                                             \
-  _ (EXPONENTIAL, C_Math_Exponential_Text)                                     \
-  _ (PRODUCT,     C_Math_Product_Text)                                         \
-  _ (LOGARITHM,   C_Math_Logarithm_Text)                                       \
-  _ (PLUS_ONE,    C_Math_Logarithm_Plus_One_Text)                              \
-  _ (SCALE,       C_Math_Scale_Text)                                           \
+#define C_MATH_CORE_LIST(_)                       \
+  _ (REDUCE,      C_Math_Reduce_Text)             \
+  _ (CIRCLE,      C_Math_Circle_Text)             \
+  _ (ARC,         C_Math_Arc_Text)                \
+  _ (EXPONENTIAL, C_Math_Exponential_Text)        \
+  _ (PRODUCT,     C_Math_Product_Text)            \
+  _ (LOGARITHM,   C_Math_Logarithm_Text)          \
+  _ (PLUS_ONE,    C_Math_Logarithm_Plus_One_Text) \
+  _ (SCALE,       C_Math_Scale_Text)              \
   _ (MODULAR,     C_Math_Modular_Text)
 
 enum {
@@ -39513,13 +39863,13 @@ enum {
   C_MATH_CORE_COUNT
 };
 enum {
-#define C_MATH_CORE_BIT(core, text)                                            \
+#define C_MATH_CORE_BIT(core, text)                            \
   C_MATH_CORE_ ## core = 1u << C_MATH_CORE_ ## core ## _INDEX,
   C_MATH_CORE_LIST (C_MATH_CORE_BIT)
 #undef C_MATH_CORE_BIT
 };
 
-const char *const C_Math_Cores[] = {
+const Runtime_Row *const C_Math_Cores[] = {
 #define C_MATH_CORE_TEXT(core, text) text,
   C_MATH_CORE_LIST (C_MATH_CORE_TEXT)
 #undef C_MATH_CORE_TEXT
@@ -39531,103 +39881,103 @@ _Static_assert (C_MATH_CORE_COUNT <= 32, "every core is a bit of a u32");
 #define C_MATH_CORES_MOD      (C_MATH_CORE_SCALE | C_MATH_CORE_MODULAR)
 #define C_MATH_CORES_CIRCLE   (C_MATH_CORE_REDUCE | C_MATH_CORE_CIRCLE)
 
-#define C_MATH_INSTRUCTION_LIST(_)                                             \
-  _ (sqrt,      1, sqrt)                                                       \
-  _ (fabs,      1, fabs)                                                       \
-  _ (copysign,  2, copysign)                                                   \
-  _ (floor,     1, floor)                                                      \
-  _ (ceil,      1, ceil)                                                       \
-  _ (trunc,     1, trunc)                                                      \
-  _ (round,     1, round)                                                      \
-  _ (rint,      1, rint)                                                       \
-  _ (nearbyint, 1, nearbyint)                                                  \
-  _ (fmin,      2, minnum)                                                     \
+#define C_MATH_INSTRUCTION_LIST(_) \
+  _ (sqrt,      1, sqrt)           \
+  _ (fabs,      1, fabs)           \
+  _ (copysign,  2, copysign)       \
+  _ (floor,     1, floor)          \
+  _ (ceil,      1, ceil)           \
+  _ (trunc,     1, trunc)          \
+  _ (round,     1, round)          \
+  _ (rint,      1, rint)           \
+  _ (nearbyint, 1, nearbyint)      \
+  _ (fmin,      2, minnum)         \
   _ (fmax,      2, maxnum)
 
-#define C_MATH_WIDTH_LIST(_)                                                  \
-  _ ("sinf",  F32, 1, C_MATH_CORES_CIRCLE, C_Math_Sinf_Text)                  \
-  _ ("cosf",  F32, 1, C_MATH_CORES_CIRCLE, C_Math_Cosf_Text)                  \
-  _ ("tanf",  F32, 1, C_MATH_CORES_CIRCLE, C_Math_Tanf_Text)                  \
-  _ ("sin",   F64, 1, C_MATH_CORES_CIRCLE, C_Math_Sin_Text)                   \
-  _ ("cos",   F64, 1, C_MATH_CORES_CIRCLE, C_Math_Cos_Text)                   \
-  _ ("tan",   F64, 1, C_MATH_CORES_CIRCLE, C_Math_Tan_Text)                   \
-  _ ("fmodf", F32, 2, C_MATH_CORES_MOD,    C_Math_Fmodf_Text)                 \
+#define C_MATH_WIDTH_LIST(_)                                  \
+  _ ("sinf",  F32, 1, C_MATH_CORES_CIRCLE, C_Math_Sinf_Text)  \
+  _ ("cosf",  F32, 1, C_MATH_CORES_CIRCLE, C_Math_Cosf_Text)  \
+  _ ("tanf",  F32, 1, C_MATH_CORES_CIRCLE, C_Math_Tanf_Text)  \
+  _ ("sin",   F64, 1, C_MATH_CORES_CIRCLE, C_Math_Sin_Text)   \
+  _ ("cos",   F64, 1, C_MATH_CORES_CIRCLE, C_Math_Cos_Text)   \
+  _ ("tan",   F64, 1, C_MATH_CORES_CIRCLE, C_Math_Tan_Text)   \
+  _ ("fmodf", F32, 2, C_MATH_CORES_MOD,    C_Math_Fmodf_Text) \
   _ ("fmod",  F64, 2, C_MATH_CORES_MOD,    C_Math_Fmod_Text)
 
-#define C_MATH_ROUTINE_LIST(_)                                                 \
-  _ (asin,  1, C_MATH_CORE_ARC,                     C_Math_Asin_Text)          \
-  _ (acos,  1, C_MATH_CORE_ARC,                     C_Math_Acos_Text)          \
-  _ (atan,  1, C_MATH_CORE_ARC,                     C_Math_Atan_Text)          \
-  _ (atan2, 2, C_MATH_CORE_ARC,                     C_Math_Atan2_Text)         \
-  _ (exp,   1, C_MATH_CORES_EXP,                    C_Math_Exp_Text)           \
-  _ (exp2,  1, C_MATH_CORES_EXP,                    C_Math_Exp2_Text)          \
-  _ (sinh,  1, C_MATH_CORES_EXP,                    C_Math_Sinh_Text)          \
-  _ (cosh,  1, C_MATH_CORES_EXP,                    C_Math_Cosh_Text)          \
-  _ (tanh,  1, C_MATH_CORES_EXP,                    C_Math_Tanh_Text)          \
-  _ (asinh, 1, C_MATH_CORES_PLUS_ONE,               C_Math_Asinh_Text)         \
-  _ (acosh, 1, C_MATH_CORES_PLUS_ONE,               C_Math_Acosh_Text)         \
-  _ (atanh, 1, C_MATH_CORES_PLUS_ONE,               C_Math_Atanh_Text)         \
-  _ (log,   1, C_MATH_CORES_LOG,                    C_Math_Log_Text)           \
-  _ (log2,  1, C_MATH_CORES_LOG,                    C_Math_Log2_Text)          \
-  _ (log10, 1, C_MATH_CORES_LOG,                    C_Math_Log10_Text)         \
-  _ (pow,   2, C_MATH_CORES_LOG | C_MATH_CORES_EXP, C_Math_Pow_Text)           \
-  _ (cbrt,  1, C_MATH_CORES_LOG | C_MATH_CORES_EXP, C_Math_Cbrt_Text)          \
+#define C_MATH_ROUTINE_LIST(_)                                         \
+  _ (asin,  1, C_MATH_CORE_ARC,                     C_Math_Asin_Text)  \
+  _ (acos,  1, C_MATH_CORE_ARC,                     C_Math_Acos_Text)  \
+  _ (atan,  1, C_MATH_CORE_ARC,                     C_Math_Atan_Text)  \
+  _ (atan2, 2, C_MATH_CORE_ARC,                     C_Math_Atan2_Text) \
+  _ (exp,   1, C_MATH_CORES_EXP,                    C_Math_Exp_Text)   \
+  _ (exp2,  1, C_MATH_CORES_EXP,                    C_Math_Exp2_Text)  \
+  _ (sinh,  1, C_MATH_CORES_EXP,                    C_Math_Sinh_Text)  \
+  _ (cosh,  1, C_MATH_CORES_EXP,                    C_Math_Cosh_Text)  \
+  _ (tanh,  1, C_MATH_CORES_EXP,                    C_Math_Tanh_Text)  \
+  _ (asinh, 1, C_MATH_CORES_PLUS_ONE,               C_Math_Asinh_Text) \
+  _ (acosh, 1, C_MATH_CORES_PLUS_ONE,               C_Math_Acosh_Text) \
+  _ (atanh, 1, C_MATH_CORES_PLUS_ONE,               C_Math_Atanh_Text) \
+  _ (log,   1, C_MATH_CORES_LOG,                    C_Math_Log_Text)   \
+  _ (log2,  1, C_MATH_CORES_LOG,                    C_Math_Log2_Text)  \
+  _ (log10, 1, C_MATH_CORES_LOG,                    C_Math_Log10_Text) \
+  _ (pow,   2, C_MATH_CORES_LOG | C_MATH_CORES_EXP, C_Math_Pow_Text)   \
+  _ (cbrt,  1, C_MATH_CORES_LOG | C_MATH_CORES_EXP, C_Math_Cbrt_Text)  \
   _ (hypot, 2, 0,                                   C_Math_Hypot_Text)
 
 const C_Math_Function C_Math_Functions[] = {
-#define C_MATH_INSTRUCTION_WIDTH(row_name, width, row_arity, operation)        \
-  { .name    = row_name,                                                       \
-    .wrapper = "__ada_" row_name,                                              \
-    .bits    = C_MATH_BITS_ ## width,                                          \
-    .arity   = row_arity,                                                      \
-    .text    = C_MATH_INSTRUCTION_TEXT_ ## row_arity (row_name,                \
-                 C_MATH_TYPE_ ## width, C_MATH_SUFFIX_ ## width, #operation) },
-#define C_MATH_INSTRUCTION_ROW(name, row_arity, operation)                     \
-  C_MATH_INSTRUCTION_WIDTH (#name "f", F32, row_arity, operation)              \
+#define C_MATH_INSTRUCTION_WIDTH(row_name, width, row_arity, operation)          \
+  { .name    = row_name,                                                         \
+    .wrapper = "__ada_" row_name,                                                \
+    .bits    = C_MATH_BITS_ ## width,                                            \
+    .arity   = row_arity,                                                        \
+    .text    = RUNTIME_ROWS (C_MATH_INSTRUCTION_TEXT_ ## row_arity (row_name,    \
+                 C_MATH_TYPE_ ## width, C_MATH_SUFFIX_ ## width, #operation)) },
+#define C_MATH_INSTRUCTION_ROW(name, row_arity, operation)        \
+  C_MATH_INSTRUCTION_WIDTH (#name "f", F32, row_arity, operation) \
   C_MATH_INSTRUCTION_WIDTH (#name,     F64, row_arity, operation)
   C_MATH_INSTRUCTION_LIST (C_MATH_INSTRUCTION_ROW)
 #undef C_MATH_INSTRUCTION_ROW
 #undef C_MATH_INSTRUCTION_WIDTH
-#define C_MATH_WIDTH_ROW(row_name, width, row_arity, row_cores, row_text)      \
-  { .name    = row_name,                                                       \
-    .wrapper = "__ada_" row_name,                                              \
-    .bits    = C_MATH_BITS_ ## width,                                          \
-    .arity   = row_arity,                                                      \
-    .cores   = row_cores,                                                      \
+#define C_MATH_WIDTH_ROW(row_name, width, row_arity, row_cores, row_text) \
+  { .name    = row_name,                                                  \
+    .wrapper = "__ada_" row_name,                                         \
+    .bits    = C_MATH_BITS_ ## width,                                     \
+    .arity   = row_arity,                                                 \
+    .cores   = row_cores,                                                 \
     .text    = row_text },
   C_MATH_WIDTH_LIST (C_MATH_WIDTH_ROW)
 #undef C_MATH_WIDTH_ROW
-#define C_MATH_ROUTINE_ROW(row_name, row_arity, row_cores, row_text)           \
-  { .name    = #row_name,                                                      \
-    .wrapper = "__ada_" #row_name,                                             \
-    .bits    = C_MATH_BITS_F64,                                                \
-    .arity   = row_arity,                                                      \
-    .cores   = row_cores,                                                      \
-    .text    = row_text },                                                     \
-  { .name    = #row_name "f",                                                  \
-    .wrapper = "__ada_" #row_name "f",                                         \
-    .bits    = C_MATH_BITS_F32,                                                \
-    .arity   = row_arity,                                                      \
-    .text    = C_MATH_NARROW_TEXT_ ## row_arity (#row_name),                   \
+#define C_MATH_ROUTINE_ROW(row_name, row_arity, row_cores, row_text)        \
+  { .name    = #row_name,                                                   \
+    .wrapper = "__ada_" #row_name,                                          \
+    .bits    = C_MATH_BITS_F64,                                             \
+    .arity   = row_arity,                                                   \
+    .cores   = row_cores,                                                   \
+    .text    = row_text },                                                  \
+  { .name    = #row_name "f",                                               \
+    .wrapper = "__ada_" #row_name "f",                                      \
+    .bits    = C_MATH_BITS_F32,                                             \
+    .arity   = row_arity,                                                   \
+    .text    = RUNTIME_ROWS (C_MATH_NARROW_TEXT_ ## row_arity (#row_name)), \
     .widened = #row_name },
   C_MATH_ROUTINE_LIST (C_MATH_ROUTINE_ROW)
 #undef C_MATH_ROUTINE_ROW
 };
 
-#define X86_64_UNWIND_REGS(_)                                                  \
-  _ (rbx,  3,  24,  8,  1, 1)                                                  \
-  _ (rbp,  6,  48, 16,  2, 2)                                                  \
-  _ (r12, 12,  96, 24,  4, 3)                                                  \
-  _ (r13, 13, 104, 32,  8, 4)                                                  \
-  _ (r14, 14, 112, 40, 16, 5)                                                  \
+#define X86_64_UNWIND_REGS(_) \
+  _ (rbx,  3,  24,  8,  1, 1) \
+  _ (rbp,  6,  48, 16,  2, 2) \
+  _ (r12, 12,  96, 24,  4, 3) \
+  _ (r13, 13, 104, 32,  8, 4) \
+  _ (r14, 14, 112, 40, 16, 5) \
   _ (r15, 15, 120, 48, 32, 6)
 
-#define X86_64_UNWIND_SAVE(reg, num, ctx, blk, bit, lab)                       \
+#define X86_64_UNWIND_SAVE(reg, num, ctx, blk, bit, lab) \
   "movq %" #reg ", " #ctx "(%rdi)\\0A\\09"
-#define X86_64_UNWIND_RESTORE(reg, num, ctx, blk, bit, lab)                    \
+#define X86_64_UNWIND_RESTORE(reg, num, ctx, blk, bit, lab) \
   "movq " #ctx "(%rdi), %" #reg "\\0A\\09"
-#define X86_64_UNWIND_LEAP(reg, num, ctx, blk, bit, lab)                       \
-  "testb $$" #bit ", %al\\0A\\09je " #lab "f\\0A\\09movq " #blk "(%rdi), %"    \
+#define X86_64_UNWIND_LEAP(reg, num, ctx, blk, bit, lab)                    \
+  "testb $$" #bit ", %al\\0A\\09je " #lab "f\\0A\\09movq " #blk "(%rdi), %" \
     #reg "\\0A" #lab ":\\0A\\09"
 #define X86_64_UNWIND_DWARF(reg, num, ctx, blk, bit, lab) "i64 " #num ", "
 
@@ -39646,17 +39996,19 @@ const C_Math_Function C_Math_Functions[] = {
 #endif
 #define PURE_PLATFORM_ROW_UCRT(text)
 #define PURE_PLATFORM_ROW_POSIX(text)
-#define PURE_PLATFORM_DECLARATION(platform, text)                              \
-  PURE_PLATFORM_ROW_ ## platform (text "\n")
+#define PURE_PLATFORM_DECLARATION(platform, name, before, after)                          \
+  PURE_PLATFORM_ROW_ ## platform (RUNTIME_DECLARATION (name, before "@" name after "\n"))
 
 #define PURE_ROUNDING_TEXT(type, suffix, name, integral)                                   \
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "trunc" name, type " (" type ")",                       \
+                   "llvm.fabs." suffix " llvm.copysign." suffix,                           \
   "define " type " @trunc" name "(" type " %x) nounwind willreturn memory(none) {\n"       \
   "entry:\n"                                                                               \
   PURE_ROUNDING_WHOLE (type, suffix, integral)                                             \
   "  %r = select i1 %fractional, " type " %t, " type " %x\n"                               \
-  "  ret " type " %r\n"                                                                    \
-  "}\n"                                                                                    \
-  "\n"                                                                                     \
+  "  ret " type " %r\n")                                                                   \
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "floor" name, type " (" type ")",                       \
+                   "llvm.fabs." suffix " llvm.copysign." suffix,                           \
   "define " type " @floor" name "(" type " %x) nounwind willreturn memory(none) {\n"       \
   "entry:\n"                                                                               \
   PURE_ROUNDING_WHOLE (type, suffix, integral)                                             \
@@ -39664,9 +40016,9 @@ const C_Math_Function C_Math_Functions[] = {
   "  %less = fsub " type " %t, 1.0\n"                                                      \
   "  %f    = select i1 %over, " type " %less, " type " %t\n"                               \
   "  %r    = select i1 %fractional, " type " %f, " type " %x\n"                            \
-  "  ret " type " %r\n"                                                                    \
-  "}\n"                                                                                    \
-  "\n"                                                                                     \
+  "  ret " type " %r\n")                                                                   \
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "ceil" name, type " (" type ")",                        \
+                   "llvm.fabs." suffix " llvm.copysign." suffix,                           \
   "define " type " @ceil" name "(" type " %x) nounwind willreturn memory(none) {\n"        \
   "entry:\n"                                                                               \
   PURE_ROUNDING_WHOLE (type, suffix, integral)                                             \
@@ -39674,9 +40026,9 @@ const C_Math_Function C_Math_Functions[] = {
   "  %more  = fadd " type " %t, 1.0\n"                                                     \
   "  %c     = select i1 %under, " type " %more, " type " %t\n"                             \
   "  %r     = select i1 %fractional, " type " %c, " type " %x\n"                           \
-  "  ret " type " %r\n"                                                                    \
-  "}\n"                                                                                    \
-  "\n"                                                                                     \
+  "  ret " type " %r\n")                                                                   \
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "round" name, type " (" type ")",                       \
+                   "llvm.fabs." suffix " llvm.copysign." suffix,                           \
   "define " type " @round" name "(" type " %x) nounwind willreturn memory(none) {\n"       \
   "entry:\n"                                                                               \
   PURE_ROUNDING_WHOLE (type, suffix, integral)                                             \
@@ -39687,9 +40039,9 @@ const C_Math_Function C_Math_Functions[] = {
   "  %further = fadd " type " %t, %unit\n"                                                 \
   "  %n       = select i1 %away, " type " %further, " type " %t\n"                         \
   "  %r       = select i1 %fractional, " type " %n, " type " %x\n"                         \
-  "  ret " type " %r\n"                                                                    \
-  "}\n"                                                                                    \
-  "\n"                                                                                     \
+  "  ret " type " %r\n")                                                                   \
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "rint" name, type " (" type ")",                        \
+                   "llvm.fabs." suffix " llvm.copysign." suffix,                           \
   "define " type " @rint" name "(" type " %x) nounwind willreturn memory(none) {\n"        \
   "entry:\n"                                                                               \
   "  %a          = call " type " @llvm.fabs." suffix "(" type " %x)\n"                     \
@@ -39698,64 +40050,67 @@ const C_Math_Function C_Math_Functions[] = {
   "  %even       = fsub " type " %up, " integral "\n"                                      \
   "  %n          = call " type " @llvm.copysign." suffix "(" type " %even, " type " %x)\n" \
   "  %r          = select i1 %fractional, " type " %n, " type " %x\n"                      \
-  "  ret " type " %r\n"                                                                    \
-  "}\n"                                                                                    \
-  "\n"                                                                                     \
+  "  ret " type " %r\n")                                                                   \
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "nearbyint" name, type " (" type ")", "rint" name,      \
   "define " type " @nearbyint" name "(" type " %x) nounwind willreturn memory(none) {\n"   \
   "entry:\n"                                                                               \
   "  %r = call " type " @rint" name "(" type " %x)\n"                                      \
-  "  ret " type " %r\n"                                                                    \
-  "}\n"                                                                                    \
-  "\n"
-#define PURE_ROUNDING_WHOLE(type, suffix, integral)                           \
-  "  %a = call " type " @llvm.fabs." suffix "(" type " %x)\n"                 \
-  "  %fractional = fcmp olt " type " %a, " integral "\n"                      \
-  "  %i = fptosi " type " %x to i64\n"                                        \
-  "  %w = sitofp i64 %i to " type "\n"                                        \
+  "  ret " type " %r\n")
+#define PURE_ROUNDING_WHOLE(type, suffix, integral)                            \
+  "  %a = call " type " @llvm.fabs." suffix "(" type " %x)\n"                  \
+  "  %fractional = fcmp olt " type " %a, " integral "\n"                       \
+  "  %i = fptosi " type " %x to i64\n"                                         \
+  "  %w = sitofp i64 %i to " type "\n"                                         \
   "  %t = call " type " @llvm.copysign." suffix "(" type " %w, " type " %x)\n"
 
-const char Pure_Rounding_Text[] =
+const Runtime_Row Pure_Rounding_Text[] = {
   PURE_ROUNDING_TEXT ("float", "f32", "f", "0x4160000000000000")
-  PURE_ROUNDING_TEXT ("double", "f64", "", "0x4330000000000000");
+  PURE_ROUNDING_TEXT ("double", "f64", "", "0x4330000000000000")
+  RUNTIME_ROWS_END };
 
-#define PURE_COPY_FORWARD(result)                                              \
-    "  %_" #result " = call { ptr, ptr, i64 } asm sideeffect \"rep movsb\""    \
+#define PURE_COPY_FORWARD(result)                                            \
+    "  %_" #result " = call { ptr, ptr, i64 } asm sideeffect \"rep movsb\""  \
       ", \"={rdi},={rsi},={rcx},0,1,2,~{memory}\"(ptr %d, ptr %s, i64 %n)\n"
-#define PURE_FILL_PAIR(bytes, bits)                                            \
-    "  store i" #bits " %w" #bits ", ptr %d, align 1\n"                        \
-    "  %o" #bytes " = sub i64 %n, " #bytes "\n"                                \
-    "  %d" #bytes " = getelementptr i8, ptr %d, i64 %o" #bytes "\n"            \
-    "  store i" #bits " %w" #bits ", ptr %d" #bytes ", align 1\n"              \
-    "  ret ptr %d\n"                                                           \
+#define PURE_FILL_PAIR(bytes, bits)                                 \
+    "  store i" #bits " %w" #bits ", ptr %d, align 1\n"             \
+    "  %o" #bytes " = sub i64 %n, " #bytes "\n"                     \
+    "  %d" #bytes " = getelementptr i8, ptr %d, i64 %o" #bytes "\n" \
+    "  store i" #bits " %w" #bits ", ptr %d" #bytes ", align 1\n"   \
+    "  ret ptr %d\n"                                                \
     "\n"
-#define PURE_COPY_PAIR(bytes, bits)                                            \
-    "w" #bytes ":\n"                                                           \
-    "  %a" #bytes " = load i" #bits ", ptr %s, align 1\n"                      \
-    "  %o" #bytes " = sub i64 %n, " #bytes "\n"                                \
-    "  %s" #bytes " = getelementptr i8, ptr %s, i64 %o" #bytes "\n"            \
-    "  %b" #bytes " = load i" #bits ", ptr %s" #bytes ", align 1\n"            \
-    "  store i" #bits " %a" #bytes ", ptr %d, align 1\n"                       \
-    "  %d" #bytes " = getelementptr i8, ptr %d, i64 %o" #bytes "\n"            \
-    "  store i" #bits " %b" #bytes ", ptr %d" #bytes ", align 1\n"             \
-    "  ret void\n"                                                             \
+#define PURE_COPY_PAIR(bytes, bits)                                 \
+    "w" #bytes ":\n"                                                \
+    "  %a" #bytes " = load i" #bits ", ptr %s, align 1\n"           \
+    "  %o" #bytes " = sub i64 %n, " #bytes "\n"                     \
+    "  %s" #bytes " = getelementptr i8, ptr %s, i64 %o" #bytes "\n" \
+    "  %b" #bytes " = load i" #bits ", ptr %s" #bytes ", align 1\n" \
+    "  store i" #bits " %a" #bytes ", ptr %d, align 1\n"            \
+    "  %d" #bytes " = getelementptr i8, ptr %d, i64 %o" #bytes "\n" \
+    "  store i" #bits " %b" #bytes ", ptr %d" #bytes ", align 1\n"  \
+    "  ret void\n"                                                  \
     "\n"
-#define PURE_COPY_TEST(bytes, wider)                                           \
-    "le" #wider ":\n"                                                          \
-    "  %ge" #bytes " = icmp uge i64 %n, " #bytes "\n"                          \
-    "  br i1 %ge" #bytes ", label %w" #bytes ", label %le" #bytes "\n"         \
+#define PURE_COPY_TEST(bytes, wider)                                   \
+    "le" #wider ":\n"                                                  \
+    "  %ge" #bytes " = icmp uge i64 %n, " #bytes "\n"                  \
+    "  br i1 %ge" #bytes ", label %w" #bytes ", label %le" #bytes "\n" \
     "\n"
 
-const char Pure_Heap_Text[] =
+const Runtime_Row Pure_Heap_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_heap_lock", "i32", "",
     "; The heap: blocks of 16 bytes and up in size classes, carved from large\n"
     "; mappings and kept on a free list per class once freed. Anything bigger\n"
     "; than the largest class gets a mapping of its own. Every block has a\n"
     "; two-word header before it: its class, or -1 and its mapping's size, or\n"
     "; -2 and the block it was cut from.\n"
-    "@__ada_heap_lock = internal global i32 0, align 4\n"
-    "@__ada_heap_lists = internal global [64 x ptr] zeroinitializer, align 8\n"
-    "@__ada_heap_cursor = internal global i64 0, align 8\n"
+    "@__ada_heap_lock = internal global i32 0, align 4\n")
+  RUNTIME_ROW (OBJECT, "__ada_heap_lists", "[64 x ptr]", "",
+    "@__ada_heap_lists = internal global [64 x ptr] zeroinitializer, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_heap_cursor", "i64", "",
+    "@__ada_heap_cursor = internal global i64 0, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_heap_limit", "i64", "",
     "@__ada_heap_limit = internal global i64 0, align 8\n"
-    "\n"
+    "\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_heap_class", "i64 (i64)", "",
     "; The size class of a request: multiples of 16 up to 256, then four steps\n"
     "; per doubling up to 64 KiB, and -1 beyond that.\n"
     "define internal i64 @__ada_heap_class(i64 %n) nounwind willreturn memory(none) {\n"
@@ -39799,10 +40154,9 @@ const char Pure_Heap_Text[] =
     "  %o4        = shl i64 %octave, 2\n"
     "  %k         = add i64 %o4, %step\n"
     "  %k16       = add i64 %k, 16\n"
-    "  ret i64 %k16\n"
-    "}\n"
-    "\n"
-    "define internal i64 @__ada_heap_class_size(i64 %c) nounwind willreturn memory(none) {\n"
+    "  ret i64 %k16\n")
+  RUNTIME_DEFINED (LOCAL_ROUTINE, "i64", "__ada_heap_class_size", ("i64", "%c"),
+                   " nounwind willreturn memory(none)", "",
     "entry:\n"
     "  %small = icmp ult i64 %c, 16\n"
     "  br i1 %small, label %sixteenths, label %stepped\n"
@@ -39823,15 +40177,15 @@ const char Pure_Heap_Text[] =
     "  %s1      = add i64 %step, 1\n"
     "  %extra   = mul i64 %s1, %quarter\n"
     "  %size    = add i64 %base, %extra\n"
-    "  ret i64 %size\n"
-    "}\n"
-    "\n"
+    "  ret i64 %size\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "malloc", "ptr (i64)", "__ada_malloc",
     "define noalias ptr @malloc(i64 %n) nounwind {\n"
     "entry:\n"
     "  %p = call ptr @__ada_malloc(i64 %n)\n"
-    "  ret ptr %p\n"
-    "}\n"
-    "\n"
+    "  ret ptr %p\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "__ada_malloc", "ptr (i64)",
+                   "__ada_heap_class __ada_map __ada_word_lock __ada_heap_lock __ada_heap_lists "
+                   "__ada_word_unlock __ada_heap_class_size __ada_heap_cursor __ada_heap_limit",
     "define noalias ptr @__ada_malloc(i64 %n) nounwind {\n"
     "entry:\n"
     "  %class = call i64 @__ada_heap_class(i64 %n)\n"
@@ -39902,10 +40256,10 @@ const char Pure_Heap_Text[] =
     "  ret ptr %block\n"
     "\n"
     "none:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n"
-    "define void @free(ptr %block) nounwind {\n"
+    "  ret ptr null\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "void", "free", ("ptr", "%block"), " nounwind",
+                   "__ada_unmap __ada_word_lock __ada_heap_lock __ada_heap_lists "
+                   "__ada_word_unlock",
     "entry:\n"
     "  %null = icmp eq ptr %block, null\n"
     "  br i1 %null, label %out, label %look\n"
@@ -39942,9 +40296,8 @@ const char Pure_Heap_Text[] =
     "  br label %out\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "calloc", "ptr (i64, i64)", "__ada_malloc memset",
     "define noalias ptr @calloc(i64 %count, i64 %size) nounwind {\n"
     "entry:\n"
     "  %wide_count = zext i64 %count to i128\n"
@@ -39965,9 +40318,8 @@ const char Pure_Heap_Text[] =
     "  ret ptr %p\n"
     "\n"
     "none:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n"
+    "  ret ptr null\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "aligned_alloc", "ptr (i64, i64)", "__ada_malloc",
     "define noalias ptr @aligned_alloc(i64 %align, i64 %n) nounwind {\n"
     "entry:\n"
     "  %plain = icmp ule i64 %align, 16\n"
@@ -39999,9 +40351,8 @@ const char Pure_Heap_Text[] =
     "  ret ptr %block\n"
     "\n"
     "none:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n"
+    "  ret ptr null\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "memcpy", "ptr (ptr, ptr, i64)", "__ada_copy_short",
     "; The memory leaf functions. \"no-builtins\" stops the optimiser from\n"
     "; turning their loops back into calls to themselves.\n"
     "; The shape of a copy for each size: up to sixteen bytes as two\n"
@@ -40044,9 +40395,8 @@ const char Pure_Heap_Text[] =
     "  %tv = load i128, ptr %ts, align 1\n"
     "  %td = getelementptr i8, ptr %d, i64 %last\n"
     "  store i128 %tv, ptr %td, align 1\n"
-    "  ret ptr %d\n"
-    "}\n"
-    "\n"
+    "  ret ptr %d\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_copy_short", "void (ptr, ptr, i64)", "",
     "; Up to 32 bytes, doing every load before any store, so the regions may\n"
     "; overlap.\n"
     "define internal void @__ada_copy_short(ptr %d, ptr %s"
@@ -40069,9 +40419,8 @@ const char Pure_Heap_Text[] =
     "  ret void\n"
     "\n"
     "none:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "memmove", "ptr (ptr, ptr, i64)", "__ada_copy_short",
     "define ptr @memmove(ptr %d, ptr %s, i64 %n) nounwind \"no-builtins\" {\n"
     "entry:\n"
     "  %small = icmp ule i64 %n, 32\n"
@@ -40098,9 +40447,8 @@ const char Pure_Heap_Text[] =
     "  %sl   = getelementptr i8, ptr %s, i64 %last\n"
     "  %_b   = call { ptr, ptr, i64 } asm sideeffect \"std\\0A\\09rep movsb\\0A\\09cld\""
       ", \"={rdi},={rsi},={rcx},0,1,2,~{memory},~{dirflag},~{flags}\"(ptr %dl, ptr %sl, i64 %n)\n"
-    "  ret ptr %d\n"
-    "}\n"
-    "\n"
+    "  ret ptr %d\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "memset", "ptr (ptr, i32, i64)", "",
     "define ptr @memset(ptr %d, i32 %c, i64 %n) nounwind \"no-builtins\" {\n"
     "entry:\n"
     "  %byte  = trunc i32 %c to i8\n"
@@ -40148,9 +40496,8 @@ const char Pure_Heap_Text[] =
     "  br label %bytes\n"
     "\n"
     "out:\n"
-    "  ret ptr %d\n"
-    "}\n"
-    "\n"
+    "  ret ptr %d\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "bcmp", "i32 (ptr, ptr, i64)", "memcmp",
     "; Equality only: sixteen bytes at a time, with the last piece overlapping.\n"
     "define i32 @bcmp(ptr %a, ptr %b, i64 %n) nounwind \"no-builtins\" {\n"
     "entry:\n"
@@ -40185,9 +40532,8 @@ const char Pure_Heap_Text[] =
     "  ret i32 1\n"
     "\n"
     "equal:\n"
-    "  ret i32 0\n"
-    "}\n"
-    "\n"
+    "  ret i32 0\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "memcmp", "i32 (ptr, ptr, i64)", "",
     "define i32 @memcmp(ptr %a, ptr %b, i64 %n) nounwind \"no-builtins\" {\n"
     "entry:\n"
     "  br label %blocks\n"
@@ -40230,9 +40576,8 @@ const char Pure_Heap_Text[] =
     "  ret i32 %dd\n"
     "\n"
     "equal:\n"
-    "  ret i32 0\n"
-    "}\n"
-    "\n"
+    "  ret i32 0\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "memchr", "ptr (ptr, i32, i64)", "",
     "define ptr @memchr(ptr %s, i32 %c, i64 %n) nounwind \"no-builtins\" {\n"
     "entry:\n"
     "  %b = trunc i32 %c to i8\n"
@@ -40257,9 +40602,8 @@ const char Pure_Heap_Text[] =
     "  ret ptr %p\n"
     "\n"
     "none:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n"
+    "  ret ptr null\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "strlen", "i64 (ptr)", "",
     "define i64 @strlen(ptr %s) nounwind \"no-builtins\" {\n"
     "entry:\n"
     "  br label %scan\n"
@@ -40273,17 +40617,17 @@ const char Pure_Heap_Text[] =
     "  br i1 %more, label %scan, label %done\n"
     "\n"
     "done:\n"
-    "  ret i64 %i\n"
-    "}\n"
-    "\n";
+    "  ret i64 %i\n")
+  RUNTIME_ROWS_END };
 #undef PURE_COPY_TEST
 #undef PURE_COPY_PAIR
 #undef PURE_FILL_PAIR
 #undef PURE_COPY_FORWARD
 
 #ifdef __linux__
-const char Pure_Platform_Text[] =
+const Runtime_Row Pure_Platform_Text[] = {
   EXTERNAL_DECLARATION_LIST (PURE_PLATFORM_DECLARATION)
+  RUNTIME_ROW (OBJECT, "__ada_tls_image", "ptr", "",
     "; The platform for a program that links no C library: the process entry,\n"
     "; thread-local storage, threads, the heap, the memory leaf functions and\n"
     "; exit, using only the kernel's system calls.\n"
@@ -40291,23 +40635,30 @@ const char Pure_Platform_Text[] =
     "; The thread-local image that the program's PT_TLS describes: where its\n"
     "; initialised part is, its sizes, and how far below the thread pointer the\n"
     "; block begins.\n"
-    "@__ada_tls_image = internal global ptr null, align 8\n"
-    "@__ada_tls_file_size = internal global i64 0, align 8\n"
-    "@__ada_tls_memory_size = internal global i64 0, align 8\n"
-    "@__ada_tls_align = internal global i64 16, align 8\n"
-    "@__ada_tls_offset = internal global i64 0, align 8\n"
-    "@__ada_frame_table = internal global ptr null, align 8\n"
-    "@__ada_default_stack = internal global i64 0, align 8\n"
+    "@__ada_tls_image = internal global ptr null, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_tls_file_size", "i64", "",
+    "@__ada_tls_file_size = internal global i64 0, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_tls_memory_size", "i64", "",
+    "@__ada_tls_memory_size = internal global i64 0, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_tls_align", "i64", "",
+    "@__ada_tls_align = internal global i64 16, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_tls_offset", "i64", "",
+    "@__ada_tls_offset = internal global i64 0, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_frame_table", "ptr", "",
+    "@__ada_frame_table = internal global ptr null, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_default_stack", "i64", "",
+    "@__ada_default_stack = internal global i64 0, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_environment", "ptr", "",
     "@__ada_environment = internal global ptr null, align 8\n"
-    "\n"
+    "\n")
+  RUNTIME_ROW (STRONG_OBJECT, "llvm.used", "[1 x ptr]", "__ada_start",
     "@llvm.used = appending global [1 x ptr] [ptr @__ada_start], section \"llvm.metadata\"\n"
-    "\n"
-    "define void @_start() naked noinline noreturn nounwind {\n"
+    "\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "void", "_start", (), " naked noinline noreturn nounwind", "",
     "  call void asm sideeffect \"xorl %ebp, %ebp\\0A\\09movq %rsp, %rdi\\0A\\09andq $$-16, "
       "%rsp\\0A\\09callq __ada_start\\0A\\09hlt\", \"~{memory}\"()\n"
-    "  unreachable\n"
-    "}\n"
-    "\n"
+    "  unreachable\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "getenv", "ptr (ptr)", "strlen __ada_environment memcmp",
     "; Search the environment the kernel left above the arguments, the way the\n"
     "; C library does: a name, then the = sign, then the value.\n"
     "define ptr @getenv(ptr %name) nounwind \"no-builtins\" {\n"
@@ -40345,10 +40696,11 @@ const char Pure_Platform_Text[] =
     "  ret ptr %value\n"
     "\n"
     "none:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n"
-    "define void @__ada_start(ptr %sp) noreturn nounwind {\n"
+    "  ret ptr null\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "void", "__ada_start", ("ptr", "%sp"), " noreturn nounwind",
+                   "__ada_environment __ada_find_vdso __ada_read_program_headers __ada_tls_block "
+                   "__ada_sys_arch_prctl __ada_run_array __init_array_start __init_array_end "
+                   "main exit",
     "entry:\n"
     "  %argc64      = load i64, ptr %sp\n"
     "  %argc        = trunc i64 %argc64 to i32\n"
@@ -40364,9 +40716,8 @@ const char Pure_Platform_Text[] =
     "  call void @__ada_run_array(ptr @__init_array_start, ptr @__init_array_end, i1 false)\n"
     "  %code = call i32 @main(i32 %argc, ptr %argv)\n"
     "  call void @exit(i32 %code)\n"
-    "  unreachable\n"
-    "}\n"
-    "\n"
+    "  unreachable\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_run_array", "void (ptr, ptr, i1)", "",
     "; Call the functions an init or fini array lists, in order or backwards.\n"
     "define internal void @__ada_run_array(ptr %first, ptr %last, i1 %backwards) nounwind {\n"
     "entry:\n"
@@ -40399,21 +40750,21 @@ const char Pure_Platform_Text[] =
     "  br label %down\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define void @exit(i32 %code) noreturn nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "void", "exit", ("i32", "%code"), " noreturn nounwind",
+                   "__ada_run_array __fini_array_start __fini_array_end __ada_sys_exit_group",
     "  call void @__ada_run_array(ptr @__fini_array_start, ptr @__fini_array_end, i1 true)\n"
     "  %c  = sext i32 %code to i64\n"
     "  %_x = call i64 @__ada_sys_exit_group(i64 %c, i64 0, i64 0, i64 0, i64 0, i64 0)\n"
-    "  unreachable\n"
-    "}\n"
-    "\n"
+    "  unreachable\n")
+  RUNTIME_ROW (OBJECT, "__ada_vdso_clock_gettime", "ptr", "",
     "; Find the kernel's vDSO the same way the C library does. The auxiliary\n"
     "; vector after the environment points to its ELF image, whose dynamic\n"
     "; symbols include __vdso_clock_gettime.\n"
-    "@__ada_vdso_clock_gettime = internal global ptr null, align 8\n"
-    "@__ada_vdso_clock_name = internal constant [21 x i8] c\"__vdso_clock_gettime\\00\"\n"
+    "@__ada_vdso_clock_gettime = internal global ptr null, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_vdso_clock_name", "[21 x i8]", "",
+    "@__ada_vdso_clock_name = internal constant [21 x i8] c\"__vdso_clock_gettime\\00\"\n")
+  RUNTIME_ROW (LOCAL_ROUTINE, "__ada_vdso_name_is", "i1 (ptr)", "__ada_vdso_clock_name",
     "define internal i1 @__ada_vdso_name_is(ptr %name) nounwind {\n"
     "entry:\n"
     "  br label %scan\n"
@@ -40437,8 +40788,9 @@ const char Pure_Platform_Text[] =
     "\n"
     "no:\n"
     "  ret i1 false\n"
-    "}\n"
-    "define internal void @__ada_find_vdso(ptr %environment) nounwind {\n"
+    "}\n")
+  RUNTIME_DEFINED (LOCAL_ROUTINE, "void", "__ada_find_vdso", ("ptr", "%environment"),
+                   " nounwind", "__ada_vdso_name_is __ada_vdso_clock_gettime",
     "entry:\n"
     "  br label %environment_scan\n"
     "\n"
@@ -40577,9 +40929,9 @@ const char Pure_Platform_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "clock_gettime", "i32 (i32, ptr)",
+                   "__ada_vdso_clock_gettime __ada_sys_clock_gettime",
     "; The clocks the C library reads: through the vDSO if the kernel provides\n"
     "; one, otherwise by the system call.\n"
     "define i32 @clock_gettime(i32 %clock, ptr %ts) nounwind {\n"
@@ -40597,9 +40949,11 @@ const char Pure_Platform_Text[] =
     "  %tsi    = ptrtoint ptr %ts to i64\n"
     "  %r = call i64 @__ada_sys_clock_gettime(i64 %which, i64 %tsi, i64 0, i64 0, i64 0, i64 0)\n"
     "  %result = trunc i64 %r to i32\n"
-    "  ret i32 %result\n"
-    "}\n"
-    "\n"
+    "  ret i32 %result\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_read_program_headers", "void ()",
+                   "__ehdr_start __ada_program_address __ada_tls_image __ada_tls_file_size "
+                   "__ada_tls_memory_size __ada_tls_align __ada_tls_offset __ada_frame_table "
+                   "__ada_sys_prlimit64 __ada_default_stack",
     "; The program's own headers, found through the ELF header the linker puts\n"
     "; at the start of the image: PT_TLS for thread-local storage, and\n"
     "; PT_GNU_EH_FRAME for the frame table the unwinder searches.\n"
@@ -40676,9 +41030,8 @@ const char Pure_Platform_Text[] =
     "  %sane   = and i1 %usable, %floor\n"
     "  %chosen = select i1 %sane, i64 %cur, i64 8388608\n"
     "  store i64 %chosen, ptr @__ada_default_stack\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_program_address", "ptr (i64)", "__ehdr_start",
     "; A static program isn't relocated, but a position-independent one is. The\n"
     "; ELF header's actual address minus its link address (zero, for the first\n"
     "; byte of the image) gives the displacement.\n"
@@ -40722,9 +41075,10 @@ const char Pure_Platform_Text[] =
     "\n"
     "unmoved:\n"
     "  %u = inttoptr i64 %vaddr to ptr\n"
-    "  ret ptr %u\n"
-    "}\n"
-    "\n"
+    "  ret ptr %u\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_tls_block", "ptr (ptr)",
+                   "__ada_tls_offset __ada_tls_align __ada_map __ada_tls_image "
+                   "__ada_tls_file_size memcpy",
     "; Build a thread's block of thread-local storage: its image copied in and\n"
     "; the rest zeroed, with the thread control block above it whose first word\n"
     "; points to itself. %room is where to build it, or null for fresh memory.\n"
@@ -40763,24 +41117,24 @@ const char Pure_Platform_Text[] =
     "\n"
     "self:\n"
     "  store ptr %tp, ptr %tp\n"
-    "  ret ptr %tp\n"
-    "}\n"
-    "\n"
+    "  ret ptr %tp\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_map", "ptr (i64)", "__ada_sys_mmap",
     "; Anonymous private memory from the kernel, or null.\n"
     "define internal ptr @__ada_map(i64 %bytes) nounwind {\n"
     "  %r   = call i64 @__ada_sys_mmap(i64 0, i64 %bytes, i64 3, i64 34, i64 -1, i64 0)\n"
     "  %bad = icmp ugt i64 %r, -4096\n"
     "  %ri  = select i1 %bad, i64 0, i64 %r\n"
     "  %p   = inttoptr i64 %ri to ptr\n"
-    "  ret ptr %p\n"
-    "}\n"
-    "\n"
-    "define internal void @__ada_unmap(ptr %p, i64 %bytes) nounwind {\n"
+    "  ret ptr %p\n")
+  RUNTIME_DEFINED (LOCAL_ROUTINE, "void", "__ada_unmap", ("ptr", "%p", "i64", "%bytes"),
+                   " nounwind", "__ada_sys_munmap",
     "  %pi = ptrtoint ptr %p to i64\n"
     "  %_u = call i64 @__ada_sys_munmap(i64 %pi, i64 %bytes, i64 0, i64 0, i64 0, i64 0)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "__ada_rt_thread_spawn", "i32 (ptr, ptr, i64)",
+                   "__ada_default_stack __ada_tls_offset __ada_tls_align __ada_map "
+                   "__ada_sys_mprotect __ada_tls_block __ada_task_wrapper __ada_clone "
+                   "__ada_sys_munmap",
     "; Tasks are threads the program creates itself. One mapping holds a guard\n"
     "; page, the stack, the thread-local block with its control block, and the\n"
     "; record the parent joins on.\n"
@@ -40834,9 +41188,8 @@ const char Pure_Platform_Text[] =
     "  ret i32 0\n"
     "\n"
     "refuse:\n"
-    "  ret i32 1\n"
-    "}\n"
-    "\n"
+    "  ret i32 1\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_clone", "i64 (i64, ptr, ptr, ptr, ptr)", "",
     "; The child starts on its own stack with the body and its argument on top,\n"
     "; runs the body, and ends without touching the stack again.\n"
     "define internal i64 @__ada_clone(i64 %flags, ptr %stack, ptr %parent_tid, ptr %child_tid"
@@ -40847,15 +41200,13 @@ const char Pure_Platform_Text[] =
     "%ebp\\0A\\09popq %rax\\0A\\09popq %rdi\\0A\\09callq *%rax\\0A\\09xorl %edi, %edi\\0A\\09movl "
     "$$60, %eax\\0A\\09syscall\\0A\\09hlt\\0A1:\\0A\\09.cfi_restore_state\\0A\\09retq\", "
     "\"~{memory}\"()\n"
-    "  unreachable\n"
-    "}\n"
-    "\n"
-    "define void @__ada_rt_thread_settle(ptr %record) nounwind {\n"
+    "  unreachable\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "void", "__ada_rt_thread_settle", ("ptr", "%record"),
+                   " nounwind", "",
     "entry:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define void @__ada_rt_thread_join(ptr %record) nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "void", "__ada_rt_thread_join", ("ptr", "%record"),
+                   " nounwind", "__ada_sys_futex __ada_sys_munmap",
     "entry:\n"
     "  %ri = ptrtoint ptr %record to i64\n"
     "  br label %wait\n"
@@ -40877,9 +41228,8 @@ const char Pure_Platform_Text[] =
     "  %total = load i64, ptr %sizep\n"
     "  %mi    = ptrtoint ptr %mem to i64\n"
     "  %_u    = call i64 @__ada_sys_munmap(i64 %mi, i64 %total, i64 0, i64 0, i64 0, i64 0)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_PROSE (
     "; The unwinder. The frame table the linker builds (.eh_frame_hdr) is\n"
     "; searched for each frame's description, whose call frame instructions\n"
     "; say where its caller's registers were saved. A context is 24 words: the\n"
@@ -40889,9 +41239,11 @@ const char Pure_Platform_Text[] =
     "; of the arguments its call pushed, which a landing pad expects popped.\n"
     "\n"
     "; Read a value in one of DWARF's pointer encodings at *%cursor and advance\n"
-    "; it. %base is used for the data-relative form.\n"
-  UNWIND_READ_TEXT ("internal", "__ada_unwind")
-  UNWIND_LEB_TEXT ("internal", "__ada_unwind")
+    "; it. %base is used for the data-relative form.\n")
+  UNWIND_READ_TEXT (LOCAL_ROUTINE, "__ada_unwind")
+  UNWIND_LEB_TEXT (LOCAL_ROUTINE, "__ada_unwind")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "_Unwind_Find_FDE", "ptr (ptr, ptr)",
+                   "__ada_frame_table __ada_unwind_read __ada_unwind_describe",
     "; The frame description covering %pc in the linker's sorted table, or\n"
     "; null. %bases receives { text base, data base, function start }.\n"
     "define ptr @_Unwind_Find_FDE(ptr %pc, ptr %bases) nounwind {\n"
@@ -40985,15 +41337,15 @@ const char Pure_Platform_Text[] =
     "  ret ptr %fde\n"
     "\n"
     "missing:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n"
+    "  ret ptr null\n")
+  RUNTIME_PROSE (
     "; Parse a frame description and its common information entry into\n"
     "; [12 x i64]: 0 function start, 1 length, 2 code alignment, 3 data\n"
     "; alignment, 4 return address column, 5 personality, 6 language data,\n"
     "; 7 CIE instructions, 8 CIE end, 9 FDE instructions, 10 FDE end, and\n"
-    "; 11 flags (1 a z augmentation, 2 an augmentation that isn't plain).\n"
-  UNWIND_DESCRIBE_TEXT ("internal", "__ada_unwind")
+    "; 11 flags (1 a z augmentation, 2 an augmentation that isn't plain).\n")
+  UNWIND_DESCRIBE_TEXT (LOCAL_ROUTINE, "__ada_unwind")
+  RUNTIME_PROSE (
     "; Work out the rules in force at %target: run the CIE's instructions, then\n"
     "; the FDE's up to the first location past %target if %halting. The result\n"
     "; goes into %state: 0 the CFA register (-1 for an expression), 1 the CFA\n"
@@ -41001,8 +41353,10 @@ const char Pure_Platform_Text[] =
     "; CFA+n, 3 in register n, 4 undefined, 5 an expression), 19+r its n, and\n"
     "; 36 the size of the arguments the call pushed. With %fast, expressions are\n"
     "; kept as rules and a nonzero argument size is refused; otherwise an\n"
-    "; expression is an instruction this unwinder doesn't follow.\n"
-  CFI_RULES_TEXT ("internal", "__ada_unwind")
+    "; expression is an instruction this unwinder doesn't follow.\n")
+  CFI_RULES_TEXT (LOCAL_ROUTINE, "__ada_unwind")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_unwind_locate", "i32 (ptr, ptr)",
+                   "_Unwind_Find_FDE __ada_unwind_describe __ada_unwind_rules",
     "; Locate and describe the frame %context refers to. Its function start,\n"
     "; language data and personality go into the context and its rules into\n"
     "; %state. Returns 0, or 1 if no frame covers the address (the stack has\n"
@@ -41051,9 +41405,8 @@ const char Pure_Platform_Text[] =
     "  ret i32 0\n"
     "\n"
     "broken:\n"
-    "  ret i32 2\n"
-    "}\n"
-    "\n"
+    "  ret i32 2\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_unwind_apply", "i1 (ptr, ptr)", "memcpy",
     "; Move the context from a frame to its caller using the rules in %state.\n"
     "; Returns false if the frame has no caller (its return address is\n"
     "; undefined).\n"
@@ -41137,25 +41490,24 @@ const char Pure_Platform_Text[] =
     "  ret i1 %live\n"
     "\n"
     "stop:\n"
-    "  ret i1 false\n"
-    "}\n"
-    "\n"
-    "define internal void @__ada_unwind_capture(ptr %context) naked noinline nounwind {\n"
+    "  ret i1 false\n")
+  RUNTIME_DEFINED (LOCAL_ROUTINE, "void", "__ada_unwind_capture", ("ptr", "%context"),
+                   " naked noinline nounwind", "",
     "  call void asm sideeffect \""
     X86_64_UNWIND_REGS (X86_64_UNWIND_SAVE)
       "leaq 8(%rsp), %rax\\0A\\09movq %rax, 56(%rdi)\\0A\\09movq (%rsp), "
       "%rax\\0A\\09movq %rax, 144(%rdi)\\0A\\09retq\", \"~{memory}\"()\n"
-    "  unreachable\n"
-    "}\n"
-    "\n"
-    "define internal void @__ada_unwind_install(ptr %context) naked noinline noreturn nounwind {\n"
+    "  unreachable\n")
+  RUNTIME_DEFINED (LOCAL_ROUTINE, "void", "__ada_unwind_install", ("ptr", "%context"),
+                   " naked noinline noreturn nounwind", "",
     "  call void asm sideeffect \""
     X86_64_UNWIND_REGS (X86_64_UNWIND_RESTORE)
     "movq 0(%rdi), %rax\\0A\\09movq 8(%rdi), %rdx\\0A\\09movq 144(%rdi), "
     "%rcx\\0A\\09movq 56(%rdi), %rsp\\0A\\09jmpq *%rcx\", \"~{memory}\"()\n"
-    "  unreachable\n"
-    "}\n"
-    "\n"
+    "  unreachable\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "_Unwind_ForcedUnwind", "i32 (ptr, ptr, ptr)",
+                   "memset __ada_unwind_capture __ada_unwind_locate __ada_unwind_apply "
+                   "__ada_unwind_install",
     "; Itanium's forced unwind, in its second phase only. From the caller of\n"
     "; this function outwards, each frame is shown to %stop and then to its\n"
     "; personality, until one installs a landing pad or the stack ends.\n"
@@ -41231,29 +41583,24 @@ const char Pure_Platform_Text[] =
     "  ret i32 5\n"
     "\n"
     "fatal:\n"
-    "  ret i32 2\n"
-    "}\n"
-    "\n"
-    "define i64 @_Unwind_GetIP(ptr %context) nounwind {\n"
+    "  ret i32 2\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "i64", "_Unwind_GetIP", ("ptr", "%context"), " nounwind", "",
     "  %p = getelementptr i64, ptr %context, i64 18\n"
     "  %v = load i64, ptr %p\n"
-    "  ret i64 %v\n"
-    "}\n"
-    "\n"
-    "define i64 @_Unwind_GetIPInfo(ptr %context, ptr %before) nounwind {\n"
+    "  ret i64 %v\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "i64", "_Unwind_GetIPInfo", ("ptr", "%context",
+                    "ptr", "%before"), " nounwind", "",
     "  store i32 0, ptr %before\n"
     "  %p = getelementptr i64, ptr %context, i64 18\n"
     "  %v = load i64, ptr %p\n"
-    "  ret i64 %v\n"
-    "}\n"
-    "\n"
-    "define void @_Unwind_SetIP(ptr %context, i64 %value) nounwind {\n"
+    "  ret i64 %v\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "void", "_Unwind_SetIP", ("ptr", "%context",
+                    "i64", "%value"), " nounwind", "",
     "  %p = getelementptr i64, ptr %context, i64 18\n"
     "  store i64 %value, ptr %p\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define void @_Unwind_SetGR(ptr %context, i32 %index, i64 %value) nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "void", "_Unwind_SetGR", ("ptr", "%context", "i32", "%index",
+                    "i64", "%value"), " nounwind", "",
     "  %i  = zext i32 %index to i64\n"
     "  %ok = icmp ult i64 %i, 17\n"
     "  br i1 %ok, label %set, label %out\n"
@@ -41264,9 +41611,9 @@ const char Pure_Platform_Text[] =
     "  br label %out\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "__gcc_personality_v0", "i32 (i32, i32, i64, ptr, ptr)",
+                   "__ada_unwind_read __ada_unwind_uleb _Unwind_SetGR _Unwind_SetIP",
     "; C's cleanup personality: a frame whose call site has a landing pad gets\n"
     "; the exception in the first register and resumes there.\n"
     "define i32 @__gcc_personality_v0(i32 %version, i32 %actions, i64 %class, ptr %exception"
@@ -41353,53 +41700,67 @@ const char Pure_Platform_Text[] =
     "  ret i32 7\n"
     "\n"
     "pass:\n"
-    "  ret i32 8\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_sys_arch_prctl(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e"
-      ", i64 %f) alwaysinline nounwind {\n"
+    "  ret i32 8\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_sys_arch_prctl", ("i64", "%a", "i64", "%b",
+                    "i64", "%c", "i64", "%d", "i64", "%e", "i64", "%f"),
+                   " alwaysinline nounwind", "",
     "  %r = call i64 asm sideeffect \"syscall\""
       ", \"={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}\"(i64 158, i64 %a"
       ", i64 %b, i64 %c, i64 %d, i64 %e, i64 %f)\n"
-    "  ret i64 %r\n"
-    "}\n"
-    "\n"
+    "  ret i64 %r\n")
   FUTEX_WORD_LOCK_TEXT
-  FUTEX_WORD_UNLOCK_TEXT;
+  FUTEX_WORD_UNLOCK_TEXT
+  RUNTIME_ROWS_END };
 #else
 #define MODULE_ASM(line) "module asm \"" line "\"\n"
-const char Pure_Platform_Text[] =
+const Runtime_Row Pure_Platform_Text[] = {
   EXTERNAL_DECLARATION_LIST (PURE_PLATFORM_DECLARATION)
+  RUNTIME_ROW (OBJECT, "__ada_constructed", "i32", "",
     "; The platform for a Windows program that links no C library: the process\n"
     "; entry and its arguments, the constructors and destructors the linker\n"
     "; lists, thread-local storage, the heap's memory, the stack probe and\n"
     "; exit, using only kernel32.\n"
     "@__ada_constructed = internal global i32 0, align 4\n"
-    "\n"
+    "\n")
+  RUNTIME_ROW (OBJECT, "__ada_initializers_start", "ptr", "",
     "; The initializers and terminators the compiler lists in .CRT$XCU and\n"
     "; .CRT$XTX lie between these markers, since every linker orders the parts\n"
     "; of a section by what follows its $. A GNU object's .ctors and .dtors are\n"
     "; in __CTOR_LIST__ and __DTOR_LIST__, which only a MinGW linker writes.\n"
-    "@__ada_initializers_start = internal constant ptr null, section \".CRT$XCA\", align 8\n"
-    "@__ada_initializers_end = internal constant ptr null, section \".CRT$XCZ\", align 8\n"
-    "@__ada_terminators_start = internal constant ptr null, section \".CRT$XTA\", align 8\n"
-    "@__ada_terminators_end = internal constant ptr null, section \".CRT$XTZ\", align 8\n"
+    "@__ada_initializers_start = internal constant ptr null, section \".CRT$XCA\", align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_initializers_end", "ptr", "",
+    "@__ada_initializers_end = internal constant ptr null, section \".CRT$XCZ\", align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_terminators_start", "ptr", "",
+    "@__ada_terminators_start = internal constant ptr null, section \".CRT$XTA\", align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_terminators_end", "ptr", "",
+    "@__ada_terminators_end = internal constant ptr null, section \".CRT$XTZ\", align 8\n")
+  RUNTIME_ROW (STRONG_OBJECT, "_fltused", "i32", "",
     "@_fltused = global i32 39029, align 4\n"
-    "\n"
+    "\n")
+  RUNTIME_ROW (STRONG_OBJECT, "_tls_index", "i32", "",
     "; The thread-local image the loader copies for every thread. The linker\n"
     "; puts .tls first, then each variable's .tls$, then .tls$ZZZ.\n"
-    "@_tls_index = global i32 0, align 4\n"
-    "@__ada_tls_start = internal global i8 0, section \".tls\", align 1\n"
-    "@__ada_tls_end = internal global i8 0, section \".tls$ZZZ\", align 1\n"
-    "@__ada_tls_callbacks = internal constant [1 x ptr] zeroinitializer, align 8\n"
+    "@_tls_index = global i32 0, align 4\n")
+  RUNTIME_ROW (OBJECT, "__ada_tls_start", "i8", "",
+    "@__ada_tls_start = internal global i8 0, section \".tls\", align 1\n")
+  RUNTIME_ROW (OBJECT, "__ada_tls_end", "i8", "",
+    "@__ada_tls_end = internal global i8 0, section \".tls$ZZZ\", align 1\n")
+  RUNTIME_ROW (OBJECT, "__ada_tls_callbacks", "[1 x ptr]", "",
+    "@__ada_tls_callbacks = internal constant [1 x ptr] zeroinitializer, align 8\n")
+  RUNTIME_ROW (STRONG_OBJECT, "_tls_used", "{ ptr, ptr, ptr, ptr, i32, i32 }",
+               "__ada_tls_start __ada_tls_end _tls_index __ada_tls_callbacks",
     "@_tls_used = constant { ptr, ptr, ptr, ptr, i32, i32 } { ptr @__ada_tls_start"
       ", ptr @__ada_tls_end, ptr @_tls_index, ptr @__ada_tls_callbacks, i32 0, i32 0 }"
       ", section \".rdata$T\", align 8\n"
-    "\n"
+    "\n")
+  RUNTIME_ROW (STRONG_OBJECT, "llvm.used", "[7 x ptr]",
+               "mainCRTStartup _tls_used _tls_index __ada_initializers_start "
+               "__ada_initializers_end __ada_terminators_start __ada_terminators_end",
     "@llvm.used = appending global [7 x ptr] [ptr @mainCRTStartup, ptr @_tls_used, ptr @_tls_index"
       ", ptr @__ada_initializers_start, ptr @__ada_initializers_end, ptr @__ada_terminators_start"
       ", ptr @__ada_terminators_end], section \"llvm.metadata\"\n"
-    "\n"
+    "\n")
+  RUNTIME_PROSE (
     "; A frame larger than a page touches each page below the stack pointer in\n"
     "; turn, so the guard page moves down ahead of it. %rax holds the size.\n"
     MODULE_ASM (".text")
@@ -41424,8 +41785,9 @@ const char Pure_Platform_Text[] =
     MODULE_ASM ("  popq %rax")
     MODULE_ASM ("  popq %rcx")
     MODULE_ASM ("  ret")
-    "\n"
-    "define void @mainCRTStartup() noreturn nounwind uwtable {\n"
+    "\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "void", "mainCRTStartup", (), " noreturn nounwind uwtable",
+                   "__ada_arguments __main main exit",
     "entry:\n"
   WINDOWS_FLOAT_SETUP
     "  %count = alloca i32, align 4\n"
@@ -41434,9 +41796,8 @@ const char Pure_Platform_Text[] =
     "  call void @__main()\n"
     "  %code = call i32 @main(i32 %argc, ptr %argv)\n"
     "  call void @exit(i32 %code)\n"
-    "  unreachable\n"
-    "}\n"
-    "\n"
+    "  unreachable\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_run_table", "void (ptr, ptr)", "",
     "; Call the entries of a table between two markers, in order, skipping the\n"
     "; empty ones a linker may pad it with.\n"
     "define internal void @__ada_run_table(ptr %start, ptr %end) nounwind {\n"
@@ -41466,9 +41827,10 @@ const char Pure_Platform_Text[] =
     "  br label %look\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "__main", "void ()",
+                   "__ada_constructed __ada_run_table __ada_initializers_start "
+                   "__ada_initializers_end __CTOR_LIST__",
     "; Run the initializers once: the listed ones in order, then a GNU object's\n"
     "; constructors from last to first.\n"
     "define void @__main() nounwind {\n"
@@ -41507,9 +41869,10 @@ const char Pure_Platform_Text[] =
     "  br label %call\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "exit", "void (i32)",
+                   "__ada_run_table __ada_terminators_start __ada_terminators_end __DTOR_LIST__ "
+                   "ExitProcess",
     "; Run the terminators in their listed order, then a GNU object's\n"
     "; destructors in theirs, and then end the process.\n"
     "define void @exit(i32 %code) noreturn nounwind {\n"
@@ -41532,11 +41895,9 @@ const char Pure_Platform_Text[] =
     "\n"
     "leave:\n"
     "  call void @ExitProcess(i32 %code)\n"
-    "  unreachable\n"
-    "}\n"
-    "\n"
-    "define internal void @__ada_argument_put(ptr %out, ptr %o, i8 %c"
-      ", i64 %times) alwaysinline nounwind {\n"
+    "  unreachable\n")
+  RUNTIME_DEFINED (LOCAL_ROUTINE, "void", "__ada_argument_put", ("ptr", "%out", "ptr", "%o",
+                    "i8", "%c", "i64", "%times"), " alwaysinline nounwind", "",
     "entry:\n"
     "  br label %loop\n"
     "\n"
@@ -41555,9 +41916,9 @@ const char Pure_Platform_Text[] =
     "  br label %loop\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_arguments", "ptr (ptr)",
+                   "GetCommandLineW WideCharToMultiByte __ada_malloc __ada_argument_put",
     "; The command line in UTF-8, split the way the C runtime splits it. Blanks\n"
     "; separate arguments outside quotes. 2n backslashes before a quote are n\n"
     "; backslashes and the quote opens or closes; 2n+1 are n backslashes and a\n"
@@ -41770,48 +42131,43 @@ const char Pure_Platform_Text[] =
     "  store ptr null, ptr %last\n"
     "  %fn32 = trunc i64 %fn to i32\n"
     "  store i32 %fn32, ptr %count\n"
-    "  ret ptr %vec\n"
-    "}\n"
-    "\n"
+    "  ret ptr %vec\n")
+  RUNTIME_ROUTINE (LOCAL_ROUTINE, "__ada_map", "ptr (i64)", "VirtualAlloc",
     "; The heap's memory: committed pages, given back whole.\n"
     "define internal ptr @__ada_map(i64 %bytes) nounwind {\n"
     "  %p = call ptr @VirtualAlloc(ptr null, i64 %bytes, i32 12288, i32 4)\n"
-    "  ret ptr %p\n"
-    "}\n"
-    "\n"
-    "define internal void @__ada_unmap(ptr %p, i64 %bytes) nounwind {\n"
+    "  ret ptr %p\n")
+  RUNTIME_DEFINED (LOCAL_ROUTINE, "void", "__ada_unmap", ("ptr", "%p", "i64", "%bytes"),
+                   " nounwind", "VirtualFree",
     "  %_f = call i32 @VirtualFree(ptr %p, i64 0, i32 32768)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "_aligned_malloc", "ptr (i64, i64)", "aligned_alloc",
     "define noalias ptr @_aligned_malloc(i64 %n, i64 %align) nounwind {\n"
     "  %p = call ptr @aligned_alloc(i64 %align, i64 %n)\n"
-    "  ret ptr %p\n"
-    "}\n"
-    "\n"
+    "  ret ptr %p\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "_setmode", "i32 (i32, i32)", "",
     "; There is no C runtime, so there are no descriptors for _setmode to\n"
     "; switch to binary and no C heap for _heapmin to trim.\n"
     "define i32 @_setmode(i32 %fd, i32 %mode) nounwind {\n"
-    "  ret i32 0\n"
-    "}\n"
-    "\n"
-    "define i32 @_heapmin() nounwind {\n"
-    "  ret i32 0\n"
-    "}\n"
-    "\n"
+    "  ret i32 0\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "i32", "_heapmin", (), " nounwind", "",
+    "  ret i32 0\n")
+  RUNTIME_ROW (ROUTINE, "__ada_word_lock", "void (ptr)", "SwitchToThread",
     "; A contended word lock yields the processor and then tries again.\n"
   WORD_LOCK_ACQUIRE_TEXT
     "  %_y = call i32 @SwitchToThread()\n"
   WORD_LOCK_RETURN_TEXT
-    "\n"
+    "\n")
+  RUNTIME_ROW (ROUTINE, "__ada_word_unlock", "void (ptr)", "",
     "define linkonce_odr void @__ada_word_unlock(ptr %w) nounwind {\n"
     "  %_was = atomicrmw xchg ptr %w, i32 0 release\n"
     "  ret void\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 #undef MODULE_ASM
 
 const char *const Pure_Import_Declarations[] = {
-#define PURE_IMPORT_DECLARATION(platform, text) PURE_IMPORT_ON_ ## platform (text)
+#define PURE_IMPORT_DECLARATION(platform, name, before, after) PURE_IMPORT_ON_ ## platform (name)
 #define PURE_IMPORT_ON_WIN32(text)         text,
 #define PURE_IMPORT_ON_ANY_AND_WIN32(text) text,
 #define PURE_IMPORT_ON_ANY(text)
@@ -41834,133 +42190,140 @@ const char *const Pure_Import_Declarations[] = {
 #endif
 #endif
 
-#define STANDARD_STREAM_LIST(_)                                                \
-  _ ("stdin",  "@stdin",  "@__stdinp",  "0", "@__stdin")                       \
-  _ ("stdout", "@stdout", "@__stdoutp", "1", "@__stdout")                      \
+#define STANDARD_STREAM_LIST(_)                         \
+  _ ("stdin",  "@stdin",  "@__stdinp",  "0", "@__stdin")  \
+  _ ("stdout", "@stdout", "@__stdoutp", "1", "@__stdout") \
   _ ("stderr", "@stderr", "@__stderrp", "2", "@__stderr")
 
-#define STANDARD_STREAM_FUNCTION(name, fetch)                                  \
-  "define linkonce_odr iPTR @__ada_" name "()"                                 \
-    " nounwind willreturn memory(read) {\n"                                    \
-  "entry:\n"                                                                   \
-  fetch                                                                        \
-  "  %address = ptrtoint ptr %stream to iPTR\n"                                \
-  "  ret iPTR %address\n"                                                      \
-  "}\n"                                                                        \
-  "\n"
-#define STANDARD_STREAM_GNU(name, gnu, bsd, ucrt, vxworks)                     \
-  STANDARD_STREAM_FUNCTION (name, "  %stream = load ptr, ptr " gnu "\n")
-#define STANDARD_STREAM_BSD(name, gnu, bsd, ucrt, vxworks)                     \
-  STANDARD_STREAM_FUNCTION (name, "  %stream = load ptr, ptr " bsd "\n")
-#define STANDARD_STREAM_UCRT(name, gnu, bsd, ucrt, vxworks)                    \
-  STANDARD_STREAM_FUNCTION (name, "  %stream = call ptr @__acrt_iob_func (i32 " ucrt ")\n")
-#define STANDARD_STREAM_VXWORKS(name, gnu, bsd, ucrt, vxworks)                 \
-  STANDARD_STREAM_FUNCTION (name, "  %cell = call ptr " vxworks " ()\n"        \
+#define STANDARD_STREAM_FUNCTION(references, name, fetch)           \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_" name, "iPTR ()", references, \
+  "define linkonce_odr iPTR @__ada_" name "()"                     \
+    " nounwind willreturn memory(read) {\n"                         \
+  "entry:\n"                                                        \
+  fetch                                                             \
+  "  %address = ptrtoint ptr %stream to iPTR\n"                     \
+  "  ret iPTR %address\n")
+#define STANDARD_STREAM_GNU(name, gnu, bsd, ucrt, vxworks)                    \
+  STANDARD_STREAM_FUNCTION (gnu, name, "  %stream = load ptr, ptr " gnu "\n")
+#define STANDARD_STREAM_BSD(name, gnu, bsd, ucrt, vxworks)                    \
+  STANDARD_STREAM_FUNCTION (bsd, name, "  %stream = load ptr, ptr " bsd "\n")
+#define STANDARD_STREAM_UCRT(name, gnu, bsd, ucrt, vxworks)                                 \
+  STANDARD_STREAM_FUNCTION ("__acrt_iob_func",                                              \
+                            name, "  %stream = call ptr @__acrt_iob_func (i32 " ucrt ")\n")
+#define STANDARD_STREAM_VXWORKS(name, gnu, bsd, ucrt, vxworks)                   \
+  STANDARD_STREAM_FUNCTION (vxworks, name, "  %cell = call ptr " vxworks " ()\n" \
                                   "  %stream = load ptr, ptr %cell\n")
 
-#define ERROR_LOCATION_FUNCTION(location)                                      \
-  "define linkonce_odr ptr @__ada_error_location() nounwind {\n"               \
-  "  %location = call ptr " location " ()\n"                                   \
-  "  ret ptr %location\n"                                                      \
-  "}\n"                                                                        \
-  "\n"
+#define ERROR_LOCATION_FUNCTION(location)                                             \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_error_location", (), " nounwind", location, \
+  "  %location = call ptr @" location " ()\n"                                         \
+  "  ret ptr %location\n")
 
 #define FORWARDED_FILE_FUNCTION(result, name, parameters, target)               \
+  RUNTIME_ROW (ROUTINE, "__ada_" name, result " (" parameters ")", target,      \
   "define linkonce_odr " result " @__ada_" name "(" parameters ") nounwind {\n" \
   "  %r = call " result " " target "(" parameters ")\n"                         \
   "  ret " result " %r\n"                                                       \
-  "}\n"
+  "}\n")
 
-#define FORWARDED_TEMPORARY_FILE                                               \
+#define FORWARDED_TEMPORARY_FILE                              \
   FORWARDED_FILE_FUNCTION ("iPTR", "tmpfile", "", "@tmpfile")
 
 #define WASI_TEMPORARY_NAME_ROOM     32
 #define WASI_TEMPORARY_NAME_ATTEMPTS 16
 
-#define WASI_TEMPORARY_FILE                                                                   \
-  "; WASI has neither a temporary directory nor tmpfile. A temporary file is\n"               \
-  "; a fresh name in the current directory, created exclusively and removed\n"                \
-  "; at once, so only its stream can reach it.\n"                                             \
-  "@__ada_temporary_name = linkonce_odr constant [11 x i8] c\"ta-%016llx\\00\", align 1\n"    \
-  "@__ada_temporary_mode = linkonce_odr constant [4 x i8] c\"w+x\\00\", align 1\n"            \
-  "define linkonce_odr iPTR @__ada_tmpfile() nounwind {\n"                                    \
-  "entry:\n"                                                                                  \
-  "  %name      = alloca [" TEXT_OF (WASI_TEMPORARY_NAME_ROOM) " x i8], align 1\n"            \
-  "  %name_word = ptrtoint ptr %name to iPTR\n"                                               \
-  "  %mode_word = ptrtoint ptr @__ada_temporary_mode to iPTR\n"                               \
-  "  br label %attempt\n"                                                                     \
-  "\n"                                                                                        \
-  "attempt:\n"                                                                                \
-  "  %tried  = phi i32 [ 0, %entry ], [ %tries, %taken ]\n"                                   \
-  "  %stamp  = call i64 @__ada_rt_monotonic_ns()\n"                                           \
-  "  %_n     = call i32 (ptr, iPTR, ptr, ...) @snprintf(ptr %name"                            \
-    ", iPTR " TEXT_OF (WASI_TEMPORARY_NAME_ROOM) ", ptr @__ada_temporary_name, i64 %stamp)\n" \
-  "  %stream = call iPTR @fopen(iPTR %name_word, iPTR %mode_word)\n"                          \
-  "  %opened = icmp ne iPTR %stream, 0\n"                                                     \
-  "  br i1 %opened, label %unnamed, label %taken\n"                                           \
-  "\n"                                                                                        \
-  "taken:\n"                                                                                  \
-  "  %tries = add i32 %tried, 1\n"                                                            \
-  "  %again = icmp ult i32 %tries, " TEXT_OF (WASI_TEMPORARY_NAME_ATTEMPTS) "\n"              \
-  "  br i1 %again, label %attempt, label %refused\n"                                          \
-  "\n"                                                                                        \
-  "unnamed:\n"                                                                                \
-  "  %_r = call i32 @remove(iPTR %name_word)\n"                                               \
-  "  ret iPTR %stream\n"                                                                      \
-  "\n"                                                                                        \
-  "refused:\n"                                                                                \
-  "  ret iPTR 0\n"                                                                            \
-  "}\n"
+#define WASI_TEMPORARY_FILE                                                                      \
+  RUNTIME_ROW (OBJECT, "__ada_temporary_name", "[11 x i8]", "",                                  \
+  "; WASI has neither a temporary directory nor tmpfile. A temporary file is\n"                  \
+  "; a fresh name in the current directory, created exclusively and removed\n"                   \
+  "; at once, so only its stream can reach it.\n"                                                \
+  "@__ada_temporary_name = linkonce_odr constant [11 x i8] c\"ta-%016llx\\00\", align 1\n")      \
+  RUNTIME_ROW (OBJECT, "__ada_temporary_mode", "[4 x i8]", "",                                   \
+  "@__ada_temporary_mode = linkonce_odr constant [4 x i8] c\"w+x\\00\", align 1\n")              \
+  RUNTIME_ROW (ROUTINE, "__ada_tmpfile", "iPTR ()",                                              \
+               "__ada_temporary_mode __ada_rt_monotonic_ns snprintf __ada_temporary_name fopen " \
+               "remove",                                                                         \
+  "define linkonce_odr iPTR @__ada_tmpfile() nounwind {\n"                                       \
+  "entry:\n"                                                                                     \
+  "  %name      = alloca [" TEXT_OF (WASI_TEMPORARY_NAME_ROOM) " x i8], align 1\n"               \
+  "  %name_word = ptrtoint ptr %name to iPTR\n"                                                  \
+  "  %mode_word = ptrtoint ptr @__ada_temporary_mode to iPTR\n"                                  \
+  "  br label %attempt\n"                                                                        \
+  "\n"                                                                                           \
+  "attempt:\n"                                                                                   \
+  "  %tried  = phi i32 [ 0, %entry ], [ %tries, %taken ]\n"                                      \
+  "  %stamp  = call i64 @__ada_rt_monotonic_ns()\n"                                              \
+  "  %_n     = call i32 (ptr, iPTR, ptr, ...) @snprintf(ptr %name"                               \
+    ", iPTR " TEXT_OF (WASI_TEMPORARY_NAME_ROOM) ", ptr @__ada_temporary_name, i64 %stamp)\n"    \
+  "  %stream = call iPTR @fopen(iPTR %name_word, iPTR %mode_word)\n"                             \
+  "  %opened = icmp ne iPTR %stream, 0\n"                                                        \
+  "  br i1 %opened, label %unnamed, label %taken\n"                                              \
+  "\n"                                                                                           \
+  "taken:\n"                                                                                     \
+  "  %tries = add i32 %tried, 1\n"                                                               \
+  "  %again = icmp ult i32 %tries, " TEXT_OF (WASI_TEMPORARY_NAME_ATTEMPTS) "\n"                 \
+  "  br i1 %again, label %attempt, label %refused\n"                                             \
+  "\n"                                                                                           \
+  "unnamed:\n"                                                                                   \
+  "  %_r = call i32 @remove(iPTR %name_word)\n"                                                  \
+  "  ret iPTR %stream\n"                                                                         \
+  "\n"                                                                                           \
+  "refused:\n"                                                                                   \
+  "  ret iPTR 0\n"                                                                               \
+  "}\n")
 
 #define FORWARDED_FILE_POSITIONS(tell, seek, offset, widen, narrow)                           \
+  RUNTIME_ROW (ROUTINE, "__ada_ftell", "i64 (iPTR)", tell,                                    \
   "define linkonce_odr i64 @__ada_ftell(iPTR %stream) nounwind {\n"                           \
   "  %position_word = call " offset " " tell "(iPTR %stream)\n"                               \
   "  %position      = " widen " " offset " %position_word to i64\n"                           \
   "  ret i64 %position\n"                                                                     \
-  "}\n"                                                                                       \
+  "}\n")                                                                                      \
+  RUNTIME_ROW (ROUTINE, "__ada_fseek", "i32 (iPTR, i64, i32)", seek,                          \
   "define linkonce_odr i32 @__ada_fseek(iPTR %stream, i64 %offset, i32 %whence) nounwind {\n" \
   "  %offset_word = " narrow " i64 %offset to " offset "\n"                                   \
   "  %result      = call i32 " seek "(iPTR %stream, " offset " %offset_word, i32 %whence)\n"  \
   "  ret i32 %result\n"                                                                       \
-  "}\n"
+  "}\n")
 
 #define LONG_FILE_POSITIONS                                                    \
   FORWARDED_FILE_POSITIONS ("@ftell", "@fseek", "iPTR", "sextPTR", "truncPTR")
-#define WIDE_FILE_POSITIONS(tell, seek)                                        \
+#define WIDE_FILE_POSITIONS(tell, seek)                              \
   FORWARDED_FILE_POSITIONS (tell, seek, "i64", "bitcast", "bitcast")
 
-#define FORWARDED_FILE_LIST(_)                                                 \
-  _ ("iPTR", "fopen",   "iPTR %a, iPTR %b",                 "@fopen")          \
-  _ ("i32",  "fclose",  "iPTR %a",                          "@fclose")         \
-  _ ("i32",  "fputc",   "i32 %a, iPTR %b",                  "@fputc")          \
-  _ ("i32",  "fgetc",   "iPTR %a",                          "@fgetc")          \
-  _ ("i32",  "ungetc",  "i32 %a, iPTR %b",                  "@ungetc")         \
-  _ ("iPTR", "fwrite",  "iPTR %a, iPTR %b, iPTR %c, iPTR %d", "@fwrite")       \
-  _ ("iPTR", "fread",   "iPTR %a, iPTR %b, iPTR %c, iPTR %d", "@fread")        \
-  _ ("i32",  "fflush",  "iPTR %a",                          "@fflush")         \
-  _ ("iPTR", "fgets",   "iPTR %a, i32 %b, iPTR %c",         "@fgets")          \
+#define FORWARDED_FILE_LIST(_)                                           \
+  _ ("iPTR", "fopen",   "iPTR %a, iPTR %b",                 "@fopen")    \
+  _ ("i32",  "fclose",  "iPTR %a",                          "@fclose")   \
+  _ ("i32",  "fputc",   "i32 %a, iPTR %b",                  "@fputc")    \
+  _ ("i32",  "fgetc",   "iPTR %a",                          "@fgetc")    \
+  _ ("i32",  "ungetc",  "i32 %a, iPTR %b",                  "@ungetc")   \
+  _ ("iPTR", "fwrite",  "iPTR %a, iPTR %b, iPTR %c, iPTR %d", "@fwrite") \
+  _ ("iPTR", "fread",   "iPTR %a, iPTR %b, iPTR %c, iPTR %d", "@fread")  \
+  _ ("i32",  "fflush",  "iPTR %a",                          "@fflush")   \
+  _ ("iPTR", "fgets",   "iPTR %a, i32 %b, iPTR %c",         "@fgets")    \
   _ ("i32",  "remove",  "iPTR %a",                          "@remove")
 
-#define C_LIBRARY_FILES(stream, temporary_file, file_positions)                \
-  "; Text_IO's files are the C library's, and so are the three standard\n"     \
-  "; streams that follow.\n"                                                   \
-  FORWARDED_FILE_LIST (FORWARDED_FILE_FUNCTION)                                \
-  "define linkonce_odr void @__ada_files_flush_all() nounwind noinline {\n"    \
-  "  %_r = call i32 @fflush(iPTR 0)\n"                                         \
-  "  ret void\n"                                                               \
-  "}\n"                                                                        \
-  "\n"                                                                         \
-  "; A stream does not say when its file was modified.\n"                      \
-  "define linkonce_odr i32 @__ada_file_modified(iPTR %name_word"               \
-    ", iPTR %instant_word) nounwind {\n"                                       \
-  "  ret i32 -1\n"                                                             \
-  "}\n"                                                                        \
-  "\n"                                                                         \
-  STANDARD_STREAM_LIST (stream)                                                \
-  temporary_file                                                               \
+#define C_LIBRARY_FILES(stream, temporary_file, file_positions)                              \
+  RUNTIME_PROSE (                                                                            \
+  "; Text_IO's files are the C library's, and so are the three standard\n"                   \
+  "; streams that follow.\n")                                                                \
+  FORWARDED_FILE_LIST (FORWARDED_FILE_FUNCTION)                                              \
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_files_flush_all", (), " nounwind noinline", \
+                   "fflush",                                                                 \
+  "  %_r = call i32 @fflush(iPTR 0)\n"                                                       \
+  "  ret void\n")                                                                            \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_file_modified", "i32 (iPTR, iPTR)", "",                   \
+  "; A stream does not say when its file was modified.\n"                                    \
+  "define linkonce_odr i32 @__ada_file_modified(iPTR %name_word"                             \
+    ", iPTR %instant_word) nounwind {\n"                                                     \
+  "  ret i32 -1\n")                                                                          \
+  STANDARD_STREAM_LIST (stream)                                                              \
+  temporary_file                                                                             \
   file_positions
 
-const char Runtime_Rendezvous_Records_Text[] =
+const Runtime_Row Runtime_Rendezvous_Records_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_release_callers", "void (ptr)",
+                   "__exc.tasking_error __ada_task_lock __ada_wake_word __ada_task_unlock",
     "; Called with the runtime lock held, so it may also take the task's lock:\n"
     "; every path in the runtime takes the two in that order.\n"
     "define linkonce_odr void @__ada_release_callers(ptr %tcb) {\n"
@@ -42009,12 +42372,11 @@ const char Runtime_Rendezvous_Records_Text[] =
     "\n"
     "done:\n"
     "  call void @__ada_task_unlock(ptr %tcb)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr void @__ada_rv_init(ptr %rv, ptr %task, i64 %entry_idx"
-      ", ptr %params) nounwind {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_rv_init", ("ptr", "%rv", "ptr", "%task",
+                    "i64", "%entry_idx", "ptr", "%params"), " nounwind",
+                   "__ada_self __ada_call_priority",
     "  %target_task_addr = " RENDEZVOUS_RECORD_FIELD ("%rv", TARGET_TASK) "\n"
     "  store ptr %task, ptr %target_task_addr\n"
     "  %entry_index_addr = " RENDEZVOUS_RECORD_FIELD ("%rv", ENTRY_INDEX) "\n"
@@ -42045,9 +42407,8 @@ const char Runtime_Rendezvous_Records_Text[] =
     "  store i8 1, ptr %cancellable_addr\n"
     "  %requeued_addr = " RENDEZVOUS_RECORD_FIELD ("%rv", REQUEUED) "\n"
     "  store i8 0, ptr %requeued_addr\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_deadline", "i64 (i64)", "__ada_rt_monotonic_ns",
     "; Every wait in the runtime takes an absolute deadline in nanoseconds of the\n"
     "; monotonic clock, or " ADA_DEADLINE_NEVER " for none, so setting the wall\n"
     "; clock never moves one. This is the only place a relative delay becomes a\n"
@@ -42062,18 +42423,17 @@ const char Runtime_Rendezvous_Records_Text[] =
     "  %beyond          = icmp sgt i64 %span, %room\n"
     "  %sum             = add i64 %from, %span\n"
     "  %deadline        = select i1 %beyond, i64 " ADA_DEADLINE_NEVER ", i64 %sum\n"
-    "  ret i64 %deadline\n"
-    "}\n"
-    "\n"
+    "  ret i64 %deadline\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_calendar_deadline", "i64 (i64)",
+                   "__ada_clock llvm.ssub.sat.i64 __ada_deadline",
     "; RM 9.6: a Calendar.Time is a wall-clock instant, so its deadline is the\n"
     "; delay that still separates Calendar's clock from it.\n"
     "define linkonce_odr i64 @__ada_calendar_deadline(i64 %instant) nounwind {\n"
     "  %now      = call i64 @__ada_clock()\n"
     "  %left     = call i64 @llvm.ssub.sat.i64(i64 %instant, i64 %now)\n"
     "  %deadline = call i64 @__ada_deadline(i64 %left)\n"
-    "  ret i64 %deadline\n"
-    "}\n"
-    "\n"
+    "  ret i64 %deadline\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_queue_append", "void (ptr, ptr)", "__ada_queuing_policy",
     "; Add a call to its queue, with the active priority its caller had when it\n"
     "; called. The caller holds the lock of the queue's owner, a task or a\n"
     "; protected object. Calls stay in arrival order; under Priority_Queuing\n"
@@ -42119,9 +42479,8 @@ const char Runtime_Rendezvous_Records_Text[] =
     "  %rv_next_addr = " RENDEZVOUS_RECORD_FIELD ("%rv", NEXT) "\n"
     "  store ptr %current, ptr %rv_next_addr\n"
     "  store atomic ptr %rv, ptr %link_addr seq_cst, align 8\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_queue_count", "i32 (ptr, i64)", "",
     "; E'Count: the number of calls queued for entry %entry_idx. The caller holds\n"
     "; the same lock as for appending.\n"
     "define linkonce_odr i32 @__ada_queue_count(ptr %qhp, i64 %entry_idx) {\n"
@@ -42146,9 +42505,9 @@ const char Runtime_Rendezvous_Records_Text[] =
     "  br label %walk\n"
     "\n"
     "counted:\n"
-    "  ret i32 %count\n"
-    "}\n"
-    "\n"
+    "  ret i32 %count\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_task_complete", "void (ptr, i8)",
+                   "__ada_release_callers __ada_task_signal",
     "; Complete a task (RM 9.4). It accepts no more calls, so every caller still\n"
     "; queued or being served is released with Tasking_Error. Then anyone waiting\n"
     "; on this block's word is signalled: an activator, a caller waiting for the\n"
@@ -42169,10 +42528,9 @@ const char Runtime_Rendezvous_Records_Text[] =
     "release:\n"
     "  call void @__ada_release_callers(ptr %tcb)\n"
     "  call void @__ada_task_signal(ptr %tcb)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_spin_for_call(ptr %self) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_spin_for_call", ("ptr", "%self"), "",
+                   "__ada_abort_takes_effect __ada_cpu_relax",
     "entry:\n"
     "  %queue_head_addr = " TASK_FIELD ("%self", RENDEZVOUS_QUEUE_HEAD) "\n"
     "  br label %peek\n"
@@ -42194,11 +42552,14 @@ const char Runtime_Rendezvous_Records_Text[] =
     "  br i1 %more, label %peek, label %out\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Delay_Text[] =
+const Runtime_Row Runtime_Delay_Text[] = {
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_delay", "i1 (i64)",
+                   "__ada_dispatching __ada_rt_monotonic_ns __ada_dispatch_yield __self_task "
+                   "__ada_rt_sleep_until __ada_task_wake_seq __ada_environment_task_marker "
+                   "__ada_task_park __ada_abort_takes_effect",
     "; RM 9.10: an abnormal task completes at a delay statement. So a task parks\n"
     "; on its own word until the deadline, and a signal from its aborter ends the\n"
     "; wait. Nothing can abort the environment task, so it simply sleeps until the\n"
@@ -42256,15 +42617,14 @@ const char Runtime_Delay_Text[] =
     "  ret i1 true\n"
     "\n"
     "aborted:\n"
-    "  ret i1 false\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i1 @__ada_relative_delay(i64 %span) {\n"
+    "  ret i1 false\n")
+  RUNTIME_DEFINED (ROUTINE, "i1", "__ada_relative_delay", ("i64", "%span"), "",
+                   "__ada_deadline __ada_delay",
     "  %deadline = call i64 @__ada_deadline(i64 %span)\n"
     "  %reached  = call i1 @__ada_delay(i64 %deadline)\n"
-    "  ret i1 %reached\n"
-    "}\n"
-    "\n"
+    "  ret i1 %reached\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_calendar_delay", "i1 (i64)",
+                   "__ada_calendar_deadline __ada_delay __ada_clock",
     "; A delay until a Calendar.Time ends once Calendar's clock reaches that\n"
     "; instant. If the wall clock was set back during the wait, wait again for\n"
     "; whatever time is left.\n"
@@ -42281,11 +42641,12 @@ const char Runtime_Delay_Text[] =
     "  br i1 %again, label %wait, label %done\n"
     "\n"
     "done:\n"
-    "  ret i1 %reached\n"
-    "}\n"
-    "\n";
+    "  ret i1 %reached\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Windows_Memory_Pages_Text[] =
+const Runtime_Row Runtime_Windows_Memory_Pages_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_memory_pages", "i64 ()",
+                   "_heapmin GetCurrentProcess K32GetProcessMemoryInfo",
     "; The program's memory footprint in pages: the commit charge on Windows,\n"
     "; the resident field of /proc/self/statm elsewhere, or -1 if neither is\n"
     "; available.\n"
@@ -42306,17 +42667,19 @@ const char Runtime_Windows_Memory_Pages_Text[] =
     "  %resident_at = getelementptr i8, ptr %counters, i64 16\n"
     "  %resident    = load i64, ptr %resident_at\n"
     "  %pages       = udiv i64 %resident, 4096\n"
-    "  ret i64 %pages\n"
-    "}\n"
-    "\n";
+    "  ret i64 %pages\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Posix_Memory_Pages_Text[] =
+const Runtime_Row Runtime_Posix_Memory_Pages_Text[] = {
+  RUNTIME_ROW (OBJECT, ".statm_path", "[17 x i8]", "",
     "; The program's memory footprint in pages: the commit charge on Windows,\n"
     "; the resident field of /proc/self/statm elsewhere, or -1 if neither is\n"
     "; available.\n"
-    "@.statm_path = linkonce_odr constant [17 x i8] c\"/proc/self/statm\\00\", align 2\n"
-    "@.statm_mode = linkonce_odr constant [3 x i8] c\"rb\\00\", align 2\n"
-    "define linkonce_odr i64 @__ada_memory_pages() nounwind {\n"
+    "@.statm_path = linkonce_odr constant [17 x i8] c\"/proc/self/statm\\00\", align 2\n")
+  RUNTIME_ROW (OBJECT, ".statm_mode", "[3 x i8]", "",
+    "@.statm_mode = linkonce_odr constant [3 x i8] c\"rb\\00\", align 2\n")
+  RUNTIME_DEFINED (LARGE_ROUTINE, "i64", "__ada_memory_pages", (), " nounwind",
+                   ".statm_path .statm_mode __ada_fopen __ada_fread __ada_fclose",
     "entry:\n"
     "  %path   = ptrtoint ptr @.statm_path to iPTR\n"
     "  %mode   = ptrtoint ptr @.statm_mode to iPTR\n"
@@ -42372,21 +42735,20 @@ const char Runtime_Posix_Memory_Pages_Text[] =
     "  %fields = phi i64 [ %field, %loop ], [ %field, %between ]\n"
     "  %second = icmp eq i64 %fields, 1\n"
     "  %pages  = select i1 %second, i64 %sum, i64 -1\n"
-    "  ret i64 %pages\n"
-    "}\n"
-    "\n";
+    "  ret i64 %pages\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Clock_Text[] =
-    "define linkonce_odr i64 @__ada_clock() nounwind willreturn {\n"
+const Runtime_Row Runtime_Clock_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_clock", (), " nounwind willreturn", "__ada_rt_now_ns",
     "entry:\n"
     "  %now   = call i64 @__ada_rt_now_ns()\n"
     "  %since = sub i64 %now, " TEXT_OF (CALENDAR_EPOCH_NANOSECONDS) "\n"
     "  %ticks = sdiv i64 %since, " TEXT_OF (DURATION_NANOSECONDS_PER_TICK) "\n"
-    "  ret i64 %ticks\n"
-    "}\n"
-    "\n";
+    "  ret i64 %ticks\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Set_Pending_Rendezvous_Text[] =
+const Runtime_Row Runtime_Set_Pending_Rendezvous_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_set_pending_rendezvous", "void (ptr, ptr, ptr, i8)", "",
     "; An aborter reads the queue before the record, and this writes them in the\n"
     "; opposite order, so any record an aborter reads belongs to a queue it has\n"
     "; already read. A record is only dereferenced after the unlink below finds it\n"
@@ -42412,9 +42774,13 @@ const char Runtime_Set_Pending_Rendezvous_Text[] =
     "\n"
     "clear:\n"
     "  store atomic ptr null, ptr %pending_rendezvous_addr seq_cst, align 8\n"
-    "  store atomic ptr null, ptr %pending_target_addr seq_cst, align 8\n";
+    "  store atomic ptr null, ptr %pending_target_addr seq_cst, align 8\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Abort_Release_Call_Text[] =
+const Runtime_Row Runtime_Abort_Release_Call_Text[] = {
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_abort_release_call", "void (ptr)",
+               "__ada_abort_takes_effect __ada_task_lock __ada_prot_lock __ada_queue_unlink "
+               "__ada_prot_unlock __ada_task_unlock __ada_task_signal __ada_wake_word",
     "; A call the task made inside an abort-deferred operation stays queued.\n"
     "define linkonce_odr void @__ada_abort_release_call(ptr %t) {\n"
     "entry:\n"
@@ -42497,9 +42863,12 @@ const char Runtime_Abort_Release_Call_Text[] =
     "  %waiter_parked_addr = " RENDEZVOUS_RECORD_FIELD ("%pending", WAITER_PARKED) "\n"
     "  store atomic i32 " TEXT_OF (RENDEZVOUS_WITHDRAWN) ", ptr %completion_addr seq_cst"
       ", align 4  ; releases the blocked caller\n"
-    "  call void @__ada_wake_word(ptr %completion_addr, ptr %waiter_parked_addr)\n";
+    "  call void @__ada_wake_word(ptr %completion_addr, ptr %waiter_parked_addr)\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Abort_Text[] =
+const Runtime_Row Runtime_Task_Abort_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_task_abort_pending", "i1 (ptr, i8)",
+                   "__ada_abort_awaits_deferral",
     "; The pending word holds the strongest abort outstanding against the task:\n"
     "; 1 for the whole task, otherwise the level of an asynchronous select whose\n"
     "; trigger has completed, where an outer select outranks an inner one. Every\n"
@@ -42534,9 +42903,10 @@ const char Runtime_Task_Abort_Text[] =
     "\n"
     "kept:\n"
     "  %same = icmp eq i8 %current, %level\n"
-    "  ret i1 %same\n"
-    "}\n"
-    "\n"
+    "  ret i1 %same\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_task_abort_to", "void (ptr, i8, ptr)",
+                   "__ada_rt_lock __ada_task_abort_pending __ada_task_signal "
+                   "__ada_abort_release_call __ada_abort_subtree __ada_rt_unlock",
     "; If the abort is already pending, deliver it again. It's harmless: a\n"
     "; finished triggering call raises it before the trigger runs again.\n"
     "define linkonce_odr void @__ada_task_abort_to(ptr %task, i8 %level, ptr %master) {\n"
@@ -42566,17 +42936,21 @@ const char Runtime_Task_Abort_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_task_abort(ptr %task) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_task_abort", ("ptr", "%task"), "",
+                   "__ada_task_abort_to",
     "  call void @__ada_task_abort_to(ptr %task, i8 " TEXT_OF (ABORT_LEVEL_WHOLE_TASK)
       ", ptr null)\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Asynchronous_Select_Text[] =
+const Runtime_Row Runtime_Asynchronous_Select_Text[] = {
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_select_start", "i8 (ptr, i8, ptr, i64, ptr, i64)",
+                   "__ada_rt_monotonic_ns __ada_entry_call __ada_prot_entry_call __ada_rv_init "
+                   "__ada_self __ada_task_create __ada_self_bind __ada_master_current "
+                   "__exc.storage_error __ada_raise __ada_select_trigger __ada_task_activate "
+                   "__exc.tasking_error __ada_dispatch_yield __ada_rt_lock "
+                   "__ada_all_tasks_unlink __ada_rt_unlock",
     "; RM 9.7.4: a task of its own, the trigger, issues the triggering statement\n"
     "; while the abortable part runs on the selecting task. If the trigger\n"
     "; completes, it aborts the selecting task at this select's level. If the\n"
@@ -42656,6 +43030,12 @@ const char Runtime_Asynchronous_Select_Text[] =
       ", ptr null)\n"
     "  %trigger_addr = " ASYNCHRONOUS_SELECT_FIELD ("%rec", TRIGGER) "\n"
     "  store ptr %trigger, ptr %trigger_addr\n"
+    "; The trigger is its select's own, which joins it and uses its block again.\n"
+    "; The end of the program joins every task on the list of all tasks, and it\n"
+    "; is not to find there a task that another joins and frees.\n"
+    "  call void @__ada_rt_lock()\n"
+    "  call void @__ada_all_tasks_unlink(ptr %trigger)\n"
+    "  call void @__ada_rt_unlock()\n"
     "  call void @__ada_task_activate(ptr %trigger, i64 0)\n"
     "  %activation_state_addr = " TASK_FIELD ("%trigger", ACTIVATION_STATE) "\n"
     "  %activation_state = load i8, ptr %activation_state_addr\n"
@@ -42688,12 +43068,12 @@ const char Runtime_Asynchronous_Select_Text[] =
     "  br label %issued\n"
     "\n"
     "started:\n"
-    "  ret i8 0\n"
-    "}\n"
-    "\n"
+    "  ret i8 0\n")
 
-    "define linkonce_odr ptr @__ada_select_trigger(ptr %rec"
-      ", ptr %tcb) personality ptr PERSONALITY_ROUTINE {\n"
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_select_trigger", ("ptr", "%rec", "ptr", "%tcb"),
+                   " personality ptr PERSONALITY_ROUTINE",
+                   "__ada_delay __ada_entry_call __ada_prot_entry_call __ada_current_exception "
+                   "__ada_message_export __ada_task_abort_to PERSONALITY_ROUTINE",
     "entry:\n"
     "  %kind_addr        = " ASYNCHRONOUS_SELECT_FIELD ("%rec", KIND) "\n"
     "  %kind             = load i8, ptr %kind_addr\n"
@@ -42758,10 +43138,10 @@ const char Runtime_Asynchronous_Select_Text[] =
     "  br label %out\n"
     "\n"
     "out:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n"
+    "  ret ptr null\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_trigger_completes", "void (ptr)",
+                   "__ada_select_trigger __ada_task_abort_pending",
     "; RM 9.7.4: when a triggering call completes, the triggering statement\n"
     "; completes too, so whoever completes the call makes the abort pending at\n"
     "; once, even the selecting task inside its own protected action. The select\n"
@@ -42791,10 +43171,11 @@ const char Runtime_Asynchronous_Select_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_select_leave", "i8 (ptr)",
+                   "__ada_task_abort __ada_task_join __tcb_free __ada_message_import "
+                   "__ada_raise",
     "; Returns bit 0 set if the trigger completed, and bit 1 set if the pending\n"
     "; abort was this select's own, which is then cleared. A stronger abort stays\n"
     "; pending for the select or the body it names.\n"
@@ -42809,9 +43190,6 @@ const char Runtime_Asynchronous_Select_Text[] =
     "; already under way completes it.\n"
     "  call void @__ada_task_abort(ptr %trigger)\n"
     "  call void @__ada_task_join(ptr %trigger)\n"
-    "  call void @__ada_rt_lock()\n"
-    "  call void @__ada_all_tasks_unlink(ptr %trigger)\n"
-    "  call void @__ada_rt_unlock()\n"
     "  %free_link_addr = " TASK_FIELD ("%trigger", ALL_TASKS_NEXT) "\n"
     "  %free_head      = load ptr, ptr @__tcb_free\n"
     "  store ptr %free_head, ptr %free_link_addr  ; the block is reused, like a dependent's\n"
@@ -42841,27 +43219,24 @@ const char Runtime_Asynchronous_Select_Text[] =
     "  %mine_bit      = zext i1 %mine to i8\n"
     "  %mine_shifted  = shl i8 %mine_bit, 1\n"
     "  %verdict       = or i8 %completed_bit, %mine_shifted\n"
-    "  ret i8 %verdict\n"
-    "}\n"
-    "\n";
+    "  ret i8 %verdict\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Wakeup_Text[] =
-    "define linkonce_odr i32 @__ada_task_wake_seq(ptr %tcb) nounwind {\n"
+const Runtime_Row Runtime_Task_Wakeup_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_task_wake_seq", ("ptr", "%tcb"), " nounwind", "",
     "  %wake_word_addr = " TASK_FIELD ("%tcb", WAKE_WORD) "\n"
     "  %seq = load atomic i32, ptr %wake_word_addr acquire, align 4\n"
-    "  ret i32 %seq\n"
-    "}\n"
-    "\n"
+    "  ret i32 %seq\n")
 
-    "define linkonce_odr void @__ada_task_signal(ptr %tcb) nounwind {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_task_signal", ("ptr", "%tcb"), " nounwind",
+                   "__ada_wake_word",
     "  %wake_word_addr = " TASK_FIELD ("%tcb", WAKE_WORD) "\n"
     "  %wake_parked_addr = " TASK_FIELD ("%tcb", WAKE_PARKED) "\n"
     "  %_bump = atomicrmw add ptr %wake_word_addr, i32 1 seq_cst\n"
     "  call void @__ada_wake_word(ptr %wake_word_addr, ptr %wake_parked_addr)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_task_park", "i32 (ptr, i32, i32, i64)", "__ada_wait_word",
     "; Park a task on its own word. %seq is the wake count it read before testing\n"
     "; its condition, so a signal that arrives between the test and the park is\n"
     "; never lost. Returns 1 if the deadline passed first.\n"
@@ -42870,10 +43245,10 @@ const char Runtime_Task_Wakeup_Text[] =
     "  %wake_parked_addr = " TASK_FIELD ("%tcb", WAKE_PARKED) "\n"
     "  %expired          = call i32 @__ada_wait_word(ptr %wake_word_addr, i32 %seq"
       ", ptr %wake_parked_addr, i32 %budget, i64 %deadline)\n"
-    "  ret i32 %expired\n"
-    "}\n"
-    "\n"
+    "  ret i32 %expired\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_lock_word", "void (ptr, ptr)",
+                   "__ada_spin_budget __ada_cpu_relax __ada_wait_word",
     "; A mutual-exclusion word (0 free, -1 held) with a count of parked waiters\n"
     "; beside it. Each task's entry queue and each protected object keeps one in\n"
     "; its own storage and locks it through here. A thread that holds one never\n"
@@ -42894,33 +43269,28 @@ const char Runtime_Task_Wakeup_Text[] =
     "  br label %try\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr void @__ada_unlock_word(ptr %lw, ptr %lp) {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_unlock_word", ("ptr", "%lw", "ptr", "%lp"), "",
+                   "__ada_wake_word",
     "  store atomic i32 0, ptr %lw release, align 4\n"
     "  call void @__ada_wake_word(ptr %lw, ptr %lp)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr void @__ada_task_lock(ptr %tcb) {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_task_lock", ("ptr", "%tcb"), "", "__ada_lock_word",
     "  %lock_addr        = " TASK_FIELD ("%tcb", RENDEZVOUS_LOCK) "\n"
     "  %lock_parked_addr = " TASK_FIELD ("%tcb", RENDEZVOUS_LOCK_PARKED) "\n"
     "  call void @__ada_lock_word(ptr %lock_addr, ptr %lock_parked_addr)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr void @__ada_task_unlock(ptr %tcb) {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_task_unlock", ("ptr", "%tcb"), "",
+                   "__ada_unlock_word",
     "  %lock_addr        = " TASK_FIELD ("%tcb", RENDEZVOUS_LOCK) "\n"
     "  %lock_parked_addr = " TASK_FIELD ("%tcb", RENDEZVOUS_LOCK_PARKED) "\n"
     "  call void @__ada_unlock_word(ptr %lock_addr, ptr %lock_parked_addr)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_spin_budget", "i32 ()", "__ada_spin_cores __ada_task_threads",
     "; How much spinning is worth right now: one unit of budget per online core,\n"
     "; up to the cap. Nothing on a uniprocessor, where the lock holder can't be\n"
     "; running alongside us, and only a token amount when task threads already\n"
@@ -42954,11 +43324,10 @@ const char Runtime_Task_Wakeup_Text[] =
     "  ret i32 %budget\n"
     "\n"
     "cold:\n"
-    "  ret i32 " ADA_SPIN_BUDGET_COLD "\n"
-    "}\n"
-    "\n"
+    "  ret i32 " ADA_SPIN_BUDGET_COLD "\n")
 
-    "define linkonce_odr i32 @__ada_partner_spin(ptr %tcb) nounwind {\n"
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_partner_spin", ("ptr", "%tcb"), " nounwind",
+                   "__ada_spin_budget",
     "entry:\n"
     "  %no_task = icmp eq ptr %tcb, null\n"
     "  br i1 %no_task, label %cold, label %ask\n"
@@ -42974,20 +43343,37 @@ const char Runtime_Task_Wakeup_Text[] =
     "  ret i32 %hot_budget\n"
     "\n"
     "cold:\n"
-    "  ret i32 " ADA_SPIN_BUDGET_COLD "\n"
-    "}\n"
-    "\n";
+    "  ret i32 " ADA_SPIN_BUDGET_COLD "\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Create_Text[] =
-    "define linkonce_odr ptr @__ada_task_create(ptr %task_func, ptr %parent_frame, ptr %master"
-      ", ptr %name) {\n"
+const Runtime_Row Runtime_Task_Create_Text[] = {
+  RUNTIME_DEFINED (LARGE_ROUTINE, "ptr", "__ada_task_create", ("ptr", "%task_func",
+                    "ptr", "%parent_frame", "ptr", "%master", "ptr", "%name"), "",
+                   "__tcb_free __ada_spare_take __tcb_spare __ada_task_block "
+                   "llvm.memset.p0.i64 __ada_current_task __ada_base_priority "
+                   "__ada_set_base_priority __ada_restore_priority __all_tasks",
     "entry:\n"
     "  %candidate = load ptr, ptr @__tcb_free\n"
     "  %fresh     = icmp eq ptr %candidate, null\n"
-    "  br i1 %fresh, label %alloc, label %reuse\n"
+    "  br i1 %fresh, label %spare, label %reuse\n"
+    "\n"
+    "spare:\n"
+    "  %idle     = load atomic ptr, ptr @__tcb_spare monotonic, align 8\n"
+    "  %no_spare = icmp eq ptr %idle, null\n"
+    "  br i1 %no_spare, label %alloc, label %adopt\n"
+    "\n"
+    "adopt:\n"
+    "  %adopted = call ptr @__ada_spare_take(ptr @__tcb_spare"
+      ", i64 " TEXT_OF (TASK_CONTROL_BLOCK_OFFSET_ALL_TASKS_NEXT) ")\n"
+    "  %taken   = icmp ne ptr %adopted, null\n"
+    "  br i1 %taken, label %init, label %alloc\n"
     "\n"
     "alloc:\n"
-    "  %allocated = call ptr @__ada_task_block()\n"
+    "  %allocated        = call ptr @__ada_task_block()\n"
+    "  %fresh_word_addr  = " TASK_FIELD ("%allocated", WAKE_WORD) "\n"
+    "  %fresh_count_addr = " TASK_FIELD ("%allocated", WAKE_PARKED) "\n"
+    "  store i32 0, ptr %fresh_word_addr\n"
+    "  store i32 0, ptr %fresh_count_addr\n"
     "  br label %init\n"
     "\n"
     "reuse:\n"
@@ -42997,9 +43383,18 @@ const char Runtime_Task_Create_Text[] =
     "  br label %init\n"
     "\n"
     "init:\n"
-    "  %tcb = phi ptr [ %allocated, %alloc ], [ %candidate, %reuse ]\n"
+    "; A block that is used again keeps its wake word and the count of threads\n"
+    "; parked on it. The end of the program takes every task off the list of\n"
+    "; all tasks and joins it, so a thread may still be waking from a wait for\n"
+    "; the block's last task while the task's owner already uses the block for\n"
+    "; the next: the word that never goes back tells it to leave, and the count\n"
+    "; it takes itself out of is the one it entered.\n"
+    "  %tcb = phi ptr [ %allocated, %alloc ], [ %candidate, %reuse ], [ %adopted, %adopt ]\n"
     "  call void @llvm.memset.p0.i64(ptr align " TEXT_OF (TASK_CONTROL_BLOCK_ALIGNMENT) " %tcb"
-      ", i8 0, i64 " TEXT_OF (TASK_CONTROL_BLOCK_STRIDE) ", i1 false)\n"
+      ", i8 0, i64 " TEXT_OF (TASK_CONTROL_BLOCK_OFFSET_WAKE_WORD) ", i1 false)\n"
+    "  %after_wake = " TASK_FIELD ("%tcb", MASTER_RECORD) "\n"
+    "  call void @llvm.memset.p0.i64(ptr align " TEXT_OF (POINTER_SLOT_BYTES) " %after_wake"
+      ", i8 0, i64 " TEXT_OF (TASK_CONTROL_BLOCK_AFTER_WAKE_BYTES) ", i1 false)\n"
     "  %body_addr = " TASK_FIELD ("%tcb", BODY_FUNCTION) "\n"
     "  store ptr %task_func, ptr %body_addr\n"
     "  %parent_frame_addr = " TASK_FIELD ("%tcb", PARENT_FRAME) "\n"
@@ -43046,11 +43441,12 @@ const char Runtime_Task_Create_Text[] =
     "  br i1 %dependent_added, label %out, label %add_dependent\n"
     "\n"
     "out:\n"
-    "  ret ptr %tcb\n"
-    "}\n"
-    "\n";
+    "  ret ptr %tcb\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Never_Activated_Text[] =
+const Runtime_Row Runtime_Task_Never_Activated_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_task_never_activated", "void (ptr)",
+               "__ada_rt_lock __ada_task_complete __ada_rt_unlock",
     "define linkonce_odr void @__ada_task_never_activated(ptr %tcb) {\n"
     "entry:\n"
     "  %task_is_null = icmp eq ptr %tcb, null\n"
@@ -43058,9 +43454,14 @@ const char Runtime_Task_Never_Activated_Text[] =
     "\n"
     "mark:\n"
     "  call void @__ada_rt_lock()\n"
-    TASK_MARK_DEAD ("activation_state_addr", TEXT_OF (ACTIVATION_STATE_COMPLETE), "");
+    TASK_MARK_DEAD ("activation_state_addr", TEXT_OF (ACTIVATION_STATE_COMPLETE), ""))
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Activate_Text[] =
+const Runtime_Row Runtime_Task_Activate_Text[] = {
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_task_activate", "void (ptr, i64)",
+               "__ada_rt_lock __ada_task_complete __ada_rt_unlock __ada_current_task "
+               "__ada_active_priority __ada_inherit_priority __ada_tasks_started "
+               "__ada_rt_thread_spawn __ada_task_threads __ada_dispatch_admit __ada_awake_dec",
     "define linkonce_odr void @__ada_task_activate(ptr %tcb, i64 %stack) {\n"
     "entry:\n"
     "  %task_is_null = icmp eq ptr %tcb, null\n"
@@ -43121,9 +43522,12 @@ const char Runtime_Task_Activate_Text[] =
     "no_thread:\n"
     "  call void @__ada_rt_lock()\n"
     TASK_MARK_DEAD ("failed_state_addr", TEXT_OF (ACTIVATION_STATE_FAILED),
-                    "  call void @__ada_awake_dec(ptr %master)\n");
+                    "  call void @__ada_awake_dec(ptr %master)\n"))
+  RUNTIME_ROWS_END };
 
-const char Runtime_Activation_Wait_Text[] =
+const Runtime_Row Runtime_Activation_Wait_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_activation_complete", "void (ptr)",
+                   "__ada_restore_priority __ada_task_signal __ada_dispatch_point",
     "; The end of a task's activation: the priority it inherited from its\n"
     "; activator ends, the activator is told, and the body runs once the\n"
     "; activator, if it is now the more urgent, has had its turn.\n"
@@ -43134,10 +43538,9 @@ const char Runtime_Activation_Wait_Text[] =
     "  call void @__ada_task_signal(ptr %tcb)\n"
     "  store atomic i8 " TEXT_OF (ACTIVATION_STATE_RUNNING) ", ptr %state_addr release, align 1\n"
     "  call void @__ada_dispatch_point()\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i8 @__ada_activation_wait(ptr %tcb) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (LARGE_ROUTINE, "i8", "__ada_activation_wait", ("ptr", "%tcb"), "",
+                   "__ada_task_wake_seq __ada_task_park __ada_rt_yield",
     "entry:\n"
     "  %task_is_null = icmp eq ptr %tcb, null\n"
     "  br i1 %task_is_null, label %no_task, label %loop\n"
@@ -43182,25 +43585,37 @@ const char Runtime_Activation_Wait_Text[] =
     "  ret i8 %now\n"
     "\n"
     "done:\n"
-    "  ret i8 %state\n"
-    "}\n"
-    "\n";
+    "  ret i8 %state\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Self_Text[] =
-    "define linkonce_odr ptr @__ada_self() nounwind willreturn {\n"
+const Runtime_Row Runtime_Self_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_self", (), " nounwind willreturn", "__self_task",
     "entry:\n"
     "  %tcb = load ptr, ptr @__self_task\n"
-    "  ret ptr %tcb\n"
-    "}\n"
-    "\n";
+    "  ret ptr %tcb\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Master_Enter_Text[] =
-    "define linkonce_odr ptr @__ada_master_enter(i64 %scope_id, i8 %reclaim) {\n"
+const Runtime_Row Runtime_Master_Enter_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_master_enter", ("i64", "%scope_id", "i8", "%reclaim"),
+                   "",
+                   "__master_chain __master_free __ada_spare_take __master_spare calloc "
+                   "__ada_self __ada_rt_lock __ada_rt_unlock",
     "entry:\n"
     "  %enclosing = load ptr, ptr @__master_chain\n"
     "  %candidate = load ptr, ptr @__master_free\n"
     "  %fresh     = icmp eq ptr %candidate, null\n"
-    "  br i1 %fresh, label %alloc, label %reuse\n"
+    "  br i1 %fresh, label %spare, label %reuse\n"
+    "\n"
+    "spare:\n"
+    "  %idle     = load atomic ptr, ptr @__master_spare monotonic, align 8\n"
+    "  %no_spare = icmp eq ptr %idle, null\n"
+    "  br i1 %no_spare, label %alloc, label %adopt\n"
+    "\n"
+    "adopt:\n"
+    "  %adopted = call ptr @__ada_spare_take(ptr @__master_spare"
+      ", i64 " TEXT_OF (MASTER_RECORD_OFFSET_ENCLOSING_MASTER) ")\n"
+    "  %taken   = icmp ne ptr %adopted, null\n"
+    "  br i1 %taken, label %clear, label %alloc\n"
     "\n"
     "alloc:\n"
     "  %allocated = call ptr @calloc(iPTR 1"
@@ -43211,18 +43626,22 @@ const char Runtime_Master_Enter_Text[] =
     "  %free_link_addr = " MASTER_RECORD_FIELD ("%candidate", ENCLOSING_MASTER) "\n"
     "  %free_next      = load ptr, ptr %free_link_addr  ; the free list reuses the enclosing link\n"
     "  store ptr %free_next, ptr @__master_free\n"
-    "  %dependents_addr = " MASTER_RECORD_FIELD ("%candidate", DEPENDENT_LIST_HEAD) "\n"
+    "  br label %clear\n"
+    "\n"
+    "clear:\n"
+    "  %used = phi ptr [ %candidate, %reuse ], [ %adopted, %adopt ]\n"
+    "  %dependents_addr = " MASTER_RECORD_FIELD ("%used", DEPENDENT_LIST_HEAD) "\n"
     "  store ptr null, ptr %dependents_addr\n"
-    "  %awake_count_addr = " MASTER_RECORD_FIELD ("%candidate", AWAKE_COUNT) "\n"
+    "  %awake_count_addr = " MASTER_RECORD_FIELD ("%used", AWAKE_COUNT) "\n"
     "  store atomic i64 0, ptr %awake_count_addr monotonic, align 8\n"
-    "  %done_addr = " MASTER_RECORD_FIELD ("%candidate", DONE) "\n"
+    "  %done_addr = " MASTER_RECORD_FIELD ("%used", DONE) "\n"
     "  store i8 0, ptr %done_addr\n"
-    "  %owner_next_addr = " MASTER_RECORD_FIELD ("%candidate", OWNER_NEXT) "\n"
+    "  %owner_next_addr = " MASTER_RECORD_FIELD ("%used", OWNER_NEXT) "\n"
     "  store ptr null, ptr %owner_next_addr\n"
     "  br label %init\n"
     "\n"
     "init:\n"
-    "  %record         = phi ptr [ %allocated, %alloc ], [ %candidate, %reuse ]\n"
+    "  %record         = phi ptr [ %allocated, %alloc ], [ %used, %clear ]\n"
     "  %enclosing_addr = " MASTER_RECORD_FIELD ("%record", ENCLOSING_MASTER) "\n"
     "  store ptr %enclosing, ptr %enclosing_addr\n"
     "  %reclaim_addr = " MASTER_RECORD_FIELD ("%record", RECLAIM_DEPENDENTS) "\n"
@@ -43247,11 +43666,11 @@ const char Runtime_Master_Enter_Text[] =
     "\n"
     "push:\n"
     "  store ptr %record, ptr @__master_chain\n"
-    "  ret ptr %record\n"
-    "}\n"
-    "\n";
+    "  ret ptr %record\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Master_Disown_Text[] =
+const Runtime_Row Runtime_Master_Disown_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_master_disown", "void (ptr)", "",
     "define linkonce_odr void @__ada_master_disown(ptr %rec) {\n"
     "entry:\n"
     "  %owner_addr = " MASTER_RECORD_FIELD ("%rec", OWNER_TASK_CONTROL_BLOCK) "\n"
@@ -43281,10 +43700,12 @@ const char Runtime_Master_Disown_Text[] =
     "\n"
     "step:\n"
     "  %next_link_addr = " MASTER_RECORD_FIELD ("%node", OWNER_NEXT) "\n"
-    "  br label %loop\n";
+    "  br label %loop\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Master_Release_Text[] =
-    "define linkonce_odr void @__ada_all_tasks_unlink(ptr %tcb) {\n"
+const Runtime_Row Runtime_Master_Release_Text[] = {
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_all_tasks_unlink", ("ptr", "%tcb"), "",
+                   "__all_tasks",
     "entry:\n"
     "  %next_addr = " TASK_FIELD ("%tcb", ALL_TASKS_NEXT) "\n"
     "  br label %restart\n"
@@ -43324,10 +43745,10 @@ const char Runtime_Master_Release_Text[] =
     "  br label %out\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_task_independent", "void ()",
+                   "__ada_self __ada_rt_lock __ada_all_tasks_unlink __ada_rt_unlock",
     "; A server task of the runtime library makes itself independent, so the\n"
     "; end of the program neither waits for it nor joins it.\n"
     "define linkonce_odr void @__ada_task_independent() {\n"
@@ -43335,11 +43756,11 @@ const char Runtime_Master_Release_Text[] =
     "  call void @__ada_rt_lock()\n"
     "  call void @__ada_all_tasks_unlink(ptr %self)\n"
     "  call void @__ada_rt_unlock()\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr void @__ada_master_release(ptr %rec) {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_master_release", ("ptr", "%rec"), "",
+                   "__ada_rt_lock __ada_master_disown __ada_rt_unlock __ada_all_tasks_unlink "
+                   "free __tcb_free __master_chain __master_free",
     "entry:\n"
     "  call void @__ada_rt_lock()\n"
     "  call void @__ada_master_disown(ptr %rec)\n"
@@ -43393,11 +43814,119 @@ const char Runtime_Master_Release_Text[] =
     "  %free_masters = load ptr, ptr @__master_free\n"
     "  store ptr %free_masters, ptr %enclosing_addr  ; the free list reuses the enclosing link\n"
     "  store ptr %rec, ptr @__master_free\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Abort_Subtree_Text[] =
+const Runtime_Row Runtime_Task_Reclaim_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_task_reclaim", "i8 (ptr)",
+                   "__ada_task_join free __ada_rt_lock __ada_all_tasks_unlink __ada_rt_unlock "
+                   "__tcb_free",
+    "; RM 13.11.2(9): the deallocation of a task object that has not terminated\n"
+    "; leaves the task alone. One that has terminated can no longer be named,\n"
+    "; so its thread is joined and its discriminants are freed. A block that\n"
+    "; depends on a master stays on that master's list, which is walked without\n"
+    "; the lock while the master waits, and is reused when the master is\n"
+    "; released. A block with no master is on no list but the list of all\n"
+    "; tasks, so it is reused from here. Returns whether the task had terminated.\n"
+    "define linkonce_odr i8 @__ada_task_reclaim(ptr %tcb) {\n"
+    "entry:\n"
+    "  %task_is_null = icmp eq ptr %tcb, null\n"
+    "  br i1 %task_is_null, label %kept, label %ask\n"
+    "\n"
+    "ask:\n"
+    "  %terminated_addr = " TASK_FIELD ("%tcb", TERMINATED) "\n"
+    "  %terminated      = load atomic i8, ptr %terminated_addr acquire, align 1\n"
+    "  %is_terminated   = icmp ne i8 %terminated, 0\n"
+    "  br i1 %is_terminated, label %join, label %kept\n"
+    "\n"
+    "join:\n"
+    "  call void @__ada_task_join(ptr %tcb)\n"
+    "  %discriminants_addr = " TASK_FIELD ("%tcb", DISCRIMINANT_BLOCK) "\n"
+    "  %discriminants      = load ptr, ptr %discriminants_addr\n"
+    "  store ptr null, ptr %discriminants_addr\n"
+    "  call void @free(ptr %discriminants)\n"
+    "  %master_addr = " TASK_FIELD ("%tcb", MASTER_RECORD) "\n"
+    "  %master      = load ptr, ptr %master_addr\n"
+    "  %depends     = icmp ne ptr %master, null\n"
+    "  br i1 %depends, label %gone, label %unlink\n"
+    "\n"
+    "unlink:\n"
+    "  call void @__ada_rt_lock()\n"
+    "  call void @__ada_all_tasks_unlink(ptr %tcb)\n"
+    "  call void @__ada_rt_unlock()\n"
+    "  %free_link_addr = " TASK_FIELD ("%tcb", ALL_TASKS_NEXT) "\n"
+    "  %free_head      = load ptr, ptr @__tcb_free\n"
+    "  store ptr %free_head, ptr %free_link_addr  ; the block is reused, like a dependent's\n"
+    "  store ptr %tcb, ptr @__tcb_free\n"
+    "  br label %gone\n"
+    "\n"
+    "gone:\n"
+    "  ret i8 1\n"
+    "\n"
+    "kept:\n"
+    "  ret i8 0\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_spare_give", "void (ptr, ptr, i64)",
+                   "__ada_rt_lock __ada_rt_unlock",
+    "; A free list is a thread's own, and a thread that ends would take its list\n"
+    "; with it: the blocks of the tasks it awaited and the records of the\n"
+    "; masters it left. So a task that ends gives both lists to the spare ones,\n"
+    "; and a thread whose own list is empty takes from there before it\n"
+    "; allocates. %link is where a block of the list holds the next one.\n"
+    "define linkonce_odr void @__ada_spare_give(ptr %spare, ptr %own, i64 %link) {\n"
+    "entry:\n"
+    "  %first = load ptr, ptr %own\n"
+    "  %none  = icmp eq ptr %first, null\n"
+    "  br i1 %none, label %done, label %walk\n"
+    "\n"
+    "walk:\n"
+    "  %last      = phi ptr [ %first, %entry ], [ %following, %walk ]\n"
+    "  %link_addr = getelementptr i8, ptr %last, i64 %link\n"
+    "  %following = load ptr, ptr %link_addr\n"
+    "  %at_end    = icmp eq ptr %following, null\n"
+    "  br i1 %at_end, label %splice, label %walk\n"
+    "\n"
+    "splice:\n"
+    "  store ptr null, ptr %own\n"
+    "  call void @__ada_rt_lock()\n"
+    "  %spare_head = load ptr, ptr %spare\n"
+    "  store ptr %spare_head, ptr %link_addr\n"
+    "  store atomic ptr %first, ptr %spare monotonic, align 8\n"
+    "  call void @__ada_rt_unlock()\n"
+    "  br label %done\n"
+    "\n"
+    "done:\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_spare_take", "ptr (ptr, i64)",
+                   "__ada_rt_lock __ada_rt_unlock",
+    "define linkonce_odr ptr @__ada_spare_take(ptr %spare, i64 %link) {\n"
+    "entry:\n"
+    "  call void @__ada_rt_lock()\n"
+    "  %head  = load ptr, ptr %spare\n"
+    "  %empty = icmp eq ptr %head, null\n"
+    "  br i1 %empty, label %out, label %pop\n"
+    "\n"
+    "pop:\n"
+    "  %link_addr = getelementptr i8, ptr %head, i64 %link\n"
+    "  %next      = load ptr, ptr %link_addr\n"
+    "  store atomic ptr %next, ptr %spare monotonic, align 8\n"
+    "  br label %out\n"
+    "\n"
+    "out:\n"
+    "  call void @__ada_rt_unlock()\n"
+    "  ret ptr %head\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_free_lists_bequeath", "void ()",
+                   "__ada_spare_give __tcb_spare __tcb_free __master_spare __master_free",
+    "define linkonce_odr void @__ada_free_lists_bequeath() {\n"
+    "  call void @__ada_spare_give(ptr @__tcb_spare, ptr @__tcb_free"
+      ", i64 " TEXT_OF (TASK_CONTROL_BLOCK_OFFSET_ALL_TASKS_NEXT) ")\n"
+    "  call void @__ada_spare_give(ptr @__master_spare, ptr @__master_free"
+      ", i64 " TEXT_OF (MASTER_RECORD_OFFSET_ENCLOSING_MASTER) ")\n"
+    "  ret void\n")
+  RUNTIME_ROWS_END };
+
+const Runtime_Row Runtime_Abort_Subtree_Text[] = {
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_abort_subtree", "void (ptr, ptr)",
+                   "__ada_abort_awaits_deferral __ada_task_signal __ada_abort_release_call",
     "; The owned masters are listed newest first, so the walk covers the ones\n"
     "; entered since %stop. Those are every master an abortable part holds when\n"
     "; its select's trigger completes, or every master of the task when %stop is\n"
@@ -43454,11 +43983,11 @@ const char Runtime_Abort_Subtree_Text[] =
     "  br label %next_master\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Master_Complete_Text[] =
+const Runtime_Row Runtime_Master_Complete_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_master_signal_dependents", "void (ptr)", "__ada_task_signal",
     "; The dependents of a master test their terminate condition again whenever\n"
     "; the master's state changes: when it completes, and when its awake count\n"
     "; reaches zero.\n"
@@ -43480,21 +44009,21 @@ const char Runtime_Master_Complete_Text[] =
     "  br label %loop\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_master_complete(ptr %rec) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_master_complete", ("ptr", "%rec"), "",
+                   "__ada_rt_lock __ada_master_signal_dependents __ada_rt_unlock",
     "entry:\n"
     "  call void @__ada_rt_lock()\n"
     "  %done_addr = " MASTER_RECORD_FIELD ("%rec", DONE) "\n"
     "  store i8 1, ptr %done_addr\n"
     "  call void @__ada_master_signal_dependents(ptr %rec)\n"
     "  call void @__ada_rt_unlock()\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Awake_Decrement_Text[] =
+const Runtime_Row Runtime_Awake_Decrement_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_awake_dec", "void (ptr)",
+               "__ada_master_signal_dependents __ada_try_passify",
     "define linkonce_odr void @__ada_awake_dec(ptr %rec) {\n"
     "entry:\n"
     "  %no_master = icmp eq ptr %rec, null\n"
@@ -43515,9 +44044,11 @@ const char Runtime_Awake_Decrement_Text[] =
     "  br i1 %no_owner, label %done, label %try_owner\n"
     "\n"
     "try_owner:\n"
-    "  call void @__ada_try_passify(ptr %owner)\n";
+    "  call void @__ada_try_passify(ptr %owner)\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Try_Passify_Text[] =
+const Runtime_Row Runtime_Try_Passify_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_try_passify", "void (ptr)", "__ada_task_signal __ada_awake_dec",
     "define linkonce_odr void @__ada_try_passify(ptr %tcb) {\n"
     "entry:\n"
     "  %at_terminate_addr = " TASK_FIELD ("%tcb", AWAITING_TERMINATE_ALTERNATIVE) "\n"
@@ -43563,9 +44094,11 @@ const char Runtime_Try_Passify_Text[] =
     "  call void @__ada_task_signal(ptr %tcb)\n"
     "  %master_addr = " TASK_FIELD ("%tcb", MASTER_RECORD) "\n"
     "  %master      = load ptr, ptr %master_addr\n"
-    "  call void @__ada_awake_dec(ptr %master)\n";
+    "  call void @__ada_awake_dec(ptr %master)\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Unpassify_Text[] =
+const Runtime_Row Runtime_Unpassify_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_unpassify", "void (ptr)", "",
     "define linkonce_odr void @__ada_unpassify(ptr %tcb) {\n"
     "entry:\n"
     "  %passive_addr = " TASK_FIELD ("%tcb", PASSIVE) "\n"
@@ -43589,9 +44122,14 @@ const char Runtime_Unpassify_Text[] =
     "  br i1 %no_owner, label %done, label %wake_owner\n"
     "\n"
     "wake_owner:\n"
-    "  call void @__ada_unpassify(ptr %owner)\n";
+    "  call void @__ada_unpassify(ptr %owner)\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Terminate_Wait_Text[] =
+const Runtime_Row Runtime_Terminate_Wait_Text[] = {
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_term_wait", "i8 (ptr)",
+                   "__ada_task_wake_seq __ada_rt_lock __ada_task_dead __ada_task_lock "
+                   "__ada_queue_has_open __ada_task_unlock __ada_try_passify __master_done "
+                   "__ada_rt_unlock __ada_task_park __ada_unpassify",
     "; RM 9.4: a task at an open terminate alternative serves any call that\n"
     "; arrives, and dies once its master is complete and every other dependent\n"
     "; of that master is passive or dead. The conditions are read under the\n"
@@ -43658,19 +44196,18 @@ const char Runtime_Terminate_Wait_Text[] =
     "\n"
     "die:\n"
     "  call void @__ada_rt_unlock()\n"
-    "  ret i8 1\n"
-    "}\n"
-    "\n";
+    "  ret i8 1\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Master_Current_Text[] =
-    "define linkonce_odr ptr @__ada_master_current() {\n"
+const Runtime_Row Runtime_Master_Current_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_master_current", (), "", "__master_chain",
     "entry:\n"
     "  %rec = load ptr, ptr @__master_chain\n"
-    "  ret ptr %rec\n"
-    "}\n"
-    "\n";
+    "  ret ptr %rec\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Master_Find_Text[] =
+const Runtime_Row Runtime_Master_Find_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_master_find", "ptr (i64)", "__master_chain __self_task",
     "; The master of an access type is a scope enclosing the code that allocates\n"
     "; through it. So it is on the chain of masters this thread has entered, or,\n"
     "; beyond the outermost of those, on the chain of the master this task\n"
@@ -43715,12 +44252,12 @@ const char Runtime_Master_Find_Text[] =
     "\n"
     "out:\n"
     "  %result = phi ptr [ null, %outermost ], [ null, %depended ], [ %rec, %check ]\n"
-    "  ret ptr %result\n"
-    "}\n"
-    "\n";
+    "  ret ptr %result\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Master_Unwind_Text[] =
-    "define linkonce_odr void @__ada_master_unwind(ptr %saved) {\n"
+const Runtime_Row Runtime_Master_Unwind_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_master_unwind", ("ptr", "%saved"), "",
+                   "__ada_master_current __ada_master_unwind_all",
     "entry:\n"
     "  %current  = call ptr @__ada_master_current()\n"
     "  %at_saved = icmp eq ptr %current, %saved\n"
@@ -43733,9 +44270,10 @@ const char Runtime_Master_Unwind_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_master_unwind_all", "void (ptr)",
+               "__ada_master_current __ada_master_complete __ada_rt_lock __ada_task_complete "
+               "__ada_rt_unlock __ada_master_join_dependents __ada_master_release",
     "define linkonce_odr void @__ada_master_unwind_all(ptr %saved) noinline {\n"
     "entry:\n"
     "  br label %check\n"
@@ -43784,9 +44322,11 @@ const char Runtime_Master_Unwind_Text[] =
     "  call void @__ada_rt_unlock()\n"
     "  call void @__ada_master_join_dependents(ptr %current)\n"
     "  call void @__ada_master_release(ptr %current)\n"
-    "  br label %check\n";
+    "  br label %check\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Master_Leave_Text[] =
+const Runtime_Row Runtime_Master_Leave_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_master_join_dependents", "void (ptr)", "__ada_task_join",
     "; RM 9.3: a master waits for every task that depends on it, including any\n"
     "; that its dependents create while it waits. A task allocated by another\n"
     "; task through an access type of this master joins the list at its head,\n"
@@ -43824,18 +44364,20 @@ const char Runtime_Master_Leave_Text[] =
     "  br label %walk\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_master_leave(ptr %rec) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_master_leave", ("ptr", "%rec"), "",
+                   "__ada_master_join_dependents __ada_master_release",
     "entry:\n"
     "  call void @__ada_master_join_dependents(ptr %rec)\n"
     "  call void @__ada_master_release(ptr %rec)\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Join_Text[] =
+const Runtime_Row Runtime_Task_Join_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_task_join", "void (ptr)",
+               "__ada_rt_lock __ada_rt_unlock __ada_task_threads __ada_dispatch_block "
+               "__ada_rt_thread_join __ada_dispatch_unblock __ada_task_signal "
+               "__ada_task_wake_seq __ada_task_park",
     "define linkonce_odr void @__ada_task_join(ptr %tcb) {\n"
     "entry:\n"
     "  %task_is_null = icmp eq ptr %tcb, null\n"
@@ -43876,9 +44418,12 @@ const char Runtime_Task_Join_Text[] =
     "park:\n"
     "  %_expired = call i32 @__ada_task_park(ptr %tcb, i32 %seq, i32 0"
       ", i64 " ADA_DEADLINE_NEVER ")\n"
-    "  br label %wait\n";
+    "  br label %wait\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Settle_Text[] =
+const Runtime_Row Runtime_Task_Settle_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_task_settle", "void (ptr)",
+               "__ada_dispatch_block __ada_rt_thread_settle __ada_dispatch_unblock",
     "define linkonce_odr void @__ada_task_settle(ptr %task) {\n"
     "entry:\n"
     "  %thread_id_addr = " TASK_FIELD ("%task", THREAD_IDENTIFIER) "\n"
@@ -43889,11 +44434,15 @@ const char Runtime_Task_Settle_Text[] =
     "settle:\n"
     "  call void @__ada_dispatch_block()\n"
     "  call void @__ada_rt_thread_settle(ptr %thread_id)\n"
-    "  call void @__ada_dispatch_unblock()\n";
+    "  call void @__ada_dispatch_unblock()\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Start_Text[] =
-    "define linkonce_odr ptr @__ada_task_start(ptr %task_func, ptr %parent_frame, ptr %master"
-      ", ptr %name, i64 %stack, ptr %object) {\n"
+const Runtime_Row Runtime_Task_Start_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_task_start", ("ptr", "%task_func",
+                    "ptr", "%parent_frame", "ptr", "%master", "ptr", "%name", "i64", "%stack",
+                    "ptr", "%object"), "",
+                   "__ada_task_create __ada_task_activate __ada_activation_wait "
+                   "__exc.tasking_error __ada_raise",
     "entry:\n"
     "  %tcb         = call ptr @__ada_task_create(ptr %task_func, ptr %parent_frame, ptr %master"
       ", ptr %name)\n"
@@ -43908,11 +44457,12 @@ const char Runtime_Task_Start_Text[] =
     RAISE_RUNTIME_EXCEPTION ("tasking_error_id", "tasking_error")
     "\n"
     "done:\n"
-    "  ret ptr %tcb\n"
-    "}\n"
-    "\n";
+    "  ret ptr %tcb\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Parallel_Chunk_Text[] =
+const Runtime_Row Runtime_Parallel_Chunk_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_parallel_chunk", "ptr (ptr, ptr)",
+                   "__ada_activation_complete __ada_rt_lock __ada_task_complete __ada_rt_unlock",
     "; One logical thread of control of a parallel construct: the chunk record\n"
     "; holds the static link, the chunk procedure the compiler wrote for the\n"
     "; construct, the chunk's index, the first and last values of its share of\n"
@@ -43940,12 +44490,13 @@ const char Runtime_Parallel_Chunk_Text[] =
     "  call void @__ada_rt_lock()\n"
     "  call void @__ada_task_complete(ptr %tcb, i8 0)\n"
     "  call void @__ada_rt_unlock()\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n";
+    "  ret ptr null\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Join_All_Text[] =
-    "define linkonce_odr void @__ada_join_all() {\n"
+const Runtime_Row Runtime_Join_All_Text[] = {
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_join_all", (), "",
+                   "__ada_rt_lock __master_done __all_tasks __ada_task_signal __ada_rt_unlock "
+                   "__ada_task_join",
     "entry:\n"
     "  call void @__ada_rt_lock()\n"
     "  store i8 1, ptr @__master_done  ; the terminate alternatives may die\n"
@@ -43990,12 +44541,12 @@ const char Runtime_Join_All_Text[] =
     "\n"
     "exit:\n"
     "  call void @__ada_rt_unlock()\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Queue_Unlink_Text[] =
-    "define linkonce_odr i8 @__ada_queue_unlink(ptr %qhp, ptr %rv) {\n"
+const Runtime_Row Runtime_Queue_Unlink_Text[] = {
+  RUNTIME_DEFINED (LARGE_ROUTINE, "i8", "__ada_queue_unlink", ("ptr", "%qhp", "ptr", "%rv"), "",
+                   "",
     "entry:\n"
     RENDEZVOUS_QUEUE_UNLINK (
       "  %matches = icmp eq ptr %current, %rv\n"
@@ -44006,11 +44557,11 @@ const char Runtime_Queue_Unlink_Text[] =
     "  ret i8 1\n"
     "\n"
     "not_found:\n"
-    "  ret i8 0\n"
-    "}\n"
-    "\n";
+    "  ret i8 0\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Dead_Text[] =
+const Runtime_Row Runtime_Task_Dead_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_abort_takes_effect", "i1 (ptr)", "",
     "; RM 9.8(6-11): an abort takes effect on a task only outside its\n"
     "; abort-deferred operations: protected actions, Initialize, Adjust and\n"
     "; Finalize, and the assignments that call them. The thread counts their\n"
@@ -44044,9 +44595,8 @@ const char Runtime_Task_Dead_Text[] =
     "  ret i1 true\n"
     "\n"
     "no:\n"
-    "  ret i1 false\n"
-    "}\n"
-    "\n"
+    "  ret i1 false\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_abort_deferral", "void (i32)", "__abort_deferral",
     "; Add 1 to the thread's own word on entering an abort-deferred operation,\n"
     "; and -1 on leaving it. The environment task counts even before it has a\n"
     "; control block, and a pair with nothing in between folds away.\n"
@@ -44054,9 +44604,8 @@ const char Runtime_Task_Dead_Text[] =
     "  %depth   = load i32, ptr @__abort_deferral\n"
     "  %stepped = add i32 %depth, %step\n"
     "  store i32 %stepped, ptr @__abort_deferral\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_abort_awaits_deferral", "void (ptr)", "",
     "; RM D.6(3): on one processor an abort takes effect at the first point\n"
     "; outside the abort-deferred operation it found its task in. The aborter\n"
     "; leaves a mark in the task's depth word; the task reads its own word where\n"
@@ -44077,29 +44626,23 @@ const char Runtime_Task_Dead_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i1 @__ada_abort_is_due() alwaysinline nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "i1", "__ada_abort_is_due", (), " alwaysinline nounwind",
+                   "__abort_deferral",
     "  %held = load i32, ptr @__abort_deferral\n"
     "  %due  = icmp eq i32 %held, " TEXT_OF (ABORT_DEFERRAL_DUE) "\n"
-    "  ret i1 %due\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_abort_due_seen() nounwind {\n"
+    "  ret i1 %due\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_abort_due_seen", (), " nounwind", "__abort_deferral",
     "  store i32 0, ptr @__abort_deferral\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_self_bind", "void (ptr)", "__self_task __abort_deferral",
     "; Bind a control block to the thread that runs it.\n"
     "define linkonce_odr void @__ada_self_bind(ptr %tcb) alwaysinline nounwind {\n"
     "  store ptr %tcb, ptr @__self_task\n"
     "  %deferral_field_addr = " TASK_FIELD ("%tcb", ABORT_DEFERRAL) "\n"
     "  store ptr @__abort_deferral, ptr %deferral_field_addr\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i1 @__ada_task_dead(ptr %tcb) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "i1", "__ada_task_dead", ("ptr", "%tcb"), "", "",
     "entry:\n"
     "  %completed_addr     = " TASK_FIELD ("%tcb", COMPLETED) "\n"
     "  %completed          = load i8, ptr %completed_addr\n"
@@ -44111,12 +44654,14 @@ const char Runtime_Task_Dead_Text[] =
     "  %finished           = icmp ne i8 %finished_flags, 0\n"
     "  %abnormal           = icmp eq i8 %abort_pending, 1\n"
     "  %dead               = or i1 %finished, %abnormal\n"
-    "  ret i1 %dead\n"
-    "}\n"
-    "\n";
+    "  ret i1 %dead\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Await_Abnormal_Teardown_Text[] =
-    "define linkonce_odr void @__ada_await_abnormal_teardown(ptr %task, ptr %self) {\n"
+const Runtime_Row Runtime_Await_Abnormal_Teardown_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_await_abnormal_teardown", ("ptr", "%task",
+                    "ptr", "%self"), "",
+                   "__ada_task_wake_seq __ada_task_settle __ada_abort_takes_effect "
+                   "__ada_task_park",
     "entry:\n"
     "  %terminated_addr    = " TASK_FIELD ("%task", TERMINATED) "\n"
     "  %abort_pending_addr = " TASK_FIELD ("%task", ABORT_PENDING) "\n"
@@ -44147,12 +44692,11 @@ const char Runtime_Await_Abnormal_Teardown_Text[] =
     "  br label %loop\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Callable_Text[] =
-    "define linkonce_odr i8 @__ada_task_callable(ptr %tcb) {\n"
+const Runtime_Row Runtime_Task_Callable_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "i8", "__ada_task_callable", ("ptr", "%tcb"), "", "__ada_task_dead",
     "entry:\n"
     "  %task_is_null = icmp eq ptr %tcb, null\n"
     "  br i1 %task_is_null, label %no_task, label %check\n"
@@ -44164,31 +44708,33 @@ const char Runtime_Task_Callable_Text[] =
     "  %dead      = call i1 @__ada_task_dead(ptr %tcb)\n"
     "  %dead_byte = zext i1 %dead to i8\n"
     "  %callable  = xor i8 %dead_byte, 1\n"
-    "  ret i8 %callable\n"
-    "}\n"
-    "\n";
+    "  ret i8 %callable\n")
+  RUNTIME_ROWS_END };
 
 #define TAGGED_CELL_ACCESSOR_TEXT(name, spelling, word, relies_on, applies, emit) \
-    "define linkonce_odr ptr @" TAGGED_LIBRARY_ACCESSOR spelling "(ptr %tag)"   \
-      " alwaysinline nounwind {\n"                                              \
-    "  %cell_at = getelementptr ptr, ptr %tag, i32 -" TEXT_OF (word) "\n"       \
-    "  %cell    = load ptr, ptr %cell_at\n"                                     \
-    "  ret ptr %cell\n"                                                         \
-    "}\n"
+  RUNTIME_ROW (ROUTINE, "__ada_tag_" spelling, "ptr (ptr)", "",                   \
+    "define linkonce_odr ptr @" TAGGED_LIBRARY_ACCESSOR spelling "(ptr %tag)"     \
+      " alwaysinline nounwind {\n"                                                \
+    "  %cell_at = getelementptr ptr, ptr %tag, i32 -" TEXT_OF (word) "\n"         \
+    "  %cell    = load ptr, ptr %cell_at\n"                                       \
+    "  ret ptr %cell\n"                                                           \
+    "}\n")
 
-#define ANCESTRY_WORD(record, field)                                            \
+#define ANCESTRY_WORD(record, field)                                    \
   "getelementptr iPTR, ptr " record ", i32 " TEXT_OF (ANCESTRY_##field)
 
-#define NAMES_WORD(record, field)                                               \
+#define NAMES_WORD(record, field)                                   \
   "getelementptr ptr, ptr " record ", i32 " TEXT_OF (NAMES_##field)
 
-const char Runtime_Tagged_Text[] =
+const Runtime_Row Runtime_Tagged_Text[] = {
+  RUNTIME_PROSE (
     "; A tag is the address of a type's first primitive slot. The words below\n"
     "; it are the type's capabilities, each at a fixed place and null when the\n"
     "; program never asks for it. The library reads a capability through the\n"
     "; function named after it, and a program that names one of these functions\n"
-    "; asks for that capability of every tagged type.\n"
+    "; asks for that capability of every tagged type.\n")
     TAGGED_CAPABILITY_LIST (TAGGED_CELL_ACCESSOR_TEXT)
+  RUNTIME_ROW (ROUTINE, "__ada_tag_descends", "i1 (ptr, ptr, iPTR)", "",
     "; Whether the type a tag names is the type at this depth of its ancestry,\n"
     "; or descends from it: its ancestors are listed from the root down, so the\n"
     "; ancestor sought can only stand at its own depth.\n"
@@ -44211,7 +44757,8 @@ const char Runtime_Tagged_Text[] =
     "\n"
     "outside:\n"
     "  ret i1 false\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_tag_may_be_sent", "i1 (ptr)", "",
     "; Whether the type a tag names is declared where a value of it may be sent\n"
     "; to another partition: in a pure or shared passive unit, or in the visible\n"
     "; part of a remote types or remote call interface unit. The caller asks the\n"
@@ -44224,7 +44771,8 @@ const char Runtime_Tagged_Text[] =
     "  %sendable    = and iPTR %facts, " TEXT_OF (ANCESTRY_MAY_BE_SENT) "\n"
     "  %answer      = icmp ne iPTR %sendable, 0\n"
     "  ret i1 %answer\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_tag_implements", "i1 (ptr, ptr)", "",
     "; Whether the type a tag names implements an interface. The interfaces\n"
     "; follow the ancestors in the ancestry record.\n"
     "define linkonce_odr i1 @__ada_tag_implements(ptr %tag, ptr %interface) nounwind {\n"
@@ -44260,7 +44808,8 @@ const char Runtime_Tagged_Text[] =
     "\n"
     "absent:\n"
     "  ret i1 false\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_tag_interface_table", "ptr (ptr, ptr)", "",
     "; The table of an interface's operations for the type a tag names, or null\n"
     "; when the type does not implement it. The type's tables are pairs of the\n"
     "; interface's tag and the table, closed by a null pair.\n"
@@ -44292,7 +44841,8 @@ const char Runtime_Tagged_Text[] =
     "\n"
     "absent:\n"
     "  ret ptr null\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_tag_internal", "ptr (ptr, iPTR)", "__ada_tag_listed",
     "; The type whose external tag is this name, or null when the program holds\n"
     "; none. The table lists the entry of every type that can be made from its\n"
     "; external tag, and each entry holds the type's tag.\n"
@@ -44300,7 +44850,8 @@ const char Runtime_Tagged_Text[] =
       "nounwind {\n"
     "  %tag = call ptr @" TAGGED_REGISTRY_LOOKUP "(ptr %name, iPTR %length)\n"
     "  ret ptr %tag\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_tag_listed", "ptr (ptr, iPTR)", "__ada_tag_table",
     "define linkonce_odr ptr @" TAGGED_REGISTRY_LOOKUP "(ptr %name, iPTR %length) nounwind {\n"
     "entry:\n"
     "  %absent = icmp eq ptr @" TAGGED_REGISTRY_NAME ", null  ; a program that lists no type\n"
@@ -44358,30 +44909,36 @@ const char Runtime_Tagged_Text[] =
     "  ret ptr %tag\n"
     "\n"
     "unknown:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n";
+    "  ret ptr null\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Identity_Text[] =
+const Runtime_Row Runtime_Task_Identity_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_environment_task_marker",
+               "[" TEXT_OF (TASK_CONTROL_BLOCK_STRIDE) " x i8]", "",
     "; A task's identity is its control block. The environment task has none,\n"
     "; so it is identified by a marker of its own, shaped like a control block\n"
     "; so that it keeps its priorities in the same place every task does.\n"
     "@__ada_environment_task_marker = linkonce_odr global ["
       TEXT_OF (TASK_CONTROL_BLOCK_STRIDE) " x i8] zeroinitializer, align "
-      TEXT_OF (TASK_CONTROL_BLOCK_ALIGNMENT) "\n"
+      TEXT_OF (TASK_CONTROL_BLOCK_ALIGNMENT) "\n")
+  RUNTIME_ROW (ROUTINE, "__ada_task_identity", "ptr (ptr)", "__ada_environment_task_marker",
     "define linkonce_odr ptr @__ada_task_identity(ptr %tcb) alwaysinline nounwind {\n"
     "  %none     = icmp eq ptr %tcb, null\n"
     "  %identity = select i1 %none, ptr @__ada_environment_task_marker, ptr %tcb\n"
     "  ret ptr %identity\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_current_task", "ptr ()", "__ada_self __ada_task_identity",
     "define linkonce_odr ptr @__ada_current_task() nounwind {\n"
     "  %self     = call ptr @__ada_self()\n"
     "  %identity = call ptr @__ada_task_identity(ptr %self)\n"
     "  ret ptr %identity\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_environment_task", "ptr ()", "__ada_environment_task_marker",
     "define linkonce_odr ptr @__ada_environment_task() nounwind {\n"
     "  ret ptr @__ada_environment_task_marker\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_task_id_master", "ptr (ptr)",
+               "__ada_environment_task_marker __ada_task_identity",
     "; The task that executes the master a task depends on. That is the\n"
     "; environment task for a library-level task, and nothing for the\n"
     "; environment task itself.\n"
@@ -44407,7 +44964,8 @@ const char Runtime_Task_Identity_Text[] =
     "  %owner    = load ptr, ptr %owner_at\n"
     "  %identity = call ptr @__ada_task_identity(ptr %owner)\n"
     "  ret ptr %identity\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_task_id_terminated", "i8 (ptr)", "__ada_environment_task_marker",
     "define linkonce_odr i8 @__ada_task_id_terminated(ptr %tcb) nounwind {\n"
     "entry:\n"
     "  %environment = icmp eq ptr %tcb, @__ada_environment_task_marker\n"
@@ -44420,7 +44978,9 @@ const char Runtime_Task_Identity_Text[] =
     "  %flag_at = " TASK_FIELD ("%tcb", TERMINATED) "\n"
     "  %flag    = load atomic i8, ptr %flag_at acquire, align 1\n"
     "  ret i8 %flag\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_task_id_callable", "i8 (ptr)",
+               "__ada_environment_task_marker __master_done __ada_task_callable",
     "; The environment task completes when the main subprogram returns.\n"
     "define linkonce_odr i8 @__ada_task_id_callable(ptr %tcb) nounwind {\n"
     "entry:\n"
@@ -44436,8 +44996,9 @@ const char Runtime_Task_Identity_Text[] =
     "block:\n"
     "  %callable = call i8 @__ada_task_callable(ptr %tcb)\n"
     "  ret i8 %callable\n"
-    "}\n"
-    "define linkonce_odr i8 @__ada_task_id_activated(ptr %tcb) nounwind {\n"
+    "}\n")
+  RUNTIME_DEFINED (ROUTINE, "i8", "__ada_task_id_activated", ("ptr", "%tcb"), " nounwind",
+                   "__ada_environment_task_marker",
     "entry:\n"
     "  %environment = icmp eq ptr %tcb, @__ada_environment_task_marker\n"
     "  br i1 %environment, label %running, label %block\n"
@@ -44450,25 +45011,31 @@ const char Runtime_Task_Identity_Text[] =
     "  %state    = load atomic i8, ptr %state_at acquire, align 1\n"
     "  %complete = icmp ne i8 %state, " TEXT_OF (ACTIVATION_STATE_PENDING) "\n"
     "  %answer   = zext i1 %complete to i8\n"
-    "  ret i8 %answer\n"
-    "}\n"
-    "\n";
+    "  ret i8 %answer\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Priority_Text[] =
+const Runtime_Row Runtime_Priority_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_dispatching_policy", "i8", "",
     "; RM D.1: a task's base priority and the priority it inherits are fields of\n"
     "; its control block (for the environment task, of its marker), and its\n"
     "; active priority is the higher of the two. Inheritance nests: each source\n"
     "; raises the inherited priority and gives back what it found.\n"
-    "@__ada_dispatching_policy = linkonce_odr global i8 0\n"
-    "@__ada_locking_policy     = linkonce_odr global i8 0\n"
-    "@__ada_queuing_policy     = linkonce_odr global i8 0\n"
-    "@__ada_blocking_policy    = linkonce_odr global i8 0\n"
-    "@__ada_protected_depth    = linkonce_odr thread_local(initialexec) global i32 0\n"
+    "@__ada_dispatching_policy = linkonce_odr global i8 0\n")
+  RUNTIME_ROW (OBJECT, "__ada_locking_policy", "i8", "",
+    "@__ada_locking_policy     = linkonce_odr global i8 0\n")
+  RUNTIME_ROW (OBJECT, "__ada_queuing_policy", "i8", "",
+    "@__ada_queuing_policy     = linkonce_odr global i8 0\n")
+  RUNTIME_ROW (OBJECT, "__ada_blocking_policy", "i8", "",
+    "@__ada_blocking_policy    = linkonce_odr global i8 0\n")
+  RUNTIME_ROW (OBJECT, "__ada_protected_depth", "i32", "",
+    "@__ada_protected_depth    = linkonce_odr thread_local(initialexec) global i32 0\n")
+  RUNTIME_ROW (ROUTINE, "__ada_base_priority", "i32 (ptr)", "",
     "define linkonce_odr i32 @__ada_base_priority(ptr %holder) nounwind {\n"
     "  %base_at = " TASK_FIELD ("%holder", BASE_PRIORITY) "\n"
     "  %base    = load atomic i32, ptr %base_at monotonic, align 4\n"
     "  ret i32 %base\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_active_priority", "i32 (ptr)", "",
     "; RM D.11(4): a held task's base priority is below every other\n"
     "define linkonce_odr i32 @__ada_active_priority(ptr %holder) nounwind {\n"
     "  %base_at      = " TASK_FIELD ("%holder", BASE_PRIORITY) "\n"
@@ -44482,12 +45049,15 @@ const char Runtime_Priority_Text[] =
     "  %raised       = icmp sgt i32 %inherited, %base\n"
     "  %active       = select i1 %raised, i32 %inherited, i32 %base\n"
     "  ret i32 %active\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_running_priority", "i32 ()",
+               "__ada_current_task __ada_active_priority",
     "define linkonce_odr i32 @__ada_running_priority() nounwind {\n"
     "  %self   = call ptr @__ada_current_task()\n"
     "  %active = call i32 @__ada_active_priority(ptr %self)\n"
     "  ret i32 %active\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_inherit_priority", "i32 (ptr, i32)", "",
     "; The holder inherits %priority until its source ends, which then gives\n"
     "; back the inherited priority this returns.\n"
     "define linkonce_odr i32 @__ada_inherit_priority(ptr %holder, i32 %priority) nounwind {\n"
@@ -44497,17 +45067,24 @@ const char Runtime_Priority_Text[] =
     "  %kept         = select i1 %raised, i32 %priority, i32 %inherited\n"
     "  store atomic i32 %kept, ptr %inherited_at monotonic, align 4\n"
     "  ret i32 %inherited\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_restore_priority", "void (ptr, i32)", "",
     "define linkonce_odr void @__ada_restore_priority(ptr %holder, i32 %inherited) nounwind {\n"
     "  %inherited_at = " TASK_FIELD ("%holder", INHERITED_PRIORITY) "\n"
     "  store atomic i32 %inherited, ptr %inherited_at monotonic, align 4\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_set_base_priority", "void (ptr, i32)", "",
     "define linkonce_odr void @__ada_set_base_priority(ptr %holder, i32 %priority) nounwind {\n"
     "  %base_at = " TASK_FIELD ("%holder", BASE_PRIORITY) "\n"
     "  store atomic i32 %priority, ptr %base_at monotonic, align 4\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_change_priority", "void (ptr, i32)",
+               "__ada_dispatching __ada_set_base_priority __ada_queued_call_reorder "
+               "__ada_current_task __ada_dispatch_seize __ada_unqueue __ada_ready_queue "
+               "__ada_ready __ada_dispatch_away __ada_dispatch_free __ada_dispatch_obtain "
+               "__ada_dispatch_point",
     "; Ada.Dynamic_Priorities.Set_Priority (RM D.5.1(10)): the new base priority\n"
     "; takes effect at once. Under a dispatching policy, a task that is running or\n"
     "; ready goes to the tail of the ready queue for its new active priority\n"
@@ -44549,7 +45126,9 @@ const char Runtime_Priority_Text[] =
     "  call void @__ada_queued_call_reorder(ptr %holder)\n"
     "  call void @__ada_dispatch_point()\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_call_priority", "void (ptr)",
+               "__ada_task_identity __ada_active_priority",
     "; RM D.4(8): a call's priority is its caller's active priority.\n"
     "define linkonce_odr void @__ada_call_priority(ptr %rv) nounwind {\n"
     "  %caller_addr   = " RENDEZVOUS_RECORD_FIELD ("%rv", CALLER) "\n"
@@ -44560,7 +45139,10 @@ const char Runtime_Priority_Text[] =
     "  %priority_addr = " RENDEZVOUS_RECORD_FIELD ("%rv", CALL_PRIORITY) "\n"
     "  store i8 %priority, ptr %priority_addr\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_queued_call_reorder", "void (ptr)",
+               "__ada_queuing_policy __ada_lock_word __ada_task_lock __ada_queue_unlink "
+               "__ada_call_priority __ada_queue_append __ada_unlock_word __ada_task_unlock",
     "; RM D.4(10): under Priority_Queuing, the call a task has queued takes the\n"
     "; task's new priority when its base priority is set, and moves to the place\n"
     "; in its queue that priority gives it. The call is touched only while it is\n"
@@ -44628,7 +45210,11 @@ const char Runtime_Priority_Text[] =
     "\n"
     "done:\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_tasking_configure", "void (i32, i8, i8, i8, i8)",
+                   "__ada_set_base_priority __ada_environment_task_marker __ada_restore_priority "
+                   "__ada_dispatching_policy __ada_locking_policy __ada_queuing_policy "
+                   "__ada_blocking_policy __ada_processor_holder",
     "; The main subprogram passes the environment task's priority and the\n"
     "; policies chosen by the partition's configuration pragmas. Under a\n"
     "; dispatching policy the environment task starts out holding the processor.\n"
@@ -44652,11 +45238,12 @@ const char Runtime_Priority_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Blocking_Text[] =
+const Runtime_Row Runtime_Blocking_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_protected_action", "void (i32)",
+                   "__ada_abort_deferral __ada_protected_depth",
     "; A protected action is abort-deferred (RM 9.8), and the thread counts how\n"
     "; deep it is in protected actions. Where the partition detects blocking,\n"
     "; an operation that may block raises Program_Error inside one (RM 9.5.1,\n"
@@ -44667,10 +45254,9 @@ const char Runtime_Blocking_Text[] =
     "  %depth   = load i32, ptr @__ada_protected_depth\n"
     "  %stepped = add i32 %depth, %step\n"
     "  store i32 %stepped, ptr @__ada_protected_depth\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_blocking_check() {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_blocking_check", (), "",
+                   "__ada_protected_depth __ada_blocking_policy __exc.program_error __ada_raise",
     "entry:\n"
     "  %depth     = load i32, ptr @__ada_protected_depth\n"
     "  %protected = icmp sgt i32 %depth, 0\n"
@@ -44685,11 +45271,11 @@ const char Runtime_Blocking_Text[] =
     RAISE_RUNTIME_EXCEPTION ("program_error_id", "program_error")
     "\n"
     "allowed:\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Dispatching_Text[] =
+const Runtime_Row Runtime_Dispatching_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_dispatch_lock", "i32", "",
     "; RM D.2: under a task dispatching policy the partition runs as if on one\n"
     "; processor. One control block holds the processor at a time; the others are\n"
     "; blocked on a word or ready. The ready ones wait in one queue, highest active\n"
@@ -44697,16 +45283,20 @@ const char Runtime_Dispatching_Text[] =
     "; thread runs only while its control block holds the processor, and gives it\n"
     "; away when it waits, delays or ends, or when it sees a ready task of higher\n"
     "; priority at a dispatching point.\n"
-    "@__ada_dispatch_lock      = linkonce_odr global i32 0\n"
-    "@__ada_processor_holder   = linkonce_odr global ptr null\n"
-    "@__ada_ready_queue        = linkonce_odr global ptr null\n"
-    "@__ada_sleeping_queue     = linkonce_odr global ptr null\n"
-    "define linkonce_odr i1 @__ada_dispatching() nounwind {\n"
+    "@__ada_dispatch_lock      = linkonce_odr global i32 0\n")
+  RUNTIME_ROW (OBJECT, "__ada_processor_holder", "ptr", "",
+    "@__ada_processor_holder   = linkonce_odr global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__ada_ready_queue", "ptr", "",
+    "@__ada_ready_queue        = linkonce_odr global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__ada_sleeping_queue", "ptr", "",
+    "@__ada_sleeping_queue     = linkonce_odr global ptr null\n")
+  RUNTIME_DEFINED (ROUTINE, "i1", "__ada_dispatching", (), " nounwind",
+                   "__ada_dispatching_policy",
     "  %policy     = load i8, ptr @__ada_dispatching_policy\n"
     "  %dispatched = icmp ne i8 %policy, 0\n"
-    "  ret i1 %dispatched\n"
-    "}\n"
-    "\n"
+    "  ret i1 %dispatched\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_partition_processors", "i32 ()",
+                   "__ada_dispatching __ada_processors_online",
     "; RM D.16: the processors the partition's tasks run on. Dispatched as on one\n"
     "; processor, the partition has one whatever the machine has. Otherwise it has\n"
     "; as many as the system lets the program run on, and one where the system\n"
@@ -44724,9 +45314,9 @@ const char Runtime_Dispatching_Text[] =
     "\n"
     "done:\n"
     "  %processors = phi i32 [ 1, %entry ], [ %counted, %count ]\n"
-    "  ret i32 %processors\n"
-    "}\n"
-    "\n"
+    "  ret i32 %processors\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_seize", "void ()",
+                   "__ada_dispatch_lock __ada_rt_yield",
     "; The queues are a leaf lock: nothing is locked or awaited while they are\n"
     "; held.\n"
     "define linkonce_odr void @__ada_dispatch_seize() nounwind {\n"
@@ -44743,14 +45333,13 @@ const char Runtime_Dispatching_Text[] =
     "  br label %try\n"
     "\n"
     "held:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_dispatch_free() nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_dispatch_free", (), " nounwind",
+                   "__ada_dispatch_lock",
     "  store atomic i32 0, ptr @__ada_dispatch_lock release, align 4\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_ready", "void (ptr, i1)",
+                   "__ada_active_priority __ada_ready_queue",
     "; A ready task joins the queue behind every task of its active priority, or\n"
     "; ahead of them when %first is set (RM D.2.3(9-13)). A caller that woke it\n"
     "; for a rendezvous has lent it the caller's priority for its place in the\n"
@@ -44789,9 +45378,8 @@ const char Runtime_Dispatching_Text[] =
     "  %block_next_addr = " TASK_FIELD ("%block", READY_NEXT) "\n"
     "  store ptr %queued, ptr %block_next_addr\n"
     "  store ptr %block, ptr %link\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_unqueue", "i1 (ptr, ptr)", "",
     "; Remove %block from the queue whose head %head_addr holds. False if it was\n"
     "; not there.\n"
     "define linkonce_odr i1 @__ada_unqueue(ptr %head_addr, ptr %block) nounwind {\n"
@@ -44819,9 +45407,9 @@ const char Runtime_Dispatching_Text[] =
     "  ret i1 true\n"
     "\n"
     "absent:\n"
-    "  ret i1 false\n"
-    "}\n"
-    "\n"
+    "  ret i1 false\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_next", "void ()",
+                   "__ada_ready_queue __ada_processor_holder __ada_word_wake",
     "; The head of the ready queue takes the processor, or nobody does.\n"
     "define linkonce_odr void @__ada_dispatch_next() nounwind {\n"
     "entry:\n"
@@ -44851,17 +45439,15 @@ const char Runtime_Dispatching_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_away", "void (ptr)", "__ada_dispatch_next",
     "; With the queues held, %self gives the processor to the head of the queue.\n"
     "define linkonce_odr void @__ada_dispatch_away(ptr %self) nounwind {\n"
     "  %word_addr = " TASK_FIELD ("%self", DISPATCH_WORD) "\n"
     "  store atomic i32 0, ptr %word_addr monotonic, align 4\n"
     "  call void @__ada_dispatch_next()\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_obtain", "void (ptr)", "__ada_word_sleep",
     "; A ready task's thread sleeps until its control block is given the\n"
     "; processor.\n"
     "define linkonce_odr void @__ada_dispatch_obtain(ptr %self) nounwind {\n"
@@ -44869,9 +45455,10 @@ const char Runtime_Dispatching_Text[] =
     "  %parked_addr = " TASK_FIELD ("%self", DISPATCH_PARKED) "\n"
     "  %_granted    = call i32 @__ada_word_sleep(ptr %word_addr, i32 0, ptr %parked_addr, i32 0"
       ", i64 " ADA_DEADLINE_NEVER ")\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_requeue", "void (ptr, i1)",
+                   "__ada_dispatch_seize __ada_ready __ada_dispatch_away __ada_dispatch_free "
+                   "__ada_dispatch_obtain",
     "; %self, which holds the processor, joins the ready queue and waits for its\n"
     "; turn: at the tail for a delay that does not block and for Yield, at the\n"
     "; head when it is preempted.\n"
@@ -44881,10 +45468,9 @@ const char Runtime_Dispatching_Text[] =
     "  call void @__ada_dispatch_away(ptr %self)\n"
     "  call void @__ada_dispatch_free()\n"
     "  call void @__ada_dispatch_obtain(ptr %self)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_dispatch_yield() nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_dispatch_yield", (), " nounwind",
+                   "__ada_dispatching __ada_current_task __ada_dispatch_requeue __ada_rt_yield",
     "entry:\n"
     "  %dispatched = call i1 @__ada_dispatching()\n"
     "  br i1 %dispatched, label %yield, label %threads\n"
@@ -44899,9 +45485,11 @@ const char Runtime_Dispatching_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_point", "void ()",
+                   "__ada_dispatching __ada_current_task __ada_active_priority "
+                   "__ada_dispatch_seize __ada_ready_queue __ada_ready __ada_dispatch_away "
+                   "__ada_dispatch_free __ada_dispatch_obtain",
     "; A dispatching point: a ready task of higher priority than the running one\n"
     "; preempts it, and the preempted task goes to the head of its queue.\n"
     "define linkonce_odr void @__ada_dispatch_point() nounwind {\n"
@@ -44935,9 +45523,11 @@ const char Runtime_Dispatching_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_task_hold", "void (ptr, i8)",
+                   "__ada_dispatching __ada_current_task __ada_dispatch_seize __ada_ready "
+                   "__ada_dispatch_away __ada_dispatch_free __ada_dispatch_obtain __ada_unqueue "
+                   "__ada_ready_queue __ada_dispatch_point",
     "; RM D.11: holding a task makes its base priority the held one, and\n"
     "; continuing it gives its own back. A ready task moves within the queue, and\n"
     "; a task that holds itself gives the processor away.\n"
@@ -44976,15 +45566,15 @@ const char Runtime_Dispatching_Text[] =
     "settled:\n"
     "  call void @__ada_dispatch_free()\n"
     "  call void @__ada_dispatch_point()\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i8 @__ada_task_held(ptr %holder) nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "i8", "__ada_task_held", ("ptr", "%holder"), " nounwind", "",
     "  %held_addr = " TASK_FIELD ("%holder", HELD) "\n"
     "  %held      = load atomic i8, ptr %held_addr monotonic, align 1\n"
-    "  ret i8 %held\n"
-    "}\n"
-    "\n"
+    "  ret i8 %held\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_lend", "void (ptr)",
+                   "__ada_dispatching __ada_current_task __ada_active_priority "
+                   "__ada_dispatch_seize __ada_unqueue __ada_ready_queue __ada_ready "
+                   "__ada_dispatch_free",
     "; A caller that wakes a server waiting at an accept lends the server its own\n"
     "; priority, so the rendezvous starts as soon as the caller is blocked.\n"
     "define linkonce_odr void @__ada_dispatch_lend(ptr %server) nounwind {\n"
@@ -45028,9 +45618,9 @@ const char Runtime_Dispatching_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_admit", "void (ptr)",
+                   "__ada_dispatching __ada_dispatch_seize __ada_ready __ada_dispatch_free",
     "; A task whose thread starts was made ready by its activator. The thread\n"
     "; waits for its turn before the task does anything.\n"
     "define linkonce_odr void @__ada_dispatch_admit(ptr %tcb) nounwind {\n"
@@ -45045,10 +45635,9 @@ const char Runtime_Dispatching_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_dispatch_start(ptr %tcb) nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_dispatch_start", ("ptr", "%tcb"), " nounwind",
+                   "__ada_dispatching __ada_dispatch_obtain",
     "entry:\n"
     "  %dispatched = call i1 @__ada_dispatching()\n"
     "  br i1 %dispatched, label %wait, label %done\n"
@@ -45058,9 +45647,10 @@ const char Runtime_Dispatching_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_block", "void ()",
+                   "__ada_dispatching __ada_current_task __ada_dispatch_seize "
+                   "__ada_dispatch_away __ada_dispatch_free",
     "; A wait the system does for the running task, such as the end of a thread\n"
     "; it joins, blocks the task: the processor goes to another until the wait is\n"
     "; over and the task is ready again.\n"
@@ -45077,10 +45667,10 @@ const char Runtime_Dispatching_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_dispatch_unblock() nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_dispatch_unblock", (), " nounwind",
+                   "__ada_dispatching __ada_current_task __ada_dispatch_seize "
+                   "__ada_dispatch_ready_self __ada_dispatch_free __ada_dispatch_obtain",
     "entry:\n"
     "  %dispatched = call i1 @__ada_dispatching()\n"
     "  br i1 %dispatched, label %unblock, label %done\n"
@@ -45094,9 +45684,9 @@ const char Runtime_Dispatching_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_ready_self", "void (ptr)",
+                   "__ada_ready __ada_processor_holder __ada_dispatch_next",
     "; With the queues held: a task whose wait ended by itself is ready, and takes\n"
     "; the processor if nobody holds it.\n"
     "define linkonce_odr void @__ada_dispatch_ready_self(ptr %self) nounwind {\n"
@@ -45111,9 +45701,10 @@ const char Runtime_Dispatching_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_leave", "void (ptr)",
+                   "__ada_dispatching __ada_dispatch_seize __ada_dispatch_away "
+                   "__ada_dispatch_free",
     "; A task that has ended gives the processor away for good.\n"
     "define linkonce_odr void @__ada_dispatch_leave(ptr %tcb) nounwind {\n"
     "entry:\n"
@@ -45127,9 +45718,12 @@ const char Runtime_Dispatching_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_wait_word", "i32 (ptr, i32, ptr, i32, i64)",
+                   "__ada_dispatching __ada_word_sleep __ada_current_task __ada_dispatch_seize "
+                   "__ada_dispatch_free __ada_rt_monotonic_ns __ada_sleeping_queue "
+                   "__ada_dispatch_away __ada_unqueue __ada_dispatch_ready_self "
+                   "__ada_dispatch_obtain",
     "; The one park in the runtime. Under a dispatching policy the task is blocked\n"
     "; on the word: it gives the processor away, sleeps, and is made ready again\n"
     "; by whoever wakes the word or, at the deadline, by itself; then it waits\n"
@@ -45201,9 +45795,10 @@ const char Runtime_Dispatching_Text[] =
     "readied:\n"
     "  call void @__ada_dispatch_free()\n"
     "  call void @__ada_dispatch_obtain(ptr %self)\n"
-    "  ret i32 %result\n"
-    "}\n"
-    "\n"
+    "  ret i32 %result\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_wake_word", "void (ptr, ptr)",
+                   "__ada_dispatching __ada_dispatch_seize __ada_sleeping_queue __ada_ready "
+                   "__ada_dispatch_free __ada_word_wake",
     "; Waking a word makes every task blocked on it ready, in the order they\n"
     "; blocked (RM D.2.3(9)), before the sleeping threads are woken.\n"
     "define linkonce_odr void @__ada_wake_word(ptr %w, ptr %parked) {\n"
@@ -45245,11 +45840,19 @@ const char Runtime_Dispatching_Text[] =
     "\n"
     "rouse:\n"
     "  call void @__ada_word_wake(ptr %w, ptr %parked)\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Entry_Call_Text[] =
+const Runtime_Row Runtime_Entry_Call_Text[] = {
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_entry_call", "i8 (ptr, i64, ptr, i64)",
+                   "__ada_blocking_check __ada_rv_init __ada_self __exc.tasking_error "
+                   "__ada_raise __ada_task_lock __ada_abort_takes_effect __ada_task_unlock "
+                   "__ada_task_dead __ada_open_entry __ada_spin_budget __ada_cpu_relax "
+                   "__ada_rt_lock __ada_abort_awaits_deferral __ada_task_signal "
+                   "__ada_abort_release_call __ada_abort_subtree __ada_rt_unlock "
+                   "__ada_message_import __ada_set_pending_rendezvous __ada_queue_append "
+                   "__ada_partner_spin __ada_unpassify __ada_dispatch_lend __ada_rv_withdraw "
+                   "__ada_wait_word __ada_await_abnormal_teardown __ada_task_settle",
     "; One entry call for all three forms named in RM 9.5, 9.7.2 and 9.7.3. The\n"
     "; deadline is 0 for a conditional call, never for a plain one, and for a\n"
     "; timed call the moment it gives up. Returns 1 if the rendezvous took place\n"
@@ -45510,9 +46113,16 @@ const char Runtime_Entry_Call_Text[] =
     "  %has_exception = icmp ne i64 %exception_id, 0\n"
     "  br i1 %has_exception, label %raise_bridged, label %rendezvous_done\n"
     "\n"
+    "; A caller told that its server ended waits for the server's thread, and\n"
+    "; no other: a server that is finalizing what it declared can raise\n"
+    "; Program_Error in a call requeued to its protected object (RM 9.4(20)),\n"
+    "; and that caller is not to wait for the rest of the finalization.\n"
     "raise_bridged:\n"
-    "  %server_dead = call i1 @__ada_task_dead(ptr %task)\n"
-    "  br i1 %server_dead, label %settle_server, label %raise_now\n"
+    "  %ended_id     = ptrtoint ptr @__exc.tasking_error to i64\n"
+    "  %told_of_end  = icmp eq i64 %exception_id, %ended_id\n"
+    "  %server_dead  = call i1 @__ada_task_dead(ptr %task)\n"
+    "  %settles      = and i1 %told_of_end, %server_dead\n"
+    "  br i1 %settles, label %settle_server, label %raise_now\n"
     "\n"
     "settle_server:\n"
     "  call void @__ada_task_settle(ptr %task)\n"
@@ -45522,12 +46132,13 @@ const char Runtime_Entry_Call_Text[] =
     RAISE_BRIDGED_IDENTITY ("exception_id", "%rv")
     "\n"
     "rendezvous_done:\n"
-    "  ret i8 1\n"
-    "}\n"
-    "\n";
+    "  ret i8 1\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Queue_Take_Text[] =
-    "define linkonce_odr ptr @__ada_queue_take(ptr %self, i64 %entry_idx) {\n"
+const Runtime_Row Runtime_Queue_Take_Text[] = {
+  RUNTIME_DEFINED (LARGE_ROUTINE, "ptr", "__ada_queue_take", ("ptr", "%self",
+                    "i64", "%entry_idx"), "",
+                   "__ada_task_identity __ada_active_priority __ada_inherit_priority",
     "entry:\n"
     "  %qhp = " TASK_FIELD ("%self", RENDEZVOUS_QUEUE_HEAD) "\n"
     RENDEZVOUS_QUEUE_UNLINK (
@@ -45555,12 +46166,14 @@ const char Runtime_Queue_Take_Text[] =
     "  ret ptr %current\n"
     "\n"
     "none:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n";
+    "  ret ptr null\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Accept_Wait_Text[] =
-    "define linkonce_odr ptr @__ada_accept_wait(ptr %self, i64 %entry_idx, ptr %monitor) {\n"
+const Runtime_Row Runtime_Accept_Wait_Text[] = {
+  RUNTIME_DEFINED (LARGE_ROUTINE, "ptr", "__ada_accept_wait", ("ptr", "%self",
+                    "i64", "%entry_idx", "ptr", "%monitor"), "",
+                   "__ada_spin_for_call __ada_task_wake_seq __ada_abort_takes_effect "
+                   "__ada_task_park __ada_task_lock __ada_queue_take __ada_task_unlock",
     "entry:\n"
     "  %monitor_addr = " TASK_FIELD ("%self", MONITOR_BODY) "\n"
     "  store ptr %monitor, ptr %monitor_addr\n"
@@ -45614,13 +46227,13 @@ const char Runtime_Accept_Wait_Text[] =
     "found:\n"
     "  store i64 " TEXT_OF (ACCEPTING_ENTRY_NONE) ", ptr %accepting_entry_addr\n"
     "  call void @__ada_task_unlock(ptr %self)\n"
-    "  ret ptr %rv\n"
-    "}\n"
-    "\n";
+    "  ret ptr %rv\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Select_Publication_Text[] =
-    "define linkonce_odr void @__ada_select_publish(ptr %self, ptr %list, i8 %terminate"
-      ", ptr %monitor) {\n"
+const Runtime_Row Runtime_Select_Publication_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_select_publish", ("ptr", "%self", "ptr", "%list",
+                    "i8", "%terminate", "ptr", "%monitor"), "",
+                   "__ada_task_lock __ada_task_unlock",
     "entry:\n"
     "  call void @__ada_task_lock(ptr %self)\n"
     "  %monitor_addr = " TASK_FIELD ("%self", MONITOR_BODY) "\n"
@@ -45632,10 +46245,9 @@ const char Runtime_Select_Publication_Text[] =
     "  %accepting_entry_addr = " TASK_FIELD ("%self", ACCEPTING_ENTRY_INDEX) "\n"
     "  store i64 " TEXT_OF (ACCEPTING_ENTRY_SELECTIVE_WAIT) ", ptr %accepting_entry_addr\n"
     "  call void @__ada_task_unlock(ptr %self)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i8 @__ada_select_expire(ptr %self) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "i8", "__ada_select_expire", ("ptr", "%self"), "",
+                   "__ada_task_lock __ada_queue_has_open __ada_task_unlock",
     "entry:\n"
     "  call void @__ada_task_lock(ptr %self)\n"
     "  %open_byte = call i8 @__ada_queue_has_open(ptr %self)\n"
@@ -45649,12 +46261,14 @@ const char Runtime_Select_Publication_Text[] =
     "\n"
     "refuse:\n"
     "  call void @__ada_task_unlock(ptr %self)\n"
-    "  ret i8 0\n"
-    "}\n"
-    "\n";
+    "  ret i8 0\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Accept_Try_Text[] =
-    "define linkonce_odr ptr @__ada_accept_try(ptr %self, i64 %entry_idx, ptr %offered) {\n"
+const Runtime_Row Runtime_Accept_Try_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_accept_try", ("ptr", "%self", "i64", "%entry_idx",
+                    "ptr", "%offered"), "",
+                   "__ada_task_lock __ada_queuing_policy __ada_queue_best_offered "
+                   "__ada_queue_take __ada_task_unlock",
     "entry:\n"
     "  %queue_head_addr = " TASK_FIELD ("%self", RENDEZVOUS_QUEUE_HEAD) "\n"
     "  %head  = load atomic ptr, ptr %queue_head_addr monotonic, align 8\n"
@@ -45691,18 +46305,17 @@ const char Runtime_Accept_Try_Text[] =
     "  ret ptr %rv\n"
     "\n"
     "none:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n";
+    "  ret ptr null\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Open_Entry_Text[] =
-    "define linkonce_odr i8 @__ada_open_entry(ptr %self, i64 %entry_idx) {\n"
+const Runtime_Row Runtime_Open_Entry_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "i8", "__ada_open_entry", ("ptr", "%self", "i64", "%entry_idx"), "",
+                   "__ada_list_offers",
     "  %open_list_addr = " TASK_FIELD ("%self", OPEN_ENTRY_LIST) "\n"
     "  %open_list      = load ptr, ptr %open_list_addr\n"
     "  %offered        = call i8 @__ada_list_offers(ptr %open_list, i64 %entry_idx)\n"
-    "  ret i8 %offered\n"
-    "}\n"
-    "\n"
+    "  ret i8 %offered\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_list_offers", "i8 (ptr, i64)", "",
     "; Whether the open-entry list %open_list, if there is one, offers the entry.\n"
     "define linkonce_odr i8 @__ada_list_offers(ptr %open_list, i64 %entry_idx) {\n"
     "entry:\n"
@@ -45732,20 +46345,19 @@ const char Runtime_Open_Entry_Text[] =
     "  ret i8 1\n"
     "\n"
     "none:\n"
-    "  ret i8 0\n"
-    "}\n"
-    "\n";
+    "  ret i8 0\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Queue_Has_Open_Text[] =
-    "define linkonce_odr i8 @__ada_queue_has_open(ptr %self) {\n"
+const Runtime_Row Runtime_Queue_Has_Open_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "i8", "__ada_queue_has_open", ("ptr", "%self"), "",
+                   "__ada_queue_first_offered",
     "  %open_list_addr = " TASK_FIELD ("%self", OPEN_ENTRY_LIST) "\n"
     "  %open_list      = load ptr, ptr %open_list_addr\n"
     "  %first          = call i64 @__ada_queue_first_offered(ptr %self, ptr %open_list)\n"
     "  %some           = icmp ne i64 %first, " TEXT_OF (ACCEPTING_ENTRY_NONE) "\n"
     "  %open_byte      = zext i1 %some to i8\n"
-    "  ret i8 %open_byte\n"
-    "}\n"
-    "\n"
+    "  ret i8 %open_byte\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_queue_first_offered", "i64 (ptr, ptr)", "__ada_list_offers",
     "; The entry of the first queued call that the open-entry list offers.\n"
     "define linkonce_odr i64 @__ada_queue_first_offered(ptr %self, ptr %open_list) {\n"
     "entry:\n"
@@ -45774,9 +46386,8 @@ const char Runtime_Queue_Has_Open_Text[] =
     "  ret i64 %entry_index\n"
     "\n"
     "none:\n"
-    "  ret i64 " TEXT_OF (ACCEPTING_ENTRY_NONE) "\n"
-    "}\n"
-    "\n"
+    "  ret i64 " TEXT_OF (ACCEPTING_ENTRY_NONE) "\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_queue_best_offered", "i64 (ptr, ptr)", "",
     "; RM D.4(15): the entry a selective wait accepts under Priority_Queuing is\n"
     "; the one whose queue holds the call of highest priority and, of those, the\n"
     "; one whose alternative comes first in the list, which is textual order.\n"
@@ -45830,11 +46441,13 @@ const char Runtime_Queue_Has_Open_Text[] =
     "  br label %alternatives\n"
     "\n"
     "done:\n"
-    "  ret i64 %best\n"
-    "}\n"
-    "\n";
+    "  ret i64 %best\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Select_Block_Text[] =
+const Runtime_Row Runtime_Select_Block_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_select_block", "i8 (ptr, i64)",
+                   "__ada_spin_for_call __ada_task_lock __ada_abort_takes_effect "
+                   "__ada_queue_has_open __ada_task_wake_seq __ada_task_unlock __ada_task_park",
     "; A selective wait with nothing to serve parks on the task's own word until\n"
     "; a caller signals it or the deadline of its delay alternative passes.\n"
     "; Returns 1 if the deadline passed.\n"
@@ -45860,12 +46473,11 @@ const char Runtime_Select_Block_Text[] =
     "\n"
     "wake:\n"
     "  call void @__ada_task_unlock(ptr %self)\n"
-    "  ret i8 0\n"
-    "}\n"
-    "\n";
+    "  ret i8 0\n")
+  RUNTIME_ROWS_END };
 
-#define PROTECTED_LOCK_WORDS                                                       \
-  "  %lock_addr        = " PROTECTED_HEADER_FIELD ("%po", LOCK_WORD) "\n"          \
+#define PROTECTED_LOCK_WORDS                                                \
+  "  %lock_addr        = " PROTECTED_HEADER_FIELD ("%po", LOCK_WORD) "\n"   \
   "  %lock_parked_addr = " PROTECTED_HEADER_FIELD ("%po", LOCK_PARKED) "\n"
 
 #define COMPLETE_QUEUED_CALL(record)                                                              \
@@ -45875,7 +46487,8 @@ const char Runtime_Select_Block_Text[] =
   "  store atomic i32 " TEXT_OF (RENDEZVOUS_COMPLETE) ", ptr %completion_addr seq_cst, align 4\n" \
   "  call void @__ada_wake_word(ptr %completion_addr, ptr %waiter_parked_addr)\n"
 
-const char Runtime_Protected_Text[] =
+const Runtime_Row Runtime_Protected_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_init", "void (ptr, ptr, ptr, i32)", "",
     "; Protected objects (RM 9.4/9.5). Each object has one lock word, a shared\n"
     "; read lock for functions, one entry queue in arrival order, and a static\n"
     "; per-type table of barrier and body pairs.\n"
@@ -45897,10 +46510,10 @@ const char Runtime_Protected_Text[] =
     "  store i8 0, ptr %finalized_addr\n"
     "  %ceiling_at = " PROTECTED_HEADER_FIELD ("%po", CEILING) "\n"
     "  store i32 %ceiling, ptr %ceiling_at\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_ceiling_check", "void (ptr)",
+                   "__ada_locking_policy __ada_running_priority __exc.program_error __ada_raise",
     "; RM D.3(13): under Ceiling_Locking, a task whose active priority is above\n"
     "; the object's ceiling may not call it.\n"
     "define linkonce_odr void @__ada_prot_ceiling_check(ptr %po) {\n"
@@ -45920,25 +46533,25 @@ const char Runtime_Protected_Text[] =
     RAISE_RUNTIME_EXCEPTION ("program_error_id", "program_error")
     "\n"
     "allowed:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_enter", "void (ptr)",
+                   "__ada_prot_ceiling_check __ada_prot_lock",
     "; A protected action called by the program: check the ceiling, then lock.\n"
     "define linkonce_odr void @__ada_prot_enter(ptr %po) {\n"
     "  call void @__ada_prot_ceiling_check(ptr %po)\n"
     "  call void @__ada_prot_lock(ptr %po)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr void @__ada_prot_enter_shared(ptr %po) {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_prot_enter_shared", ("ptr", "%po"), "",
+                   "__ada_prot_ceiling_check __ada_prot_lock_shared",
     "  call void @__ada_prot_ceiling_check(ptr %po)\n"
     "  call void @__ada_prot_lock_shared(ptr %po)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_lock", "void (ptr)",
+                   "__ada_protected_action __ada_lock_word __ada_locking_policy "
+                   "__ada_current_task __ada_inherit_priority",
     "; The lock word is 0 when free, -1 when held exclusively, and n > 0 when\n"
     "; held by n readers. Under Ceiling_Locking the holder runs at the ceiling\n"
     "; (RM D.3(9)), and the object keeps the priority it inherited before, for\n"
@@ -45962,11 +46575,10 @@ const char Runtime_Protected_Text[] =
     "  br label %held\n"
     "\n"
     "held:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr void @__ada_prot_lock_shared(ptr %po) {\n"
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_prot_lock_shared", ("ptr", "%po"), "",
+                   "__ada_protected_action __ada_spin_budget __ada_cpu_relax __ada_wait_word",
     "entry:\n"
     PROTECTED_LOCK_WORDS
     "  call void @__ada_protected_action(i32 1)\n"
@@ -45988,11 +46600,11 @@ const char Runtime_Protected_Text[] =
     "  br label %try\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr void @__ada_prot_unlock(ptr %po) {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_prot_unlock", ("ptr", "%po"), "",
+                   "__ada_locking_policy __ada_current_task __ada_restore_priority "
+                   "__ada_unlock_word __ada_protected_action",
     "entry:\n"
     PROTECTED_LOCK_WORDS
     "  %policy  = load i8, ptr @__ada_locking_policy\n"
@@ -46009,11 +46621,10 @@ const char Runtime_Protected_Text[] =
     "release:\n"
     "  call void @__ada_unlock_word(ptr %lock_addr, ptr %lock_parked_addr)\n"
     "  call void @__ada_protected_action(i32 -1)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr void @__ada_prot_unlock_shared(ptr %po) {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_prot_unlock_shared", ("ptr", "%po"), "",
+                   "__ada_protected_action __ada_wake_word",
     "entry:\n"
     PROTECTED_LOCK_WORDS
     "  %readers_before = atomicrmw sub ptr %lock_addr, i32 1 seq_cst\n"
@@ -46026,10 +46637,10 @@ const char Runtime_Protected_Text[] =
     "  br label %out\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_release", "void (ptr, i64)",
+                   "__ada_trigger_completes __ada_wake_word",
     "; RM 9.5.3: complete every queued caller of every entry of the object with\n"
     "; the given exception identity, in arrival order.\n"
     "define linkonce_odr void @__ada_prot_release(ptr %po, i64 %eid) {\n"
@@ -46052,10 +46663,10 @@ const char Runtime_Protected_Text[] =
     "  br label %loop\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_service", "void (ptr)",
+                   "__ada_prot_serve __ada_prot_unlock __ada_requeue_drain __ada_dispatch_point",
     "; RM 9.5.3(13): the service loop that closes a protected action. It walks\n"
     "; the queue in arrival order, runs the first call whose barrier is open,\n"
     "; and starts again, so a body that opens another barrier is served in the\n"
@@ -46066,24 +46677,24 @@ const char Runtime_Protected_Text[] =
     "  call void @__ada_prot_unlock(ptr %po)\n"
     "  call void @__ada_requeue_drain()\n"
     "  call void @__ada_dispatch_point()\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_leave", "void (ptr)",
+                   "__ada_prot_unlock __ada_dispatch_point",
     "; The end of a protected action the program called is a dispatching point:\n"
     "; the action may have readied a task, and it gave back the ceiling it ran\n"
     "; at.\n"
     "define linkonce_odr void @__ada_prot_leave(ptr %po) {\n"
     "  call void @__ada_prot_unlock(ptr %po)\n"
     "  call void @__ada_dispatch_point()\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_prot_leave_shared(ptr %po) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_prot_leave_shared", ("ptr", "%po"), "",
+                   "__ada_prot_unlock_shared __ada_dispatch_point",
     "  call void @__ada_prot_unlock_shared(ptr %po)\n"
     "  call void @__ada_dispatch_point()\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_prot_serve", "void (ptr)",
+                   "__ada_trigger_completes __ada_wake_word __exc.program_error "
+                   "__ada_prot_release",
     "; The service pass itself, which leaves the lock held.\n"
     "define linkonce_odr void @__ada_prot_serve(ptr %po) {\n"
     "entry:\n"
@@ -46145,10 +46756,11 @@ const char Runtime_Protected_Text[] =
     "  br label %release\n"
     "\n"
     "release:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_requeue", "void (ptr, ptr, i64, i8)",
+                   "__ada_served_call_aborted __ada_requeue_cancel __ada_requeue_aim "
+                   "__ada_queue_append __ada_requeue_publish",
     "; RM 9.5.4: a requeue takes the call away from the entry body running it\n"
     "; and puts it back on the object's queue under the entry it names, all\n"
     "; under the lock the protected action already holds. Without abort, the\n"
@@ -46176,10 +46788,14 @@ const char Runtime_Protected_Text[] =
     "  call void @__ada_queue_append(ptr %queue_head_addr, ptr %rv)\n"
     "  call void @__ada_requeue_publish(ptr %rv, ptr %po, i8 " TEXT_OF (RENDEZVOUS_TARGET_PROTECTED)
       ", i8 %abort)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_prot_entry_call", "i8 (ptr, i64, ptr, i64)",
+                   "__ada_blocking_check __ada_self __ada_rv_init __ada_prot_ceiling_check "
+                   "__ada_prot_lock __ada_prot_unlock __exc.program_error __ada_raise "
+                   "__ada_queue_append __ada_prot_service __ada_register_pending "
+                   "__ada_abort_takes_effect __ada_spin_budget __ada_wait_word __ada_rv_withdraw "
+                   "__ada_set_pending_rendezvous __ada_message_import",
     "; One protected entry call for the plain, conditional and timed forms\n"
     "; (RM 9.5.3, 9.7.2, 9.7.3). The deadline is 0, never, or the moment a timed\n"
     "; call gives up. The call is queued, and the service pass that queueing\n"
@@ -46278,19 +46894,19 @@ const char Runtime_Protected_Text[] =
     RAISE_BRIDGED_IDENTITY ("exception_id", "%rv")
     "\n"
     "out:\n"
-    "  ret i8 1\n"
-    "}\n"
-    "\n"
+    "  ret i8 1\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_count", "i32 (ptr, i64)", "__ada_queue_count",
     "; E'Count: the number of calls queued on entry %idx, counted under the\n"
     "; lock the protected action already holds.\n"
     "define linkonce_odr i32 @__ada_prot_count(ptr %po, i64 %idx) {\n"
     "  %queue_head_addr = " PROTECTED_HEADER_FIELD ("%po", QUEUE_HEAD) "\n"
     "  %count = call i32 @__ada_queue_count(ptr %queue_head_addr, i64 %idx)\n"
-    "  ret i32 %count\n"
-    "}\n"
-    "\n"
+    "  ret i32 %count\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_finalize", "void (ptr)",
+                   "__ada_prot_lock __exc.program_error __ada_prot_release __ada_prot_unlock "
+                   "__ada_hook_protected_finalize",
     "; RM 9.4(20): finalizing an object raises Program_Error in each of its\n"
     "; queued callers, and every later call raises it at once.\n"
     "define linkonce_odr void @__ada_prot_finalize(ptr %po) {\n"
@@ -46302,54 +46918,59 @@ const char Runtime_Protected_Text[] =
     "  call void @__ada_prot_unlock(ptr %po)\n"
     "  %object = ptrtoint ptr %po to iPTR\n"
     "  call void @__ada_hook_protected_finalize(iPTR %object)\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-#define LIBRARY_HOOK_LIST(_)                                                  \
-  _ ("interrupt_handler",  "iPTR %code, iPTR %object")                        \
-  _ ("interrupt_attach",   "iPTR %code, iPTR %object, i32 %interrupt")        \
-  _ ("protected_finalize", "iPTR %object")                                    \
+#define LIBRARY_HOOK_LIST(_)                                           \
+  _ ("interrupt_handler",  "iPTR %code, iPTR %object")                 \
+  _ ("interrupt_attach",   "iPTR %code, iPTR %object, i32 %interrupt") \
+  _ ("protected_finalize", "iPTR %object")                             \
+  _ ("object_deallocated", "iPTR %object")                             \
   _ ("task_termination",   "iPTR %task, i32 %cause, iPTR %occurrence")
 
 #define TERMINATION_NORMAL              0
 #define TERMINATION_ABNORMAL            1
 #define TERMINATION_UNHANDLED_EXCEPTION 2
 
-#define LIBRARY_HOOK_TEXT(name, parameters)                                   \
-  "@__ada_hook." name " = linkonce_odr global ptr null\n"                     \
-  "define linkonce_odr void @__ada_hook_" name "(" parameters ") {\n"         \
-  "entry:\n"                                                                  \
-  "  %hook   = load atomic ptr, ptr @__ada_hook." name " acquire, align 8\n"  \
-  "  %absent = icmp eq ptr %hook, null\n"                                     \
-  "  br i1 %absent, label %out, label %tell\n"                                \
-  "\n"                                                                        \
-  "tell:\n"                                                                   \
-  "  call void %hook(" parameters ")\n"                                       \
-  "  br label %out\n"                                                         \
-  "\n"                                                                        \
-  "out:\n"                                                                    \
-  "  ret void\n"                                                              \
-  "}\n"                                                                       \
-  "\n"
+#define LIBRARY_HOOK_TEXT(name, parameters)                                                  \
+  RUNTIME_ROW (OBJECT, "__ada_hook." name, "ptr", "",                                        \
+  "@__ada_hook." name " = linkonce_odr global ptr null\n")                                   \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_hook_" name, "void (" parameters ")", "__ada_hook." name, \
+  "define linkonce_odr void @__ada_hook_" name "(" parameters ") {\n"                        \
+  "entry:\n"                                                                                 \
+  "  %hook   = load atomic ptr, ptr @__ada_hook." name " acquire, align 8\n"                 \
+  "  %absent = icmp eq ptr %hook, null\n"                                                    \
+  "  br i1 %absent, label %out, label %tell\n"                                               \
+  "\n"                                                                                       \
+  "tell:\n"                                                                                  \
+  "  call void %hook(" parameters ")\n"                                                      \
+  "  br label %out\n"                                                                        \
+  "\n"                                                                                       \
+  "out:\n"                                                                                   \
+  "  ret void\n")
 
-const char Runtime_Library_Hooks_Text[] =
+const Runtime_Row Runtime_Library_Hooks_Text[] = {
+  RUNTIME_PROSE (
     "; Hooks through which the runtime tells a library package about events.\n"
     "; Each hook is null until the package that handles it is elaborated and\n"
-    "; installs itself.\n"
-    LIBRARY_HOOK_LIST (LIBRARY_HOOK_TEXT);
+    "; installs itself.\n")
+    LIBRARY_HOOK_LIST (LIBRARY_HOOK_TEXT)
+  RUNTIME_ROWS_END };
 
-const char Runtime_Entry_Count_Text[] =
-    "define linkonce_odr i32 @__ada_entry_count(ptr %self, i64 %entry_idx) {\n"
+const Runtime_Row Runtime_Entry_Count_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_entry_count", ("ptr", "%self", "i64", "%entry_idx"),
+                   "", "__ada_task_lock __ada_queue_count __ada_task_unlock",
     "  call void @__ada_task_lock(ptr %self)\n"
     "  %queue_head_addr = " TASK_FIELD ("%self", RENDEZVOUS_QUEUE_HEAD) "\n"
     "  %count = call i32 @__ada_queue_count(ptr %queue_head_addr, i64 %entry_idx)\n"
     "  call void @__ada_task_unlock(ptr %self)\n"
-    "  ret i32 %count\n"
-    "}\n"
-    "\n";
+    "  ret i32 %count\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Accept_Complete_Text[] =
+const Runtime_Row Runtime_Accept_Complete_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_accept_complete", "void (ptr)",
+                   "__ada_served_unlink __ada_trigger_completes __ada_wake_word "
+                   "__ada_dispatch_point",
     "; The served list belongs to the server and is walked on the server's own\n"
     "; thread, so completing a call needs the server's lock and no other.\n"
     "define linkonce_odr void @__ada_accept_complete(ptr %rv) {\n"
@@ -46357,9 +46978,9 @@ const char Runtime_Accept_Complete_Text[] =
     "  call void @__ada_served_unlink(ptr %rv)\n"
     COMPLETE_QUEUED_CALL ("%rv")
     "  call void @__ada_dispatch_point()\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_served_unlink", "void (ptr)",
+                   "__ada_task_lock __ada_task_unlock __ada_restore_priority",
     "; Remove a call the server is done with from its served list, whether the\n"
     "; call was completed or handed on by a requeue.\n"
     "define linkonce_odr void @__ada_served_unlink(ptr %rv) {\n"
@@ -46391,19 +47012,21 @@ const char Runtime_Accept_Complete_Text[] =
     "  %server_at       = " RENDEZVOUS_RECORD_FIELD ("%rv", SERVER_PRIORITY) "\n"
     "  %server_priority = load i32, ptr %server_at\n"
     "  call void @__ada_restore_priority(ptr %target, i32 %server_priority)\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Requeue_Text[] =
+const Runtime_Row Runtime_Requeue_Text[] = {
+  RUNTIME_ROW (OBJECT, "__requeued_to_protected", "ptr", "",
     "; RM 9.5.4: a requeue hands the call (its record and parameter block) to\n"
     "; another entry, and the caller keeps waiting on the record until that\n"
     "; entry completes it. A call requeued out of a protected action waits on\n"
     "; the thread that ran the action until its lock is released, so no other\n"
     "; object is ever locked inside an action.\n"
-    "@__requeued_to_protected = linkonce_odr thread_local(initialexec) global ptr null\n"
+    "@__requeued_to_protected = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__requeued_to_tasks", "ptr", "",
     "@__requeued_to_tasks = linkonce_odr thread_local(initialexec) global ptr null\n"
-    "\n"
+    "\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_requeue_aim", "void (ptr, ptr, i64, i8, i8)", "",
     "; Point the record at the server it is queued on and say how that server\n"
     "; locks its queue. Whether the caller may still withdraw the call is\n"
     "; written along with them.\n"
@@ -46421,9 +47044,8 @@ const char Runtime_Requeue_Text[] =
     "  store atomic i8 1, ptr %requeued_addr seq_cst, align 1\n"
     "  %target_addr = " RENDEZVOUS_RECORD_FIELD ("%rv", TARGET_TASK) "\n"
     "  store atomic ptr %target, ptr %target_addr seq_cst, align 8\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_requeue_publish", "void (ptr, ptr, i8, i8)", "",
     "; The caller's aborter finds the call through the caller's pending target.\n"
     "; The target is cleared first and written last, so a reader that sees it\n"
     "; unchanged before and after reading the kind has a matching pair. A call\n"
@@ -46450,9 +47072,8 @@ const char Runtime_Requeue_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_requeue_aborted", "i1 (ptr, i8)", "__ada_abort_takes_effect",
     "; RM 9.5.4(13-14): a call requeued with abort is cancelled if its caller\n"
     "; has been aborted. It keeps the expiration time of its timed or\n"
     "; conditional call, which may already have passed.\n"
@@ -46466,9 +47087,8 @@ const char Runtime_Requeue_Text[] =
     "  ret i1 %gone\n"
     "\n"
     "no:\n"
-    "  ret i1 false\n"
-    "}\n"
-    "\n"
+    "  ret i1 false\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_served_call_aborted", "i1 (ptr)", "__ada_self",
     "; Whether the caller of a call that an entry body is serving has been\n"
     "; aborted. A protected action defers the abort of the thread that runs it,\n"
     "; and that thread is the caller where the caller serves its own call: its\n"
@@ -46506,10 +47126,9 @@ const char Runtime_Requeue_Text[] =
     "  ret i1 true\n"
     "\n"
     "no:\n"
-    "  ret i1 false\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i1 @__ada_requeue_late(i64 %deadline, i8 %abort) {\n"
+    "  ret i1 false\n")
+  RUNTIME_DEFINED (ROUTINE, "i1", "__ada_requeue_late", ("i64", "%deadline", "i8", "%abort"),
+                   "", "__ada_rt_monotonic_ns",
     "entry:\n"
     "  %willing = icmp ne i8 %abort, 0\n"
     "  %timed   = icmp ne i64 %deadline, " ADA_DEADLINE_NEVER "\n"
@@ -46522,17 +47141,17 @@ const char Runtime_Requeue_Text[] =
     "  ret i1 %past\n"
     "\n"
     "no:\n"
-    "  ret i1 false\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_requeue_cancel(ptr %rv) {\n"
+    "  ret i1 false\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_requeue_cancel", ("ptr", "%rv"), "",
+                   "__ada_wake_word",
     "  %completion_addr    = " RENDEZVOUS_RECORD_FIELD ("%rv", COMPLETION_WORD) "\n"
     "  %waiter_parked_addr = " RENDEZVOUS_RECORD_FIELD ("%rv", WAITER_PARKED) "\n"
     "  store atomic i32 " TEXT_OF (RENDEZVOUS_WITHDRAWN) ", ptr %completion_addr seq_cst, align 4\n"
     "  call void @__ada_wake_word(ptr %completion_addr, ptr %waiter_parked_addr)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_rv_withdraw", "i8 (ptr)",
+                   "__ada_task_lock __ada_prot_lock __ada_queue_unlink __ada_prot_unlock "
+                   "__ada_task_unlock",
     "; Withdraw a call from wherever it is queued now. Lock the server that the\n"
     "; record names and read the record again; if a requeue moved the call in\n"
     "; the meantime, follow it. A call requeued without abort, or one that is\n"
@@ -46601,9 +47220,9 @@ const char Runtime_Requeue_Text[] =
     "  ret i8 %found\n"
     "\n"
     "kept:\n"
-    "  ret i8 0\n"
-    "}\n"
-    "\n"
+    "  ret i8 0\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_register_pending", "void (ptr, ptr)",
+                   "__ada_set_pending_rendezvous",
     "; Fill in the pending slot of a protected call with where the call is now,\n"
     "; reading it again until no requeue moves it in the meantime.\n"
     "define linkonce_odr void @__ada_register_pending(ptr %self, ptr %rv) {\n"
@@ -46631,9 +47250,13 @@ const char Runtime_Requeue_Text[] =
     "  br i1 %same, label %done, label %read\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_requeue_on_task", "void (ptr, ptr, i64, i8)",
+                   "__ada_task_lock __ada_task_dead __ada_task_unlock __exc.tasking_error "
+                   "__ada_trigger_completes __ada_wake_word __ada_requeue_aim __ada_queue_append "
+                   "__ada_requeue_publish __ada_requeue_aborted __ada_requeue_late "
+                   "__ada_open_entry __ada_queue_unlink __ada_requeue_cancel __ada_rt_lock "
+                   "__ada_unpassify __ada_rt_unlock __ada_task_signal",
     "; Add the call to the task's queue. A task that can no longer accept it\n"
     "; completes it at once with Tasking_Error for the caller. A call requeued\n"
     "; with abort is withdrawn if its caller has been aborted, or if its\n"
@@ -46706,9 +47329,12 @@ const char Runtime_Requeue_Text[] =
     "\n"
     "signal:\n"
     "  call void @__ada_task_signal(ptr %task)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_requeue_on_protected", "void (ptr, ptr, i64, i8)",
+                   "__ada_requeue_aborted __ada_requeue_cancel __ada_prot_lock __ada_prot_unlock "
+                   "__exc.program_error __ada_trigger_completes __ada_wake_word "
+                   "__ada_requeue_aim __ada_queue_append __ada_requeue_publish __ada_prot_serve "
+                   "__ada_requeue_late __ada_queue_unlink __ada_requeue_drain",
     "; Add the call to the object's queue and serve the object at once, as for\n"
     "; a new call. A finalized object raises Program_Error in the caller. We\n"
     "; read what the record says about its caller while the call is still\n"
@@ -46775,9 +47401,9 @@ const char Runtime_Requeue_Text[] =
     "release:\n"
     "  call void @__ada_prot_unlock(ptr %po)\n"
     "  call void @__ada_requeue_drain()\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_requeue_defer", "void (ptr, ptr, ptr, i64, i8, i8)",
+                   "__ada_requeue_aim",
     "; Calls join the end of the list, so they reach their new queues in the\n"
     "; order their entry bodies requeued them.\n"
     "define linkonce_odr void @__ada_requeue_defer(ptr %list, ptr %target, ptr %rv, i64 %idx"
@@ -46800,9 +47426,9 @@ const char Runtime_Requeue_Text[] =
     "\n"
     "join:\n"
     "  store ptr %rv, ptr %link_addr\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_requeue_from_protected", "void (ptr, ptr, ptr, i64, i8)",
+                   "__ada_prot_requeue __ada_requeue_defer __requeued_to_protected",
     "; A requeue out of an entry body. An entry of the same object takes the\n"
     "; call within this action; any other entry waits for the action to end.\n"
     "define linkonce_odr void @__ada_requeue_from_protected(ptr %self, ptr %po, ptr %rv, i64 %idx"
@@ -46818,16 +47444,16 @@ const char Runtime_Requeue_Text[] =
     "later:\n"
     "  call void @__ada_requeue_defer(ptr @__requeued_to_protected, ptr %po, ptr %rv, i64 %idx"
       ", i8 " TEXT_OF (RENDEZVOUS_TARGET_PROTECTED) ", i8 %abort)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_requeue_from_protected_to_task(ptr %task, ptr %rv, i64 %idx"
-      ", i8 %abort) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_requeue_from_protected_to_task", ("ptr", "%task",
+                    "ptr", "%rv", "i64", "%idx", "i8", "%abort"), "",
+                   "__ada_requeue_defer __requeued_to_tasks",
     "  call void @__ada_requeue_defer(ptr @__requeued_to_tasks, ptr %task, ptr %rv, i64 %idx"
       ", i8 " TEXT_OF (RENDEZVOUS_TARGET_TASK) ", i8 %abort)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_requeue_drain", "void ()",
+                   "__requeued_to_protected __ada_requeue_on_protected __requeued_to_tasks "
+                   "__ada_requeue_on_task",
     "; Called once a protected action's lock has been released: every call the\n"
     "; action requeued elsewhere now joins its new queue.\n"
     "define linkonce_odr void @__ada_requeue_drain() {\n"
@@ -46873,23 +47499,25 @@ const char Runtime_Requeue_Text[] =
     "  br label %objects\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Command_Line_Text[] =
+const Runtime_Row Runtime_Command_Line_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_argc_value", "i32", "",
     "; EXTENSION_COMMAND_LINE: argc and argv as captured by main.\n"
-    "@__ada_argc_value = linkonce_odr global i32 0\n"
-    "@__ada_argv_value = linkonce_odr global ptr null\n"
+    "@__ada_argc_value = linkonce_odr global i32 0\n")
+  RUNTIME_ROW (OBJECT, "__ada_argv_value", "ptr", "",
+    "@__ada_argv_value = linkonce_odr global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__ada_exit_status", "i32", "",
     "@__ada_exit_status = linkonce_odr global i32 0\n"
-    "\n"
-    "define linkonce_odr void @__ada_set_exit_status(i32 %code) nounwind willreturn {\n"
+    "\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_set_exit_status", ("i32", "%code"),
+                   " nounwind willreturn", "__ada_exit_status",
     "entry:\n"
     "  store i32 %code, ptr @__ada_exit_status\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr ptr @__ada_arg_pointer(i32 %n) nounwind willreturn memory(read) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_arg_pointer", ("i32", "%n"),
+                   " nounwind willreturn memory(read)", "__ada_argc_value __ada_argv_value",
     "entry:\n"
     "  %argc = load i32, ptr @__ada_argc_value\n"
     "  %neg  = icmp slt i32 %n, 0\n"
@@ -46909,16 +47537,14 @@ const char Runtime_Command_Line_Text[] =
     "  ret ptr %arg\n"
     "\n"
     "none:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i32 @__ada_argc() nounwind willreturn memory(read) {\n"
+    "  ret ptr null\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_argc", (), " nounwind willreturn memory(read)",
+                   "__ada_argc_value",
     "entry:\n"
     "  %argc = load i32, ptr @__ada_argc_value\n"
-    "  ret i32 %argc\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i32 @__ada_arg_length(i32 %n) nounwind willreturn memory(read) {\n"
+    "  ret i32 %argc\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_arg_length", ("i32", "%n"),
+                   " nounwind willreturn memory(read)", "__ada_arg_pointer strlen",
     "entry:\n"
     "  %arg  = call ptr @__ada_arg_pointer(i32 %n)\n"
     "  %null = icmp eq ptr %arg, null\n"
@@ -46931,10 +47557,9 @@ const char Runtime_Command_Line_Text[] =
     "  ret i32 %len32\n"
     "\n"
     "none:\n"
-    "  ret i32 0\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i32 @__ada_arg_char(i32 %n, i32 %i) nounwind willreturn memory(read) {\n"
+    "  ret i32 0\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_arg_char", ("i32", "%n", "i32", "%i"),
+                   " nounwind willreturn memory(read)", "__ada_arg_pointer",
     "entry:\n"
     "  %arg  = call ptr @__ada_arg_pointer(i32 %n)\n"
     "  %null = icmp eq ptr %arg, null\n"
@@ -46948,57 +47573,49 @@ const char Runtime_Command_Line_Text[] =
     "  ret i32 %val\n"
     "\n"
     "none:\n"
-    "  ret i32 0\n"
-    "}\n"
-    "\n";
+    "  ret i32 0\n")
+  RUNTIME_ROWS_END };
 
 #define DYNAMIC_PATH_ROOM "4096"
-#define DYNAMIC_OPEN(result, path)                                             \
+#define DYNAMIC_OPEN(result, path)                               \
   "  %" result " = call ptr @__ada_library_open(ptr " path ")\n"
-#define DYNAMIC_SYMBOL(result, library, name)                                  \
+#define DYNAMIC_SYMBOL(result, library, name)                                       \
   "  %" result " = call ptr @__ada_library_symbol(ptr " library ", ptr " name ")\n"
-#define DYNAMIC_SEPARATOR(result, byte)                                        \
+#define DYNAMIC_SEPARATOR(result, byte)                          \
   "  %" result " = call i1 @__ada_path_separates(i8 " byte ")\n"
-#define DYNAMIC_ABSOLUTE(result, file)                                         \
+#define DYNAMIC_ABSOLUTE(result, file)                           \
   "  %" result " = call i1 @__ada_path_absolute(ptr " file ")\n"
 
-#define DYNAMIC_LOADING_FUNCTIONS(open, symbol, separates, absolute)                    \
-  "define linkonce_odr ptr @__ada_library_open(ptr %path) nounwind {\n"                 \
-  "  %library = call ptr " open "\n"                                                    \
-  "  ret ptr %library\n"                                                                \
-  "}\n"                                                                                 \
-  "\n"                                                                                  \
-  "define linkonce_odr ptr @__ada_library_symbol(ptr %library, ptr %name) nounwind {\n" \
-  "  %found = call ptr " symbol "\n"                                                    \
-  "  ret ptr %found\n"                                                                  \
-  "}\n"                                                                                 \
-  "\n"                                                                                  \
-  "define linkonce_odr i1 @__ada_path_separates(i8 %byte) alwaysinline nounwind {\n"    \
-  separates                                                                             \
-  "  ret i1 %separates\n"                                                               \
-  "}\n"                                                                                 \
-  "\n"                                                                                  \
-  "define linkonce_odr i1 @__ada_path_absolute(ptr %file) nounwind {\n"                 \
-  "  %first  = load i8, ptr %file\n"                                                    \
-  "  %rooted = call i1 @__ada_path_separates(i8 %first)\n"                              \
-  absolute                                                                              \
-  "}\n"                                                                                 \
-  "\n"
-#define WINDOWS_DYNAMIC_LOADING_TEXT                                           \
-  DYNAMIC_LOADING_FUNCTIONS (                                                  \
-    "@LoadLibraryA(ptr %path)", "@GetProcAddress(ptr %library, ptr %name)",    \
-    "  %back      = icmp eq i8 %byte, 92\n"                                    \
-    "  %forward   = icmp eq i8 %byte, 47\n"                                    \
-    "  %separates = or i1 %back, %forward\n",                                  \
-    "  %second_at = getelementptr i8, ptr %file, i64 1\n"                      \
-    "  %second    = load i8, ptr %second_at\n"                                 \
-    "  %drive     = icmp eq i8 %second, 58\n"                                  \
-    "  %absolute  = or i1 %rooted, %drive\n"                                   \
+#define DYNAMIC_LOADING_FUNCTIONS(open, mode, symbol, separates, absolute)                      \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_library_open", ("ptr", "%path"), " nounwind", open,   \
+  "  %library = call ptr @" open "(ptr %path" mode ")\n"                                        \
+  "  ret ptr %library\n")                                                                       \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_library_symbol", ("ptr", "%library", "ptr", "%name"), \
+                   " nounwind", symbol,                                                         \
+  "  %found = call ptr @" symbol "(ptr %library, ptr %name)\n"                                  \
+  "  ret ptr %found\n")                                                                         \
+  RUNTIME_DEFINED (ROUTINE, "i1", "__ada_path_separates", ("i8", "%byte"),                      \
+                   " alwaysinline nounwind", "",                                                \
+  separates                                                                                     \
+  "  ret i1 %separates\n")                                                                      \
+  RUNTIME_DEFINED (ROUTINE, "i1", "__ada_path_absolute", ("ptr", "%file"), " nounwind",         \
+                   "__ada_path_separates",                                                      \
+  "  %first  = load i8, ptr %file\n"                                                            \
+  "  %rooted = call i1 @__ada_path_separates(i8 %first)\n"                                      \
+  absolute)
+#define WINDOWS_DYNAMIC_LOADING_TEXT                               \
+  DYNAMIC_LOADING_FUNCTIONS ("LoadLibraryA", "", "GetProcAddress", \
+    "  %back      = icmp eq i8 %byte, 92\n"                        \
+    "  %forward   = icmp eq i8 %byte, 47\n"                        \
+    "  %separates = or i1 %back, %forward\n",                      \
+    "  %second_at = getelementptr i8, ptr %file, i64 1\n"          \
+    "  %second    = load i8, ptr %second_at\n"                     \
+    "  %drive     = icmp eq i8 %second, 58\n"                      \
+    "  %absolute  = or i1 %rooted, %drive\n"                       \
     "  ret i1 %absolute\n")
-#define POSIX_DYNAMIC_LOADING_TEXT                                             \
-  DYNAMIC_LOADING_FUNCTIONS (                                                  \
-    "@dlopen(ptr %path, i32 2)", "@dlsym(ptr %library, ptr %name)",            \
-    "  %separates = icmp eq i8 %byte, 47\n",                                   \
+#define POSIX_DYNAMIC_LOADING_TEXT                         \
+  DYNAMIC_LOADING_FUNCTIONS ("dlopen", ", i32 2", "dlsym", \
+    "  %separates = icmp eq i8 %byte, 47\n",               \
     "  ret i1 %rooted\n")
 
 #define FREEBSD_AT_EXECPATH 15
@@ -47008,65 +47625,70 @@ const char Runtime_Command_Line_Text[] =
                   " disagree");
 #endif
 
-#define EXECUTABLE_PATH_FUNCTION(query)                                                           \
+#define EXECUTABLE_PATH_FUNCTION(references, query)                                               \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_executable_path", "i64 (ptr)", references,                     \
   "; Write the path of the running program into %buffer, which holds " DYNAMIC_PATH_ROOM " bytes" \
     ", and return its length.\n"                                                                  \
   "define linkonce_odr i64 @__ada_executable_path(ptr %buffer) nounwind {\n"                      \
   "entry:\n"                                                                                      \
   query                                                                                           \
   "  %length = sextPTR iPTR %length_word to i64\n"                                                \
-  "  ret i64 %length\n"                                                                           \
-  "}\n"                                                                                           \
-  "\n"
-#define WINDOWS_EXECUTABLE_PATH_TEXT                                          \
-  EXECUTABLE_PATH_FUNCTION (                                                  \
-    "  %written     = call i32 @GetModuleFileNameA(ptr null, ptr %buffer"     \
-      ", i32 " DYNAMIC_PATH_ROOM ")\n"                                        \
+  "  ret i64 %length\n")
+#define WINDOWS_EXECUTABLE_PATH_TEXT                                      \
+  EXECUTABLE_PATH_FUNCTION ("GetModuleFileNameA",                         \
+    "  %written     = call i32 @GetModuleFileNameA(ptr null, ptr %buffer" \
+      ", i32 " DYNAMIC_PATH_ROOM ")\n"                                    \
     "  %length_word = zext i32 %written to iPTR\n")
 
-const char *const Executable_Path_Texts[] = {
+const Runtime_Row *const Executable_Path_Texts[] = {
   [EXECUTABLE_PATH_UNKNOWN]             =
-    EXECUTABLE_PATH_FUNCTION ("  %length_word = add iPTR 0, 0\n"),
-  [EXECUTABLE_PATH_BY_PROCESS_LINK]     =
-    "@__ada_dynamic_self = linkonce_odr constant [15 x i8]"
-      " c\"/proc/self/exe\\00\"\n"
-    EXECUTABLE_PATH_FUNCTION (
+    RUNTIME_ROWS (EXECUTABLE_PATH_FUNCTION ("", "  %length_word = add iPTR 0, 0\n")),
+  [EXECUTABLE_PATH_BY_PROCESS_LINK]     = RUNTIME_ROWS (
+    RUNTIME_ROW (OBJECT, "__ada_dynamic_self", "[15 x i8]", "",
+      "@__ada_dynamic_self = linkonce_odr constant [15 x i8]"
+        " c\"/proc/self/exe\\00\"\n")
+    EXECUTABLE_PATH_FUNCTION ("readlink __ada_dynamic_self",
       "  %length_word = call iPTR @readlink(ptr @__ada_dynamic_self, ptr %buffer,"
-        " iPTR " DYNAMIC_PATH_ROOM ")\n"),
+        " iPTR " DYNAMIC_PATH_ROOM ")\n")),
   [EXECUTABLE_PATH_BY_DYNAMIC_LOADER]   =
-    EXECUTABLE_PATH_FUNCTION (
+    RUNTIME_ROWS (EXECUTABLE_PATH_FUNCTION ("_NSGetExecutablePath strlen",
       "  %room = alloca i32, align 4\n"
       "  store i32 " DYNAMIC_PATH_ROOM ", ptr %room\n"
       "  %status = call i32 @_NSGetExecutablePath(ptr %buffer, ptr %room)\n"
-      "  %length_word = call iPTR @strlen(ptr %buffer)\n"),
+      "  %length_word = call iPTR @strlen(ptr %buffer)\n")),
   [EXECUTABLE_PATH_BY_AUXILIARY_VECTOR] =
-    EXECUTABLE_PATH_FUNCTION (
+    RUNTIME_ROWS (EXECUTABLE_PATH_FUNCTION ("elf_aux_info strlen",
       "  %status = call i32 @elf_aux_info(i32 "
         TEXT_OF (FREEBSD_AT_EXECPATH) ", ptr %buffer, i32 "
         DYNAMIC_PATH_ROOM ")\n"
       "  %length_word = call iPTR @strlen(ptr %buffer)\n"
-      "  %length = zextPTR iPTR %length_word to i64\n"),
+      "  %length = zextPTR iPTR %length_word to i64\n")),
   [EXECUTABLE_PATH_BY_PROGRAM_ARGUMENT] =
-    EXECUTABLE_PATH_FUNCTION (
+    RUNTIME_ROWS (EXECUTABLE_PATH_FUNCTION ("__ada_arg_pointer __ada_text_nothing "
+                                            "__ada_text_append",
       "  %program = call ptr @__ada_arg_pointer(i32 0)\n"
       "  %named = icmp ne ptr %program, null\n"
       "  %name = select i1 %named, ptr %program, ptr @__ada_text_nothing\n"
       "  %length = call i64 @__ada_text_append(ptr %buffer, i64 0, i64 "
-        DYNAMIC_PATH_ROOM ", ptr %name)\n"),
+        DYNAMIC_PATH_ROOM ", ptr %name)\n")),
   [EXECUTABLE_PATH_BY_COMMAND_NAME]     =
-    EXECUTABLE_PATH_FUNCTION (
+    RUNTIME_ROWS (EXECUTABLE_PATH_FUNCTION ("_cmdname __ada_text_nothing strlen",
       "  %path = call ptr @_cmdname(ptr %buffer)\n"
       "  %found = icmp ne ptr %path, null\n"
       "  %text = select i1 %found, ptr %buffer, ptr @__ada_text_nothing\n"
-      "  %length_word = call iPTR @strlen(ptr %text)\n"),
-  [EXECUTABLE_PATH_BY_MODULE_FILE_NAME] = WINDOWS_EXECUTABLE_PATH_TEXT
+      "  %length_word = call iPTR @strlen(ptr %text)\n")),
+  [EXECUTABLE_PATH_BY_MODULE_FILE_NAME] = RUNTIME_ROWS (WINDOWS_EXECUTABLE_PATH_TEXT)
 };
 
-const char Runtime_Dynamic_Library_Text[] =
+const Runtime_Row Runtime_Dynamic_Library_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_dynamic_missing", "[30 x i8]", "",
     "@__ada_dynamic_missing = linkonce_odr constant [30 x i8]"
-      " c\" is in none of the libraries \\00\"\n"
+      " c\" is in none of the libraries \\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_text_nothing", "[1 x i8]", "",
     "@__ada_text_nothing = linkonce_odr constant [1 x i8] zeroinitializer\n"
-    "\n"
+    "\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_text_join", "void (ptr, i64, ptr, ptr, ptr)",
+                   "__ada_text_append",
     "; Write %head, %middle and %tail one after another at %out, cut to %room\n"
     "; bytes including the terminator.\n"
     "define linkonce_odr void @__ada_text_join(ptr %out, i64 %room, ptr %head, ptr %middle"
@@ -47078,11 +47700,9 @@ const char Runtime_Dynamic_Library_Text[] =
     "  %c     = call i64 @__ada_text_append(ptr %out, i64 %b, i64 %limit, ptr %tail)\n"
     "  %end   = getelementptr i8, ptr %out, i64 %c\n"
     "  store i8 0, ptr %end\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr i64 @__ada_text_append(ptr %out, i64 %at, i64 %limit"
-      ", ptr %text) nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_text_append", ("ptr", "%out", "i64", "%at",
+                    "i64", "%limit", "ptr", "%text"), " nounwind", "",
     "entry:\n"
     "  br label %copy\n"
     "\n"
@@ -47106,10 +47726,9 @@ const char Runtime_Dynamic_Library_Text[] =
     "  br label %copy\n"
     "\n"
     "done:\n"
-    "  ret i64 %w\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_dynamic_directory(ptr %buffer) nounwind {\n"
+    "  ret i64 %w\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_dynamic_directory", ("ptr", "%buffer"), " nounwind",
+                   "__ada_executable_path __ada_path_separates",
     "entry:\n"
     "  store i8 0, ptr %buffer\n"
     "  %length = call i64 @__ada_executable_path(ptr %buffer)\n"
@@ -47142,10 +47761,10 @@ const char Runtime_Dynamic_Library_Text[] =
     "\n"
     "none:\n"
     "  store i8 0, ptr %buffer\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_dynamic_open(ptr %library) nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_dynamic_open", ("ptr", "%library"), " nounwind",
+                   "__ada_dynamic_directory __ada_path_absolute __ada_text_join "
+                   "__ada_text_nothing __ada_library_open",
     "entry:\n"
     "  %directory = alloca [" DYNAMIC_PATH_ROOM " x i8], align 1\n"
     "  %path      = alloca [" DYNAMIC_PATH_ROOM " x i8], align 1\n"
@@ -47192,10 +47811,9 @@ const char Runtime_Dynamic_Library_Text[] =
     "  br label %loop\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr ptr @__ada_dynamic_find(ptr %library, ptr %name) nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (LARGE_ROUTINE, "ptr", "__ada_dynamic_find", ("ptr", "%library",
+                    "ptr", "%name"), " nounwind", "__ada_library_symbol",
     "entry:\n"
     "  %handles_at        = " DYNAMIC_LIBRARY_FIELD ("%library", HANDLES) "\n"
     "  %handles           = load ptr, ptr %handles_at\n"
@@ -47273,9 +47891,10 @@ const char Runtime_Dynamic_Library_Text[] =
     "  br label %holder\n"
     "\n"
     "missing:\n"
-    "  ret ptr null\n"
-    "}\n"
-    "\n"
+    "  ret ptr null\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_dynamic_bind", "ptr (ptr, ptr, ptr)",
+                   "__ada_dynamic_open __ada_cpu_relax __ada_dynamic_find __ada_text_join "
+                   "__ada_dynamic_missing strlen __ada_pend_text __exc.program_error __ada_raise",
     "define linkonce_odr ptr @__ada_dynamic_bind(ptr %library, ptr %name"
       ", ptr %slot)" ADA_MAY_RAISE " {\n"
     "entry:\n"
@@ -47323,9 +47942,8 @@ const char Runtime_Dynamic_Library_Text[] =
     "  call void @__ada_pend_text(ptr %message, i64 %length)\n"
     "  %program_error = ptrtoint ptr @__exc.program_error to i64\n"
     "  call void @__ada_raise(i64 %program_error)\n"
-    "  unreachable\n"
-    "}\n"
-    "\n";
+    "  unreachable\n")
+  RUNTIME_ROWS_END };
 
 #define SUPPORT_WHOLE_WIDE                "i128"
 #define SUPPORT_HALF_WIDE                 "i64"
@@ -47375,13 +47993,13 @@ const char Runtime_Dynamic_Library_Text[] =
 #define SUPPORT_RESULT_BY_REFERENCE(whole)            "<2 x i64>"
 #define SUPPORT_PAIR_BY_REFERENCE(whole)              "ptr %left, ptr %right"
 #define SUPPORT_SINGLE_BY_REFERENCE(whole)            "ptr %left"
-#define SUPPORT_FETCH_PAIR_BY_REFERENCE(whole)                                 \
-  "  %n = load " whole ", ptr %left, align 16\n"                               \
+#define SUPPORT_FETCH_PAIR_BY_REFERENCE(whole)    \
+  "  %n = load " whole ", ptr %left, align 16\n"  \
   "  %d = load " whole ", ptr %right, align 16\n"
-#define SUPPORT_FETCH_SINGLE_BY_REFERENCE(whole)                               \
+#define SUPPORT_FETCH_SINGLE_BY_REFERENCE(whole) \
   "  %n = load " whole ", ptr %left, align 16\n"
-#define SUPPORT_GIVE_BY_REFERENCE(whole, value)                                \
-  "  %packed = bitcast " whole " " value " to <2 x i64>\n"                     \
+#define SUPPORT_GIVE_BY_REFERENCE(whole, value)            \
+  "  %packed = bitcast " whole " " value " to <2 x i64>\n" \
   "  ret <2 x i64> %packed\n"
 
 #define SUPPORT_AS_DOUBLE_double    ""
@@ -47389,9 +48007,9 @@ const char Runtime_Dynamic_Library_Text[] =
 #define SUPPORT_DOUBLE_OF_double    "%x"
 #define SUPPORT_DOUBLE_OF_float     "%as_double"
 
-#define SUPPORT_HEAD(passing, result, name, parameters)                        \
-  "define linkonce_odr " SUPPORT_CONVENTION_##passing result " @" name "("     \
-    parameters ") nounwind uwtable {\n"                                        \
+#define SUPPORT_HEAD(passing, result, name, parameters)                    \
+  "define linkonce_odr " SUPPORT_CONVENTION_##passing result " @" name "(" \
+    parameters ") nounwind uwtable {\n"                                    \
   "entry:\n"
 
 #define SUPPORT_HALVES(width, value)                                                            \
@@ -47408,6 +48026,9 @@ const char Runtime_Dynamic_Library_Text[] =
   "  %result      = or " SUPPORT_WHOLE_##width " %joined_up, %joined_low\n"
 
 #define SUPPORT_NARROWING_DIVISION(width)                                                          \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, SUPPORT_CORE_ ## width "_divide_narrowing",                      \
+                   SUPPORT_HALF_PAIR_ ## width " (" SUPPORT_HALF_ ## width ", " SUPPORT_HALF_ ##   \
+                   width ", " SUPPORT_HALF_ ## width ")", "llvm.ctlz." SUPPORT_HALF_ ## width,     \
   "define linkonce_odr " SUPPORT_HALF_PAIR_##width " @" SUPPORT_CORE_##width "_divide_narrowing("  \
     SUPPORT_HALF_##width " %top, " SUPPORT_HALF_##width " %bottom, "                               \
     SUPPORT_HALF_##width " %divisor) nounwind uwtable {\n"                                         \
@@ -47493,11 +48114,13 @@ const char Runtime_Dynamic_Library_Text[] =
     ", " SUPPORT_HALF_##width " %result_quotient, 0\n"                                             \
   "  %pair             = insertvalue " SUPPORT_HALF_PAIR_##width " %pair_first"                    \
     ", " SUPPORT_HALF_##width " %result_remainder, 1\n"                                            \
-  "  ret " SUPPORT_HALF_PAIR_##width " %pair\n"                                                    \
-  "}\n"                                                                                            \
-  "\n"
+  "  ret " SUPPORT_HALF_PAIR_##width " %pair\n")
 
 #define SUPPORT_LONG_DIVISION(width)                                                              \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, SUPPORT_CORE_ ## width "_divide",                               \
+                   SUPPORT_WHOLE_ ## width " (" SUPPORT_WHOLE_ ## width ", " SUPPORT_WHOLE_ ##    \
+                   width ", ptr)",                                                                \
+                   SUPPORT_CORE_ ## width "_divide_narrowing llvm.ctlz." SUPPORT_HALF_ ## width,  \
   "define linkonce_odr " SUPPORT_WHOLE_##width " @" SUPPORT_CORE_##width "_divide("               \
     SUPPORT_WHOLE_##width " %n, " SUPPORT_WHOLE_##width " %d"                                     \
     ", ptr %rest) noinline nounwind uwtable {\n"                                                  \
@@ -47560,11 +48183,12 @@ const char Runtime_Dynamic_Library_Text[] =
   "  %remainder     = select i1 %over, " SUPPORT_WHOLE_##width " %reduced"                        \
     ", " SUPPORT_WHOLE_##width " %excess\n"                                                       \
   "  store " SUPPORT_WHOLE_##width " %remainder, ptr %rest\n"                                     \
-  "  ret " SUPPORT_WHOLE_##width " %quotient\n"                                                   \
-  "}\n"                                                                                           \
-  "\n"
+  "  ret " SUPPORT_WHOLE_##width " %quotient\n")
 
 #define SUPPORT_INVARIANT_STEP(width)                                                              \
+  RUNTIME_ROUTINE (ROUTINE, SUPPORT_CORE_ ## width "_divide_step",                                 \
+                   SUPPORT_HALF_PAIR_ ## width " (" SUPPORT_HALF_ ## width ", " SUPPORT_HALF_ ##   \
+                   width ", " SUPPORT_HALF_ ## width ", " SUPPORT_HALF_ ## width ")", "",          \
   "define linkonce_odr " SUPPORT_HALF_PAIR_##width " @" SUPPORT_CORE_##width "_divide_step("       \
     SUPPORT_HALF_##width " %high, " SUPPORT_HALF_##width " %low, "                                 \
     SUPPORT_HALF_##width " %divisor, " SUPPORT_HALF_##width " %reciprocal) nounwind uwtable {\n"   \
@@ -47596,11 +48220,13 @@ const char Runtime_Dynamic_Library_Text[] =
     ", " SUPPORT_HALF_##width " %quotient, 0\n"                                                    \
   "  %pair       = insertvalue " SUPPORT_HALF_PAIR_##width " %pair_first"                          \
     ", " SUPPORT_HALF_##width " %remainder, 1\n"                                                   \
-  "  ret " SUPPORT_HALF_PAIR_##width " %pair\n"                                                    \
-  "}\n"                                                                                            \
-  "\n"
+  "  ret " SUPPORT_HALF_PAIR_##width " %pair\n")
 
 #define SUPPORT_RECIPROCAL_DIVISION(width)                                                         \
+  RUNTIME_ROUTINE (LARGE_ROUTINE, SUPPORT_CORE_ ## width "_divide_by_reciprocal",                  \
+                   SUPPORT_WHOLE_PAIR_ ## width " (" SUPPORT_WHOLE_ ## width ", " SUPPORT_HALF_    \
+                   ## width ", " SUPPORT_HALF_ ## width ", " SUPPORT_HALF_ ## width ")",           \
+                   SUPPORT_CORE_ ## width "_divide_step",                                          \
   "define linkonce_odr " SUPPORT_WHOLE_PAIR_##width " @"                                           \
     SUPPORT_CORE_##width "_divide_by_reciprocal(" SUPPORT_WHOLE_##width " %magnitude, "            \
     SUPPORT_HALF_##width " %divisor, " SUPPORT_HALF_##width " %reciprocal, "                       \
@@ -47646,11 +48272,13 @@ const char Runtime_Dynamic_Library_Text[] =
     ", " SUPPORT_WHOLE_##width " %result, 0\n"                                                     \
   "  %pair           = insertvalue " SUPPORT_WHOLE_PAIR_##width " %pair_first"                     \
     ", " SUPPORT_WHOLE_##width " %remainder, 1\n"                                                  \
-  "  ret " SUPPORT_WHOLE_PAIR_##width " %pair\n"                                                   \
-  "}\n"                                                                                            \
-  "\n"
+  "  ret " SUPPORT_WHOLE_PAIR_##width " %pair\n")
 
 #define SUPPORT_INVARIANT_DIVISION(width)                                                          \
+  RUNTIME_ROUTINE (ROUTINE, SUPPORT_CORE_ ## width "_divide_invariant",                            \
+                   SUPPORT_WHOLE_PAIR_ ## width " (" SUPPORT_WHOLE_ ## width ", " SUPPORT_HALF_    \
+                   ## width ", " SUPPORT_HALF_ ## width ", " SUPPORT_HALF_ ## width ")",           \
+                   SUPPORT_CORE_ ## width "_divide_by_reciprocal",                                 \
   "define linkonce_odr " SUPPORT_WHOLE_PAIR_##width " @" SUPPORT_CORE_##width "_divide_invariant(" \
     SUPPORT_WHOLE_##width " %n, " SUPPORT_HALF_##width " %divisor, "                               \
     SUPPORT_HALF_##width " %reciprocal, "                                                          \
@@ -47697,16 +48325,16 @@ const char Runtime_Dynamic_Library_Text[] =
     ", " SUPPORT_WHOLE_##width " %quotient, 0\n"                                                   \
   "  %pair           = insertvalue " SUPPORT_WHOLE_PAIR_##width " %pair_first"                     \
     ", " SUPPORT_WHOLE_##width " %remainder, 1\n"                                                  \
-  "  ret " SUPPORT_WHOLE_PAIR_##width " %pair\n"                                                   \
-  "}\n"                                                                                            \
-  "\n"
+  "  ret " SUPPORT_WHOLE_PAIR_##width " %pair\n")
 
-const char Runtime_Reciprocal_Division_Text[] =
+const Runtime_Row Runtime_Reciprocal_Division_Text[] = {
   SUPPORT_INVARIANT_STEP (WIDE)
   SUPPORT_RECIPROCAL_DIVISION (WIDE)
-  SUPPORT_INVARIANT_DIVISION (WIDE);
+  SUPPORT_INVARIANT_DIVISION (WIDE)
+  RUNTIME_ROWS_END };
 
-const char Runtime_Word_Division_Head_Text[] =
+const Runtime_Row Runtime_Word_Division_Head_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_wide_divide_by_word", "{ i128, i128 } (i128, i64)", "",
     "; Divide a wide dividend by a word divisor, giving the truncated quotient\n"
     "; and remainder that sdiv and srem would. First divide the dividend's high\n"
     "; word by the divisor, then divide the remainder joined with the low word\n"
@@ -47725,9 +48353,11 @@ const char Runtime_Word_Division_Head_Text[] =
     "  %high_wide        = lshr i128 %magnitude, 64\n"
     "  %high             = trunc i128 %high_wide to i64\n"
     "  %upper_quotient   = udiv i64 %high, %divisor\n"
-    "  %upper_rest       = urem i64 %high, %divisor\n";
+    "  %upper_rest       = urem i64 %high, %divisor\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Word_Division_Tail_Text[] =
+const Runtime_Row Runtime_Word_Division_Tail_Text[] = {
+  RUNTIME_MORE ("",
     "  %lower_quotient = extractvalue { i64, i64 } %lower, 0\n"
     "  %rest           = extractvalue { i64, i64 } %lower, 1\n"
     "  %upper_wide     = zext i64 %upper_quotient to i128\n"
@@ -47744,9 +48374,13 @@ const char Runtime_Word_Division_Tail_Text[] =
     "  %pair           = insertvalue " SUPPORT_WHOLE_PAIR_WIDE " %pair_first, i128 %remainder, 1\n"
     "  ret " SUPPORT_WHOLE_PAIR_WIDE " %pair\n"
     "}\n"
-    "\n";
+    "\n")
+  RUNTIME_ROWS_END };
 
 #define SUPPORT_SIGNED_DIVISION(width)                                                         \
+  RUNTIME_ROUTINE (ROUTINE, SUPPORT_CORE_ ## width "_divide_signed",                           \
+                   SUPPORT_WHOLE_ ## width " (" SUPPORT_WHOLE_ ## width ", " SUPPORT_WHOLE_ ## \
+                   width ", ptr)", SUPPORT_CORE_ ## width "_divide",                           \
   "define linkonce_odr " SUPPORT_WHOLE_##width " @" SUPPORT_CORE_##width "_divide_signed("     \
     SUPPORT_WHOLE_##width " %n, " SUPPORT_WHOLE_##width " %d, ptr %rest) nounwind uwtable {\n" \
   "entry:\n"                                                                                   \
@@ -47769,11 +48403,12 @@ const char Runtime_Word_Division_Tail_Text[] =
   "  %remainder  = select i1 %n_negative, " SUPPORT_WHOLE_##width " %r_flipped"                \
     ", " SUPPORT_WHOLE_##width " %r\n"                                                         \
   "  store " SUPPORT_WHOLE_##width " %remainder, ptr %rest\n"                                  \
-  "  ret " SUPPORT_WHOLE_##width " %quotient\n"                                                \
-  "}\n"                                                                                        \
-  "\n"
+  "  ret " SUPPORT_WHOLE_##width " %quotient\n")
 
 #define SUPPORT_FULL_PRODUCT(width)                                                            \
+  RUNTIME_ROUTINE (ROUTINE, SUPPORT_CORE_ ## width "_product",                                 \
+                   SUPPORT_WHOLE_ ## width " (" SUPPORT_HALF_ ## width ", " SUPPORT_HALF_ ##   \
+                   width ")", "",                                                              \
   "define linkonce_odr " SUPPORT_WHOLE_##width " @" SUPPORT_CORE_##width "_product("           \
     SUPPORT_HALF_##width " %a, " SUPPORT_HALF_##width " %b) nounwind uwtable {\n"              \
   "entry:\n"                                                                                   \
@@ -47800,47 +48435,47 @@ const char Runtime_Word_Division_Tail_Text[] =
   "  %high_more   = add " SUPPORT_HALF_##width " %high_part, %p10_high\n"                      \
   "  %result_high = add " SUPPORT_HALF_##width " %high_more, %middle_high\n"                   \
   SUPPORT_JOIN (width)                                                                         \
-  "  ret " SUPPORT_WHOLE_##width " %result\n"                                                  \
-  "}\n"                                                                                        \
-  "\n"
+  "  ret " SUPPORT_WHOLE_##width " %result\n")
 
-#define SUPPORT_STICKY_TO_REAL(width, real)                                                     \
-  "define linkonce_odr " #real " @" SUPPORT_CORE_##width "_to_" #real "("                       \
-    SUPPORT_WHOLE_##width " %u) nounwind uwtable {\n"                                           \
-  "entry:\n"                                                                                    \
-  "  %upper  = lshr " SUPPORT_WHOLE_##width " %u, " SUPPORT_HALF_BITS_##width "\n"              \
-  "  %high   = trunc " SUPPORT_WHOLE_##width " %upper to " SUPPORT_HALF_##width "\n"            \
-  "  %low    = trunc " SUPPORT_WHOLE_##width " %u to " SUPPORT_HALF_##width "\n"                \
-  "  %narrow = icmp eq " SUPPORT_HALF_##width " %high, 0\n"                                     \
-  "  br i1 %narrow, label %small, label %large\n"                                               \
-  "\n"                                                                                          \
-  "small:\n"                                                                                    \
-  "  %direct = uitofp " SUPPORT_HALF_##width " %low to " #real "\n"                             \
-  "  ret " #real " %direct\n"                                                                   \
-  "\n"                                                                                          \
-  "large:\n"                                                                                    \
-  "  %lead         = call " SUPPORT_HALF_##width " @llvm.ctlz." SUPPORT_HALF_##width "("        \
-    SUPPORT_HALF_##width " %high, i1 true)\n"                                                   \
-  "  %excess       = sub " SUPPORT_HALF_##width " " SUPPORT_HALF_BITS_##width ", %lead\n"       \
-  "  %excess_whole = zext " SUPPORT_HALF_##width " %excess to " SUPPORT_WHOLE_##width "\n"      \
-  "  %kept_whole   = lshr " SUPPORT_WHOLE_##width " %u, %excess_whole\n"                        \
-  "  %kept         = trunc " SUPPORT_WHOLE_##width " %kept_whole to " SUPPORT_HALF_##width "\n" \
-  "  %unit         = shl " SUPPORT_WHOLE_##width " 1, %excess_whole\n"                          \
-  "  %below        = sub " SUPPORT_WHOLE_##width " %unit, 1\n"                                  \
-  "  %dropped      = and " SUPPORT_WHOLE_##width " %u, %below\n"                                \
-  "  %inexact      = icmp ne " SUPPORT_WHOLE_##width " %dropped, 0\n"                           \
-  "  %sticky       = zext i1 %inexact to " SUPPORT_HALF_##width "\n"                            \
-  "  %odd          = or " SUPPORT_HALF_##width " %kept, %sticky\n"                              \
-  "  %approximate = uitofp " SUPPORT_HALF_##width " %odd to " #real "\n"                        \
-  "  %power = shl " SUPPORT_HALF_##width " 1, %lead\n"                                          \
-  "  %divisor = uitofp " SUPPORT_HALF_##width " %power to " #real "\n"                          \
-  "  %shrunk = fdiv " #real " %approximate, %divisor\n"                                         \
-  "  %value = fmul " #real " %shrunk, " SUPPORT_SCALE_##width "\n"                              \
-  "  ret " #real " %value\n"                                                                    \
-  "}\n"                                                                                         \
-  "\n"
+#define SUPPORT_STICKY_TO_REAL(width, real)                                                      \
+  RUNTIME_ROUTINE (ROUTINE, SUPPORT_CORE_ ## width "_to_" # real,                                \
+                   # real " (" SUPPORT_WHOLE_ ## width ")", "llvm.ctlz." SUPPORT_HALF_ ## width, \
+  "define linkonce_odr " #real " @" SUPPORT_CORE_##width "_to_" #real "("                        \
+    SUPPORT_WHOLE_##width " %u) nounwind uwtable {\n"                                            \
+  "entry:\n"                                                                                     \
+  "  %upper  = lshr " SUPPORT_WHOLE_##width " %u, " SUPPORT_HALF_BITS_##width "\n"               \
+  "  %high   = trunc " SUPPORT_WHOLE_##width " %upper to " SUPPORT_HALF_##width "\n"             \
+  "  %low    = trunc " SUPPORT_WHOLE_##width " %u to " SUPPORT_HALF_##width "\n"                 \
+  "  %narrow = icmp eq " SUPPORT_HALF_##width " %high, 0\n"                                      \
+  "  br i1 %narrow, label %small, label %large\n"                                                \
+  "\n"                                                                                           \
+  "small:\n"                                                                                     \
+  "  %direct = uitofp " SUPPORT_HALF_##width " %low to " #real "\n"                              \
+  "  ret " #real " %direct\n"                                                                    \
+  "\n"                                                                                           \
+  "large:\n"                                                                                     \
+  "  %lead         = call " SUPPORT_HALF_##width " @llvm.ctlz." SUPPORT_HALF_##width "("         \
+    SUPPORT_HALF_##width " %high, i1 true)\n"                                                    \
+  "  %excess       = sub " SUPPORT_HALF_##width " " SUPPORT_HALF_BITS_##width ", %lead\n"        \
+  "  %excess_whole = zext " SUPPORT_HALF_##width " %excess to " SUPPORT_WHOLE_##width "\n"       \
+  "  %kept_whole   = lshr " SUPPORT_WHOLE_##width " %u, %excess_whole\n"                         \
+  "  %kept         = trunc " SUPPORT_WHOLE_##width " %kept_whole to " SUPPORT_HALF_##width "\n"  \
+  "  %unit         = shl " SUPPORT_WHOLE_##width " 1, %excess_whole\n"                           \
+  "  %below        = sub " SUPPORT_WHOLE_##width " %unit, 1\n"                                   \
+  "  %dropped      = and " SUPPORT_WHOLE_##width " %u, %below\n"                                 \
+  "  %inexact      = icmp ne " SUPPORT_WHOLE_##width " %dropped, 0\n"                            \
+  "  %sticky       = zext i1 %inexact to " SUPPORT_HALF_##width "\n"                             \
+  "  %odd          = or " SUPPORT_HALF_##width " %kept, %sticky\n"                               \
+  "  %approximate = uitofp " SUPPORT_HALF_##width " %odd to " #real "\n"                         \
+  "  %power = shl " SUPPORT_HALF_##width " 1, %lead\n"                                           \
+  "  %divisor = uitofp " SUPPORT_HALF_##width " %power to " #real "\n"                           \
+  "  %shrunk = fdiv " #real " %approximate, %divisor\n"                                          \
+  "  %value = fmul " #real " %shrunk, " SUPPORT_SCALE_##width "\n"                               \
+  "  ret " #real " %value\n")
 
 #define SUPPORT_SPLIT_TO_DOUBLE(width)                                                  \
+  RUNTIME_ROUTINE (ROUTINE, SUPPORT_CORE_ ## width "_to_double",                        \
+                   "double (" SUPPORT_WHOLE_ ## width ")", "",                          \
   "define linkonce_odr double @" SUPPORT_CORE_##width "_to_double("                     \
     SUPPORT_WHOLE_##width " %u) nounwind uwtable {\n"                                   \
   "entry:\n"                                                                            \
@@ -47851,11 +48486,11 @@ const char Runtime_Word_Division_Tail_Text[] =
   "  %low       = uitofp " SUPPORT_HALF_##width " %low_half to double\n"                \
   "  %scaled    = fmul double %high, " SUPPORT_SCALE_##width "\n"                       \
   "  %value     = fadd double %scaled, %low\n"                                          \
-  "  ret double %value\n"                                                               \
-  "}\n"                                                                                 \
-  "\n"
+  "  ret double %value\n")
 
 #define SUPPORT_OF_DOUBLE(width)                                                               \
+  RUNTIME_ROUTINE (ROUTINE, SUPPORT_CORE_ ## width "_of_double",                               \
+                   SUPPORT_WHOLE_ ## width " (double)", "",                                    \
   "define linkonce_odr " SUPPORT_WHOLE_##width " @"                                            \
     SUPPORT_CORE_##width "_of_double(double %x) nounwind uwtable {\n"                          \
   "entry:\n"                                                                                   \
@@ -47880,36 +48515,40 @@ const char Runtime_Word_Division_Tail_Text[] =
     ", " SUPPORT_WHOLE_##width " %magnitude\n"                                                 \
   "  %value       = select i1 %below_one, " SUPPORT_WHOLE_##width " 0"                         \
     ", " SUPPORT_WHOLE_##width " %bounded\n"                                                   \
-  "  ret " SUPPORT_WHOLE_##width " %value\n"                                                   \
-  "}\n"                                                                                        \
-  "\n"
+  "  ret " SUPPORT_WHOLE_##width " %value\n")
 
-#define SUPPORT_TO_REAL_CORES_WIDE                                             \
+#define SUPPORT_TO_REAL_CORES_WIDE                                           \
   SUPPORT_STICKY_TO_REAL (WIDE, double) SUPPORT_STICKY_TO_REAL (WIDE, float)
-#define SUPPORT_TO_REAL_CORES_DOUBLE_WORD                                      \
+#define SUPPORT_TO_REAL_CORES_DOUBLE_WORD                                           \
   SUPPORT_SPLIT_TO_DOUBLE (DOUBLE_WORD) SUPPORT_STICKY_TO_REAL (DOUBLE_WORD, float)
 
-#define SUPPORT_CORES(width)                                                   \
-  SUPPORT_NARROWING_DIVISION (width)                                           \
-  SUPPORT_LONG_DIVISION (width)                                                \
-  SUPPORT_SIGNED_DIVISION (width)                                              \
-  SUPPORT_FULL_PRODUCT (width)                                                 \
-  SUPPORT_TO_REAL_CORES_##width                                                \
+#define SUPPORT_CORES(width)         \
+  SUPPORT_NARROWING_DIVISION (width) \
+  SUPPORT_LONG_DIVISION (width)      \
+  SUPPORT_SIGNED_DIVISION (width)    \
+  SUPPORT_FULL_PRODUCT (width)       \
+  SUPPORT_TO_REAL_CORES_##width      \
   SUPPORT_OF_DOUBLE (width)
 
-#define SUPPORT_DIVISION(width, passing, name, core, part)                        \
-  SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width),        \
-                name, SUPPORT_PAIR_##passing (SUPPORT_WHOLE_##width))             \
-  SUPPORT_FETCH_PAIR_##passing (SUPPORT_WHOLE_##width)                            \
-  "  %rest      = alloca " SUPPORT_WHOLE_##width "\n"                             \
-  "  %quotient  = call " SUPPORT_WHOLE_##width " @" SUPPORT_CORE_##width core "(" \
-    SUPPORT_WHOLE_##width " %n, " SUPPORT_WHOLE_##width " %d, ptr %rest)\n"       \
-  "  %remainder = load " SUPPORT_WHOLE_##width ", ptr %rest\n"                    \
-  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, part)                            \
-  "}\n"                                                                           \
-  "\n"
+#define SUPPORT_DIVISION(width, passing, name, core, part)                                       \
+  RUNTIME_ROUTINE (ROUTINE, name,                                                                \
+                   SUPPORT_CONVENTION_ ## passing SUPPORT_RESULT_ ## passing ( SUPPORT_WHOLE_ ## \
+                   width ) " (" SUPPORT_PAIR_ ## passing ( SUPPORT_WHOLE_ ## width ) ")",        \
+                   SUPPORT_CORE_ ## width core,                                                  \
+  SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width),                       \
+                name, SUPPORT_PAIR_##passing (SUPPORT_WHOLE_##width))                            \
+  SUPPORT_FETCH_PAIR_##passing (SUPPORT_WHOLE_##width)                                           \
+  "  %rest      = alloca " SUPPORT_WHOLE_##width "\n"                                            \
+  "  %quotient  = call " SUPPORT_WHOLE_##width " @" SUPPORT_CORE_##width core "("                \
+    SUPPORT_WHOLE_##width " %n, " SUPPORT_WHOLE_##width " %d, ptr %rest)\n"                      \
+  "  %remainder = load " SUPPORT_WHOLE_##width ", ptr %rest\n"                                   \
+  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, part))
 
 #define SUPPORT_DIVISION_PAIR(width, passing, name, core)                                      \
+  RUNTIME_ROUTINE (ROUTINE, name,                                                              \
+                   SUPPORT_CONVENTION_ ## passing "{ " SUPPORT_WHOLE_ ## width ", "            \
+                   SUPPORT_WHOLE_ ## width " } (" SUPPORT_PAIR_ ## passing ( SUPPORT_WHOLE_ ## \
+                   width ) ")", SUPPORT_CORE_ ## width core,                                   \
   SUPPORT_HEAD (passing, "{ " SUPPORT_WHOLE_##width ", " SUPPORT_WHOLE_##width                 \
                 " }", name, SUPPORT_PAIR_##passing (SUPPORT_WHOLE_##width))                    \
   "  %rest      = alloca " SUPPORT_WHOLE_##width "\n"                                          \
@@ -47920,11 +48559,13 @@ const char Runtime_Word_Division_Tail_Text[] =
     ", " SUPPORT_WHOLE_##width " %quotient, 0\n"                                               \
   "  %both      = insertvalue { " SUPPORT_WHOLE_##width ", " SUPPORT_WHOLE_##width " } %first" \
     ", " SUPPORT_WHOLE_##width " %remainder, 1\n"                                              \
-  "  ret { " SUPPORT_WHOLE_##width ", " SUPPORT_WHOLE_##width " } %both\n"                     \
-  "}\n"                                                                                        \
-  "\n"
+  "  ret { " SUPPORT_WHOLE_##width ", " SUPPORT_WHOLE_##width " } %both\n")
 
 #define SUPPORT_PRODUCT(width, passing, name, ...)                                               \
+  RUNTIME_ROUTINE (ROUTINE, name,                                                                \
+                   SUPPORT_CONVENTION_ ## passing SUPPORT_RESULT_ ## passing ( SUPPORT_WHOLE_ ## \
+                   width ) " (" SUPPORT_PAIR_ ## passing ( SUPPORT_WHOLE_ ## width ) ")",        \
+                   SUPPORT_CORE_ ## width "_product",                                            \
   SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width),                       \
                 name, SUPPORT_PAIR_##passing (SUPPORT_WHOLE_##width))                            \
   SUPPORT_FETCH_PAIR_##passing (SUPPORT_WHOLE_##width)                                           \
@@ -47938,52 +48579,52 @@ const char Runtime_Word_Division_Tail_Text[] =
   "  %cross_whole = zext " SUPPORT_HALF_##width " %cross to " SUPPORT_WHOLE_##width "\n"         \
   "  %cross_up    = shl " SUPPORT_WHOLE_##width " %cross_whole, " SUPPORT_HALF_BITS_##width "\n" \
   "  %product     = add " SUPPORT_WHOLE_##width " %low, %cross_up\n"                             \
-  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, "%product")                                     \
-  "}\n"                                                                                          \
-  "\n"
+  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, "%product"))
 
-#define SUPPORT_CHECKED_PRODUCT(width, passing, name, ...)                                      \
-  SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width), name,                \
-                SUPPORT_PAIR_##passing (SUPPORT_WHOLE_##width) ", ptr %overflow")               \
-  SUPPORT_FETCH_PAIR_##passing (SUPPORT_WHOLE_##width)                                          \
-  "  %product = mul " SUPPORT_WHOLE_##width " %n, %d\n"                                         \
-  "  %n_size  = call " SUPPORT_WHOLE_##width " @llvm.abs." SUPPORT_WHOLE_##width "("            \
-    SUPPORT_WHOLE_##width " %n, i1 false)\n"                                                    \
-  "  %d_size  = call " SUPPORT_WHOLE_##width " @llvm.abs." SUPPORT_WHOLE_##width "("            \
-    SUPPORT_WHOLE_##width " %d, i1 false)\n"                                                    \
-  SUPPORT_HALVES (width, "n_size")                                                              \
-  SUPPORT_HALVES (width, "d_size")                                                              \
-  "  %n_wide       = icmp ne " SUPPORT_HALF_##width " %n_size_high, 0\n"                        \
-  "  %d_wide       = icmp ne " SUPPORT_HALF_##width " %d_size_high, 0\n"                        \
-  "  %both_wide    = and i1 %n_wide, %d_wide\n"                                                 \
-  "  %n_high_whole = zext " SUPPORT_HALF_##width " %n_size_high to " SUPPORT_WHOLE_##width "\n" \
-  "  %n_low_whole  = zext " SUPPORT_HALF_##width " %n_size_low to " SUPPORT_WHOLE_##width "\n"  \
-  "  %d_high_whole = zext " SUPPORT_HALF_##width " %d_size_high to " SUPPORT_WHOLE_##width "\n" \
-  "  %d_low_whole  = zext " SUPPORT_HALF_##width " %d_size_low to " SUPPORT_WHOLE_##width "\n"  \
-  "  %cross_left   = mul " SUPPORT_WHOLE_##width " %n_high_whole, %d_low_whole\n"               \
-  "  %cross_right  = mul " SUPPORT_WHOLE_##width " %n_low_whole, %d_high_whole\n"               \
-  "  %cross        = or " SUPPORT_WHOLE_##width " %cross_left, %cross_right\n"                  \
-  "  %cross_upper  = lshr " SUPPORT_WHOLE_##width " %cross, " SUPPORT_HALF_BITS_##width "\n"    \
-  "  %cross_wide   = icmp ne " SUPPORT_WHOLE_##width " %cross_upper, 0\n"                       \
-  "  %low          = mul " SUPPORT_WHOLE_##width " %n_low_whole, %d_low_whole\n"                \
-  "  %cross_up     = shl " SUPPORT_WHOLE_##width " %cross, " SUPPORT_HALF_BITS_##width "\n"     \
-  "  %magnitude    = add " SUPPORT_WHOLE_##width " %low, %cross_up\n"                           \
-  "  %carried      = icmp ult " SUPPORT_WHOLE_##width " %magnitude, %low\n"                     \
-  "  %n_negative   = icmp slt " SUPPORT_WHOLE_##width " %n, 0\n"                                \
-  "  %d_negative   = icmp slt " SUPPORT_WHOLE_##width " %d, 0\n"                                \
-  "  %negative     = xor i1 %n_negative, %d_negative\n"                                         \
-  "  %allowance    = zext i1 %negative to " SUPPORT_WHOLE_##width "\n"                          \
-  "  %most         = lshr " SUPPORT_WHOLE_##width " -1, 1\n"                                    \
-  "  %limit        = add " SUPPORT_WHOLE_##width " %most, %allowance\n"                         \
-  "  %beyond       = icmp ugt " SUPPORT_WHOLE_##width " %magnitude, %limit\n"                   \
-  "  %halves_over  = or i1 %both_wide, %cross_wide\n"                                           \
-  "  %sum_over     = or i1 %carried, %beyond\n"                                                 \
-  "  %over         = or i1 %halves_over, %sum_over\n"                                           \
-  "  %flag         = zext i1 %over to i32\n"                                                    \
-  "  store i32 %flag, ptr %overflow\n"                                                          \
-  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, "%product")                                    \
-  "}\n"                                                                                         \
-  "\n"
+#define SUPPORT_CHECKED_PRODUCT(width, passing, name, ...)                                       \
+  RUNTIME_ROUTINE (ROUTINE, name,                                                                \
+                   SUPPORT_CONVENTION_ ## passing SUPPORT_RESULT_ ## passing ( SUPPORT_WHOLE_ ## \
+                   width ) " (" SUPPORT_PAIR_ ## passing ( SUPPORT_WHOLE_ ## width ) ", ptr)",   \
+                   "llvm.abs." SUPPORT_WHOLE_ ## width,                                          \
+  SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width), name,                 \
+                SUPPORT_PAIR_##passing (SUPPORT_WHOLE_##width) ", ptr %overflow")                \
+  SUPPORT_FETCH_PAIR_##passing (SUPPORT_WHOLE_##width)                                           \
+  "  %product = mul " SUPPORT_WHOLE_##width " %n, %d\n"                                          \
+  "  %n_size  = call " SUPPORT_WHOLE_##width " @llvm.abs." SUPPORT_WHOLE_##width "("             \
+    SUPPORT_WHOLE_##width " %n, i1 false)\n"                                                     \
+  "  %d_size  = call " SUPPORT_WHOLE_##width " @llvm.abs." SUPPORT_WHOLE_##width "("             \
+    SUPPORT_WHOLE_##width " %d, i1 false)\n"                                                     \
+  SUPPORT_HALVES (width, "n_size")                                                               \
+  SUPPORT_HALVES (width, "d_size")                                                               \
+  "  %n_wide       = icmp ne " SUPPORT_HALF_##width " %n_size_high, 0\n"                         \
+  "  %d_wide       = icmp ne " SUPPORT_HALF_##width " %d_size_high, 0\n"                         \
+  "  %both_wide    = and i1 %n_wide, %d_wide\n"                                                  \
+  "  %n_high_whole = zext " SUPPORT_HALF_##width " %n_size_high to " SUPPORT_WHOLE_##width "\n"  \
+  "  %n_low_whole  = zext " SUPPORT_HALF_##width " %n_size_low to " SUPPORT_WHOLE_##width "\n"   \
+  "  %d_high_whole = zext " SUPPORT_HALF_##width " %d_size_high to " SUPPORT_WHOLE_##width "\n"  \
+  "  %d_low_whole  = zext " SUPPORT_HALF_##width " %d_size_low to " SUPPORT_WHOLE_##width "\n"   \
+  "  %cross_left   = mul " SUPPORT_WHOLE_##width " %n_high_whole, %d_low_whole\n"                \
+  "  %cross_right  = mul " SUPPORT_WHOLE_##width " %n_low_whole, %d_high_whole\n"                \
+  "  %cross        = or " SUPPORT_WHOLE_##width " %cross_left, %cross_right\n"                   \
+  "  %cross_upper  = lshr " SUPPORT_WHOLE_##width " %cross, " SUPPORT_HALF_BITS_##width "\n"     \
+  "  %cross_wide   = icmp ne " SUPPORT_WHOLE_##width " %cross_upper, 0\n"                        \
+  "  %low          = mul " SUPPORT_WHOLE_##width " %n_low_whole, %d_low_whole\n"                 \
+  "  %cross_up     = shl " SUPPORT_WHOLE_##width " %cross, " SUPPORT_HALF_BITS_##width "\n"      \
+  "  %magnitude    = add " SUPPORT_WHOLE_##width " %low, %cross_up\n"                            \
+  "  %carried      = icmp ult " SUPPORT_WHOLE_##width " %magnitude, %low\n"                      \
+  "  %n_negative   = icmp slt " SUPPORT_WHOLE_##width " %n, 0\n"                                 \
+  "  %d_negative   = icmp slt " SUPPORT_WHOLE_##width " %d, 0\n"                                 \
+  "  %negative     = xor i1 %n_negative, %d_negative\n"                                          \
+  "  %allowance    = zext i1 %negative to " SUPPORT_WHOLE_##width "\n"                           \
+  "  %most         = lshr " SUPPORT_WHOLE_##width " -1, 1\n"                                     \
+  "  %limit        = add " SUPPORT_WHOLE_##width " %most, %allowance\n"                          \
+  "  %beyond       = icmp ugt " SUPPORT_WHOLE_##width " %magnitude, %limit\n"                    \
+  "  %halves_over  = or i1 %both_wide, %cross_wide\n"                                            \
+  "  %sum_over     = or i1 %carried, %beyond\n"                                                  \
+  "  %over         = or i1 %halves_over, %sum_over\n"                                            \
+  "  %flag         = zext i1 %over to i32\n"                                                     \
+  "  store i32 %flag, ptr %overflow\n"                                                           \
+  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, "%product"))
 
 #define SUPPORT_SHIFT_COUNT(width)                                                \
   "  %count = and i32 %amount, " SUPPORT_HALF_TOP_##width "\n"                    \
@@ -47991,89 +48632,96 @@ const char Runtime_Word_Division_Tail_Text[] =
   "  %far   = icmp ugt i32 %amount, " SUPPORT_HALF_TOP_##width "\n"               \
   "  %back  = sub " SUPPORT_HALF_##width " " SUPPORT_HALF_TOP_##width ", %by\n"
 
-#define SUPPORT_SHIFT_UP(width, passing, name, ...)                            \
-  SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width),     \
-                name, SUPPORT_SINGLE_##passing (SUPPORT_WHOLE_##width)         \
-                ", i32 %amount")                                               \
-  SUPPORT_FETCH_SINGLE_##passing (SUPPORT_WHOLE_##width)                       \
-  SUPPORT_HALVES (width, "n")                                                  \
-  SUPPORT_SHIFT_COUNT (width)                                                  \
-  "  %low_moved   = shl " SUPPORT_HALF_##width " %n_low, %by\n"                \
-  "  %high_moved  = shl " SUPPORT_HALF_##width " %n_high, %by\n"               \
-  "  %spill_part  = lshr " SUPPORT_HALF_##width " %n_low, 1\n"                 \
-  "  %spill       = lshr " SUPPORT_HALF_##width " %spill_part, %back\n"        \
-  "  %near_high   = or " SUPPORT_HALF_##width " %high_moved, %spill\n"         \
-  "  %result_low  = select i1 %far, " SUPPORT_HALF_##width " 0"                \
-    ", " SUPPORT_HALF_##width " %low_moved\n"                                  \
-  "  %result_high = select i1 %far, " SUPPORT_HALF_##width " %low_moved"       \
-    ", " SUPPORT_HALF_##width " %near_high\n"                                  \
-  SUPPORT_JOIN (width)                                                         \
-  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, "%result")                    \
-  "}\n"                                                                        \
-  "\n"
+#define SUPPORT_SHIFT_UP(width, passing, name, ...)                                              \
+  RUNTIME_ROUTINE (ROUTINE, name,                                                                \
+                   SUPPORT_CONVENTION_ ## passing SUPPORT_RESULT_ ## passing ( SUPPORT_WHOLE_ ## \
+                   width ) " (" SUPPORT_SINGLE_ ## passing ( SUPPORT_WHOLE_ ## width ) ", i32)", \
+                   "",                                                                           \
+  SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width),                       \
+                name, SUPPORT_SINGLE_##passing (SUPPORT_WHOLE_##width)                           \
+                ", i32 %amount")                                                                 \
+  SUPPORT_FETCH_SINGLE_##passing (SUPPORT_WHOLE_##width)                                         \
+  SUPPORT_HALVES (width, "n")                                                                    \
+  SUPPORT_SHIFT_COUNT (width)                                                                    \
+  "  %low_moved   = shl " SUPPORT_HALF_##width " %n_low, %by\n"                                  \
+  "  %high_moved  = shl " SUPPORT_HALF_##width " %n_high, %by\n"                                 \
+  "  %spill_part  = lshr " SUPPORT_HALF_##width " %n_low, 1\n"                                   \
+  "  %spill       = lshr " SUPPORT_HALF_##width " %spill_part, %back\n"                          \
+  "  %near_high   = or " SUPPORT_HALF_##width " %high_moved, %spill\n"                           \
+  "  %result_low  = select i1 %far, " SUPPORT_HALF_##width " 0"                                  \
+    ", " SUPPORT_HALF_##width " %low_moved\n"                                                    \
+  "  %result_high = select i1 %far, " SUPPORT_HALF_##width " %low_moved"                         \
+    ", " SUPPORT_HALF_##width " %near_high\n"                                                    \
+  SUPPORT_JOIN (width)                                                                           \
+  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, "%result"))
 
-#define SUPPORT_SHIFT_DOWN(width, passing, name, mover, vacated)                           \
-  SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width),                 \
-                name, SUPPORT_SINGLE_##passing (SUPPORT_WHOLE_##width)                     \
-                ", i32 %amount")                                                           \
+#define SUPPORT_SHIFT_DOWN(width, passing, name, mover, vacated)                                 \
+  RUNTIME_ROUTINE (ROUTINE, name,                                                                \
+                   SUPPORT_CONVENTION_ ## passing SUPPORT_RESULT_ ## passing ( SUPPORT_WHOLE_ ## \
+                   width ) " (" SUPPORT_SINGLE_ ## passing ( SUPPORT_WHOLE_ ## width ) ", i32)", \
+                   "",                                                                           \
+  SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width),                       \
+                name, SUPPORT_SINGLE_##passing (SUPPORT_WHOLE_##width)                           \
+                ", i32 %amount")                                                                 \
+  SUPPORT_FETCH_SINGLE_##passing (SUPPORT_WHOLE_##width)                                         \
+  SUPPORT_HALVES (width, "n")                                                                    \
+  SUPPORT_SHIFT_COUNT (width)                                                                    \
+  "  %high_moved  = " mover " " SUPPORT_HALF_##width " %n_high, %by\n"                           \
+  "  %low_moved   = lshr " SUPPORT_HALF_##width " %n_low, %by\n"                                 \
+  "  %spill_part  = shl " SUPPORT_HALF_##width " %n_high, 1\n"                                   \
+  "  %spill       = shl " SUPPORT_HALF_##width " %spill_part, %back\n"                           \
+  "  %near_low    = or " SUPPORT_HALF_##width " %low_moved, %spill\n"                            \
+  "  %sign        = ashr " SUPPORT_HALF_##width " %n_high, " SUPPORT_HALF_TOP_##width "\n"       \
+  "  %result_low  = select i1 %far, " SUPPORT_HALF_##width " %high_moved"                        \
+    ", " SUPPORT_HALF_##width " %near_low\n"                                                     \
+  "  %result_high = select i1 %far, " SUPPORT_HALF_##width " " vacated                           \
+    ", " SUPPORT_HALF_##width " %high_moved\n"                                                   \
+  SUPPORT_JOIN (width)                                                                           \
+  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, "%result"))
+
+#define SUPPORT_TO_REAL(width, passing, name, real)                                        \
+  RUNTIME_ROUTINE (ROUTINE, name,                                                          \
+                   SUPPORT_CONVENTION_ ## passing # real " (" SUPPORT_SINGLE_ ## passing ( \
+                   SUPPORT_WHOLE_ ## width ) ")", SUPPORT_CORE_ ## width "_to_" # real,    \
+  SUPPORT_HEAD (passing, #real, name,                                                      \
+                SUPPORT_SINGLE_##passing (SUPPORT_WHOLE_##width))                          \
   SUPPORT_FETCH_SINGLE_##passing (SUPPORT_WHOLE_##width)                                   \
-  SUPPORT_HALVES (width, "n")                                                              \
-  SUPPORT_SHIFT_COUNT (width)                                                              \
-  "  %high_moved  = " mover " " SUPPORT_HALF_##width " %n_high, %by\n"                     \
-  "  %low_moved   = lshr " SUPPORT_HALF_##width " %n_low, %by\n"                           \
-  "  %spill_part  = shl " SUPPORT_HALF_##width " %n_high, 1\n"                             \
-  "  %spill       = shl " SUPPORT_HALF_##width " %spill_part, %back\n"                     \
-  "  %near_low    = or " SUPPORT_HALF_##width " %low_moved, %spill\n"                      \
-  "  %sign        = ashr " SUPPORT_HALF_##width " %n_high, " SUPPORT_HALF_TOP_##width "\n" \
-  "  %result_low  = select i1 %far, " SUPPORT_HALF_##width " %high_moved"                  \
-    ", " SUPPORT_HALF_##width " %near_low\n"                                               \
-  "  %result_high = select i1 %far, " SUPPORT_HALF_##width " " vacated                     \
-    ", " SUPPORT_HALF_##width " %high_moved\n"                                             \
-  SUPPORT_JOIN (width)                                                                     \
-  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, "%result")                                \
-  "}\n"                                                                                    \
-  "\n"
+  "  %value = call " #real " @" SUPPORT_CORE_##width "_to_" #real "("                      \
+    SUPPORT_WHOLE_##width " %n)\n"                                                         \
+  "  ret " #real " %value\n")
 
-#define SUPPORT_TO_REAL(width, passing, name, real)                            \
-  SUPPORT_HEAD (passing, #real, name,                                          \
-                SUPPORT_SINGLE_##passing (SUPPORT_WHOLE_##width))              \
-  SUPPORT_FETCH_SINGLE_##passing (SUPPORT_WHOLE_##width)                       \
-  "  %value = call " #real " @" SUPPORT_CORE_##width "_to_" #real "("          \
-    SUPPORT_WHOLE_##width " %n)\n"                                             \
-  "  ret " #real " %value\n"                                                   \
-  "}\n"                                                                        \
-  "\n"
+#define SUPPORT_SIGNED_TO_REAL(width, passing, name, real)                                 \
+  RUNTIME_ROUTINE (ROUTINE, name,                                                          \
+                   SUPPORT_CONVENTION_ ## passing # real " (" SUPPORT_SINGLE_ ## passing ( \
+                   SUPPORT_WHOLE_ ## width ) ")", SUPPORT_CORE_ ## width "_to_" # real,    \
+  SUPPORT_HEAD (passing, #real, name,                                                      \
+                SUPPORT_SINGLE_##passing (SUPPORT_WHOLE_##width))                          \
+  SUPPORT_FETCH_SINGLE_##passing (SUPPORT_WHOLE_##width)                                   \
+  "  %negative = icmp slt " SUPPORT_WHOLE_##width " %n, 0\n"                               \
+  "  %flipped  = sub " SUPPORT_WHOLE_##width " 0, %n\n"                                    \
+  "  %size     = select i1 %negative, " SUPPORT_WHOLE_##width " %flipped"                  \
+    ", " SUPPORT_WHOLE_##width " %n\n"                                                     \
+  "  %magnitude = call " #real " @" SUPPORT_CORE_##width "_to_" #real "("                  \
+    SUPPORT_WHOLE_##width " %size)\n"                                                      \
+  "  %opposite = fneg " #real " %magnitude\n"                                              \
+  "  %value = select i1 %negative, " #real " %opposite, " #real                            \
+    " %magnitude\n"                                                                        \
+  "  ret " #real " %value\n")
 
-#define SUPPORT_SIGNED_TO_REAL(width, passing, name, real)                     \
-  SUPPORT_HEAD (passing, #real, name,                                          \
-                SUPPORT_SINGLE_##passing (SUPPORT_WHOLE_##width))              \
-  SUPPORT_FETCH_SINGLE_##passing (SUPPORT_WHOLE_##width)                       \
-  "  %negative = icmp slt " SUPPORT_WHOLE_##width " %n, 0\n"                   \
-  "  %flipped  = sub " SUPPORT_WHOLE_##width " 0, %n\n"                        \
-  "  %size     = select i1 %negative, " SUPPORT_WHOLE_##width " %flipped"      \
-    ", " SUPPORT_WHOLE_##width " %n\n"                                         \
-  "  %magnitude = call " #real " @" SUPPORT_CORE_##width "_to_" #real "("      \
-    SUPPORT_WHOLE_##width " %size)\n"                                          \
-  "  %opposite = fneg " #real " %magnitude\n"                                  \
-  "  %value = select i1 %negative, " #real " %opposite, " #real                \
-    " %magnitude\n"                                                            \
-  "  ret " #real " %value\n"                                                   \
-  "}\n"                                                                        \
-  "\n"
-
-#define SUPPORT_OF_REAL(width, passing, name, real, negative_value)                           \
-  SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width),                    \
-                name, #real " %x")                                                            \
-  SUPPORT_AS_DOUBLE_##real                                                                    \
-  "  %magnitude = call " SUPPORT_WHOLE_##width " @" SUPPORT_CORE_##width "_of_double(double " \
-    SUPPORT_DOUBLE_OF_##real ")\n"                                                            \
-  "  %flipped   = sub " SUPPORT_WHOLE_##width " 0, %magnitude\n"                              \
-  "  %negative  = fcmp olt double " SUPPORT_DOUBLE_OF_##real ", 0.0\n"                        \
-  "  %value     = select i1 %negative, " SUPPORT_WHOLE_##width " " negative_value             \
-    ", " SUPPORT_WHOLE_##width " %magnitude\n"                                                \
-  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, "%value")                                    \
-  "}\n"                                                                                       \
-  "\n"
+#define SUPPORT_OF_REAL(width, passing, name, real, negative_value)                              \
+  RUNTIME_ROUTINE (ROUTINE, name,                                                                \
+                   SUPPORT_CONVENTION_ ## passing SUPPORT_RESULT_ ## passing ( SUPPORT_WHOLE_ ## \
+                   width ) " (" # real ")", SUPPORT_CORE_ ## width "_of_double",                 \
+  SUPPORT_HEAD (passing, SUPPORT_RESULT_##passing (SUPPORT_WHOLE_##width),                       \
+                name, #real " %x")                                                               \
+  SUPPORT_AS_DOUBLE_##real                                                                       \
+  "  %magnitude = call " SUPPORT_WHOLE_##width " @" SUPPORT_CORE_##width "_of_double(double "    \
+    SUPPORT_DOUBLE_OF_##real ")\n"                                                               \
+  "  %flipped   = sub " SUPPORT_WHOLE_##width " 0, %magnitude\n"                                 \
+  "  %negative  = fcmp olt double " SUPPORT_DOUBLE_OF_##real ", 0.0\n"                           \
+  "  %value     = select i1 %negative, " SUPPORT_WHOLE_##width " " negative_value                \
+    ", " SUPPORT_WHOLE_##width " %magnitude\n"                                                   \
+  SUPPORT_GIVE_##passing (SUPPORT_WHOLE_##width, "%value"))
 
 #define GNU_SUPPORT_LIST(_, width, passing)                                                       \
   _ (width, passing, SUPPORT_DIVISION,        "__udiv",     "3",  "_divide",        "%quotient")  \
@@ -48116,57 +48764,58 @@ const char Runtime_Word_Division_Tail_Text[] =
 #define SUPPORT_SIGNED_TO_REAL_CALL   SUPPORT_CALL_REAL
 #define SUPPORT_OF_REAL_CALL          SUPPORT_CALL_REAL
 
-#define SUPPORT_MODED_TEXT(width, passing, shape, stem, suffix, ...)           \
+#define SUPPORT_MODED_TEXT(width, passing, shape, stem, suffix, ...)    \
   shape (width, passing, stem SUPPORT_MODE_##width suffix, __VA_ARGS__)
-#define SUPPORT_MODED_NAME(width, passing, shape, stem, suffix, ...)           \
+#define SUPPORT_MODED_NAME(width, passing, shape, stem, suffix, ...) \
   { stem SUPPORT_MODE_##width suffix, shape##_CALL },
-#define SUPPORT_NAMED_TEXT(width, passing, shape, name, ...)                   \
+#define SUPPORT_NAMED_TEXT(width, passing, shape, name, ...) \
   shape (width, passing, name, __VA_ARGS__)
 #define SUPPORT_NAMED_NAME(width, passing, shape, name, ...) { name, shape##_CALL },
 
 #define ATOMIC_LOCK_STRIPES 64
 
-#define ATOMIC_LOCKED(body)                                                    \
-  "  %lock = call ptr @__ada_atomic_enter(ptr %object)\n"                      \
-  body                                                                         \
+#define ATOMIC_LOCKED(body)                               \
+  "  %lock = call ptr @__ada_atomic_enter(ptr %object)\n" \
+  body                                                    \
   "  call void @__ada_atomic_leave(ptr %lock)\n"
 
-#define ATOMIC_LOCKED_TAIL(body, verdict)                                      \
-  body                                                                         \
-  "  call void @__ada_atomic_leave(ptr %lock)\n"                               \
+#define ATOMIC_LOCKED_TAIL(body, verdict)        \
+  body                                           \
+  "  call void @__ada_atomic_leave(ptr %lock)\n" \
   "  ret i1 " verdict "\n"
 
-#define ATOMIC_WORD_LOAD(name)                                                 \
-  "define linkonce_odr i64 @" name "(ptr %object, i32 %order) nounwind {\n"    \
-  "entry:\n"                                                                   \
-  ATOMIC_LOCKED ("  %value = load i64, ptr %object, align 8\n")                \
-  "  ret i64 %value\n"                                                         \
-  "}\n"                                                                        \
-  "\n"
+#define ATOMIC_WORD_LOAD(name)                                                               \
+  RUNTIME_ROUTINE (ROUTINE, name, "i64 (ptr, i32)", "__ada_atomic_enter __ada_atomic_leave", \
+  "define linkonce_odr i64 @" name "(ptr %object, i32 %order) nounwind {\n"                  \
+  "entry:\n"                                                                                 \
+  ATOMIC_LOCKED ("  %value = load i64, ptr %object, align 8\n")                              \
+  "  ret i64 %value\n")
 
 #define ATOMIC_WORD_STORE(name)                                                          \
+  RUNTIME_ROUTINE (ROUTINE, name, "void (ptr, i64, i32)",                                \
+                   "__ada_atomic_enter __ada_atomic_leave",                              \
   "define linkonce_odr void @" name "(ptr %object, i64 %value, i32 %order) nounwind {\n" \
   "entry:\n"                                                                             \
   ATOMIC_LOCKED ("  store i64 %value, ptr %object, align 8\n")                           \
-  "  ret void\n"                                                                         \
-  "}\n"                                                                                  \
-  "\n"
+  "  ret void\n")
 
 #define ATOMIC_WORD_REPLACE(name, update, stored)                                       \
+  RUNTIME_ROUTINE (ROUTINE, name, "i64 (ptr, i64, i32)",                                \
+                   "__ada_atomic_enter __ada_atomic_leave",                             \
   "define linkonce_odr i64 @" name "(ptr %object, i64 %value, i32 %order) nounwind {\n" \
   "entry:\n"                                                                            \
   ATOMIC_LOCKED ("  %old = load i64, ptr %object, align 8\n"                            \
                  update                                                                 \
                  "  store i64 " stored ", ptr %object, align 8\n")                      \
-  "  ret i64 %old\n"                                                                    \
-  "}\n"                                                                                 \
-  "\n"
+  "  ret i64 %old\n")
 
 #define ATOMIC_WORD_EXCHANGE(name)       ATOMIC_WORD_REPLACE (name, "", "%value")
 #define ATOMIC_WORD_FETCH(name, update)  ATOMIC_WORD_REPLACE (name, update, "%new")
 #define ATOMIC_BINARY(operation)         "  %new = " operation " i64 %old, %value\n"
 
 #define ATOMIC_WORD_COMPARE_EXCHANGE(name)                                            \
+  RUNTIME_ROUTINE (ROUTINE, name, "i1 (ptr, ptr, i64, i32, i32)",                     \
+                   "__ada_atomic_enter __ada_atomic_leave",                           \
   "define linkonce_odr zeroext i1 @" name "(ptr %object, ptr %expected, i64 %desired" \
     ", i32 %success, i32 %failure) nounwind {\n"                                      \
   "entry:\n"                                                                          \
@@ -48180,9 +48829,7 @@ const char Runtime_Word_Division_Tail_Text[] =
   ATOMIC_LOCKED_TAIL ("  store i64 %desired, ptr %object, align 8\n", "true")         \
   "\n"                                                                                \
   "refuse:\n"                                                                         \
-  ATOMIC_LOCKED_TAIL ("  store i64 %found, ptr %expected, align 8\n", "false")        \
-  "}\n"                                                                               \
-  "\n"
+  ATOMIC_LOCKED_TAIL ("  store i64 %found, ptr %expected, align 8\n", "false"))
 
 #define ATOMIC_WORD_SUPPORT_LIST(_)                                                \
   _ (ATOMIC_WORD_LOAD,             "__atomic_load_8")                              \
@@ -48201,32 +48848,32 @@ const char Runtime_Word_Division_Tail_Text[] =
 #define ATOMIC_TEXT(shape, ...)        shape (__VA_ARGS__)
 #define ATOMIC_NAME(shape, name, ...)  { name, SUPPORT_CALL_ATOMIC },
 
-#define ATOMIC_LOCK_TEXT                                                          \
-  "; The routines that code generation calls for an atomic operation wider\n"     \
-  "; than the machine supports. The object's address picks one of a stripe\n"     \
-  "; of lock words, which is taken the way the runtime takes its own lock,\n"     \
-  "; spinning and then parking.\n"                                                \
-  "@__ada_atomic_locks = linkonce_odr global ["                                   \
-    TEXT_OF (ATOMIC_LOCK_STRIPES) " x [2 x i32]] zeroinitializer, align 8\n"      \
-  "\n"                                                                            \
-  "define linkonce_odr ptr @__ada_atomic_enter(ptr %object) nounwind {\n"         \
-  "entry:\n"                                                                      \
-  "  %address = ptrtoint ptr %object to iPTR\n"                                   \
-  "  %word    = lshr iPTR %address, 3\n"                                          \
-  "  %stripe  = urem iPTR %word, " TEXT_OF (ATOMIC_LOCK_STRIPES) "\n"             \
-  "  %lock    = getelementptr [2 x i32], ptr @__ada_atomic_locks, iPTR %stripe\n" \
-  "  %parked  = getelementptr i32, ptr %lock, iPTR 1\n"                           \
-  "  call void @__ada_lock_word(ptr %lock, ptr %parked)\n"                        \
-  "  ret ptr %lock\n"                                                             \
-  "}\n"                                                                           \
-  "\n"                                                                            \
-  "define linkonce_odr void @__ada_atomic_leave(ptr %lock) nounwind {\n"          \
-  "entry:\n"                                                                      \
-  "  %parked = getelementptr i32, ptr %lock, iPTR 1\n"                            \
-  "  call void @__ada_unlock_word(ptr %lock, ptr %parked)\n"                      \
-  "  ret void\n"                                                                  \
-  "}\n"                                                                           \
-  "\n"
+#define ATOMIC_LOCK_TEXT                                                                  \
+  RUNTIME_ROW (OBJECT, "__ada_atomic_locks",                                              \
+               "[" TEXT_OF (ATOMIC_LOCK_STRIPES) " x [2 x i32]]", "",                     \
+  "; The routines that code generation calls for an atomic operation wider\n"             \
+  "; than the machine supports. The object's address picks one of a stripe\n"             \
+  "; of lock words, which is taken the way the runtime takes its own lock,\n"             \
+  "; spinning and then parking.\n"                                                        \
+  "@__ada_atomic_locks = linkonce_odr global ["                                           \
+    TEXT_OF (ATOMIC_LOCK_STRIPES) " x [2 x i32]] zeroinitializer, align 8\n"              \
+  "\n")                                                                                   \
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_atomic_enter", ("ptr", "%object"), " nounwind", \
+                   "__ada_atomic_locks __ada_lock_word",                                  \
+  "entry:\n"                                                                              \
+  "  %address = ptrtoint ptr %object to iPTR\n"                                           \
+  "  %word    = lshr iPTR %address, 3\n"                                                  \
+  "  %stripe  = urem iPTR %word, " TEXT_OF (ATOMIC_LOCK_STRIPES) "\n"                     \
+  "  %lock    = getelementptr [2 x i32], ptr @__ada_atomic_locks, iPTR %stripe\n"         \
+  "  %parked  = getelementptr i32, ptr %lock, iPTR 1\n"                                   \
+  "  call void @__ada_lock_word(ptr %lock, ptr %parked)\n"                                \
+  "  ret ptr %lock\n")                                                                    \
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_atomic_leave", ("ptr", "%lock"), " nounwind",  \
+                   "__ada_unlock_word",                                                   \
+  "entry:\n"                                                                              \
+  "  %parked = getelementptr i32, ptr %lock, iPTR 1\n"                                    \
+  "  call void @__ada_unlock_word(ptr %lock, ptr %parked)\n"                              \
+  "  ret void\n")
 
 typedef struct {
   const char  *name;
@@ -48234,12 +48881,12 @@ typedef struct {
 } Support_Routine;
 
 typedef struct {
-  const char            *text;
+  const Runtime_Row     *text;
   const Support_Routine *routines;
   u32                    routine_count;
 } Compiler_Support;
 
-#define COMPILER_SUPPORT(text, routines) { text, routines, Count_Of (routines) }
+#define COMPILER_SUPPORT(text, routines) { RUNTIME_ROWS (text), routines, Count_Of (routines) }
 
 const Support_Routine Wide_Integer_Support_Routines[] = {
   GNU_SUPPORT_LIST (SUPPORT_MODED_NAME, WIDE, IN_REGISTERS)
@@ -48267,7 +48914,7 @@ const Compiler_Support Wide_Integer_Supports[C_WIDE_INTEGERS_COUNT] = {
 };
 
 const Compiler_Support Double_Word_Supports[DOUBLE_WORD_ROUTINES_COUNT] = {
-  [DOUBLE_WORD_ROUTINES_NONE]     = { "" },
+  [DOUBLE_WORD_ROUTINES_NONE]     = { RUNTIME_ROWS () },
   [DOUBLE_WORD_ROUTINES_GNU]      = COMPILER_SUPPORT (
     SUPPORT_CORES (DOUBLE_WORD) GNU_SUPPORT_LIST (SUPPORT_MODED_TEXT, DOUBLE_WORD, IN_REGISTERS),
     Double_Word_Support_Routines),
@@ -48277,7 +48924,7 @@ const Compiler_Support Double_Word_Supports[DOUBLE_WORD_ROUTINES_COUNT] = {
 };
 
 const Compiler_Support Atomic_Word_Supports[] = {
-  [false] = { "" },
+  [false] = { RUNTIME_ROWS () },
   [true]  = COMPILER_SUPPORT (ATOMIC_LOCK_TEXT ATOMIC_WORD_SUPPORT_LIST (ATOMIC_TEXT),
                               Atomic_Word_Support_Routines)
 };
@@ -48297,15 +48944,18 @@ typedef struct {
 void Target_Compiler_Supports    (Chosen_Compiler_Support chosen[COMPILER_SUPPORT_KINDS]);
 bool Compiler_Support_Introduced (const Chosen_Compiler_Support *chosen, u32 routine);
 
-const char Runtime_Real_Value_Head_Text[] =
+const Runtime_Row Runtime_Real_Value_Head_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_decimal_of_text", "i1 (ptr, {ptr, ptr})", "",
     "; A real type's 'Value: drop the underlines, read the literal into the\n"
     "; decimal %a, and raise Constraint_Error unless only blanks follow it.\n"
     "; Returns whether the value was negative.\n"
     "define linkonce_odr i1 @__ada_decimal_of_text(ptr %a"
       ", " FAT_PTR_TYPE " %str)" ADA_MAY_RAISE " {\n"
-    "entry:\n";
+    "entry:\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Real_Value_Body_Text[] =
+const Runtime_Row Runtime_Real_Value_Body_Text[] = {
+  RUNTIME_MORE ("__ada_decimal_read __exc.constraint_error __ada_raise",
     "\n"
     "fv_body:\n"
     "  %fv_sp = getelementptr inbounds i8, ptr %data, i64 %fv_i\n"
@@ -48353,16 +49003,22 @@ const char Runtime_Real_Value_Body_Text[] =
   RAISE_RUNTIME_EXCEPTION ("fv_exc", "constraint_error")
     "\n"
     "fv_good:\n"
-    "  ret i1 %negative\n";
+    "  ret i1 %negative\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Real_Value_Text[] =
+const Runtime_Row Runtime_Real_Value_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_float_value", "double ({ptr, ptr})",
+               "__ada_decimal_of_text __ada_decimal_to_double",
     "define linkonce_odr double @__ada_float_value(" FAT_PTR_TYPE " %str)" ADA_MAY_RAISE " {\n"
     "entry:\n"
     "  %a        = alloca [816 x i8], align 8\n"
     "  %negative = call i1 @__ada_decimal_of_text(ptr %a, " FAT_PTR_TYPE " %str)\n"
     "  %value    = call double @__ada_decimal_to_double(ptr %a, i1 %negative)\n"
     "  ret double %value\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_fixed_value", "i64 ({ptr, ptr}, i64, i64, i64, i64, i1)",
+               "__ada_decimal_of_text __ada_decimal_scale __ada_decimal_rounded_integer "
+               "__exc.constraint_error __ada_raise",
     "; A fixed point type's 'Value: the mantissa of the literal read, for the\n"
     "; small 2 ** %binary * 10 ** %decimal * %multiplier / %divisor. It is\n"
     "; rounded half away from zero, or truncated for a decimal type.\n"
@@ -48388,9 +49044,12 @@ const char Runtime_Real_Value_Text[] =
     "\n"
     "overflow:\n"
   RAISE_RUNTIME_EXCEPTION ("fixed_overflow", "constraint_error")
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Real_Image_Text[] =
+const Runtime_Row Runtime_Real_Image_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_real_image", "{ptr, ptr} (double, i32, i32)",
+               "__ada_sec_stack_alloc __ada_format_real",
     "; A real type's 'Image and Put: a sign or a blank, then the digits with %aft\n"
     "; of them after the point, then an exponent unless %exponent is 0.\n"
     "define linkonce_odr " FAT_PTR_TYPE " @__ada_real_image(double %val, i32 %aft"
@@ -48402,9 +49061,13 @@ const char Runtime_Real_Image_Text[] =
     "  %room       = add i64 %spread, 400\n"
     "  %room_word  = truncPTR i64 %room to iPTR\n"
     "  %buf        = call ptr @__ada_sec_stack_alloc(iPTR %room_word)\n"
-    "  %len64      = call i64 @__ada_format_real(ptr %buf, double %val, i32 %aft, i32 %exponent)\n";
+    "  %len64      = call i64 @__ada_format_real(ptr %buf, double %val, i32 %aft, i32 %exponent)\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Fixed_Image_Text[] =
+const Runtime_Row Runtime_Fixed_Image_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_fixed_image", "{ptr, ptr} (i64, i32, i32, i64, i64, i64, i64)",
+               "__ada_decimal_assign __ada_decimal_scale __ada_sec_stack_alloc "
+               "__ada_format_decimal",
     "; The same for a fixed point mantissa, with the small\n"
     "; 2 ** %binary * 10 ** %decimal * %multiplier / %divisor.\n"
     "define linkonce_odr " FAT_PTR_TYPE " @__ada_fixed_image(i64 %mantissa, i32 %aft, i32 %exponent"
@@ -48430,9 +49093,12 @@ const char Runtime_Fixed_Image_Text[] =
     "  %room_word  = truncPTR i64 %room to iPTR\n"
     "  %buf        = call ptr @__ada_sec_stack_alloc(iPTR %room_word)\n"
     "  %len64      = call i64 @__ada_format_decimal(ptr %buf, ptr %a, i1 %negative, i32 %aft"
-      ", i32 %exponent)\n";
+      ", i32 %exponent)\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Fixed_Binary_Image_Text[] =
+const Runtime_Row Runtime_Fixed_Binary_Image_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_fixed_binary_image", "{ptr, ptr} (i64, i32, i32, i64)",
+               "__ada_fixed_image __ada_sec_stack_alloc __ada_format_exponent",
     "; The same for a small of 2 ** %binary. The fraction's bits times\n"
     "; 10 ** %aft, a single 128-bit product, give its digits rounded half away\n"
     "; from zero. An exponent or a wider %aft goes to the general engine instead.\n"
@@ -48503,56 +49169,87 @@ const char Runtime_Fixed_Binary_Image_Text[] =
     "  %part_at     = add i64 %point_at, 1\n"
     "  %part_length = call i64 @__ada_format_exponent(ptr %buf, i64 %part_at, i64 %part"
       ", i64 %places)\n"
-    "  %len64       = add i64 %part_at, %part_length\n";
+    "  %len64       = add i64 %part_at, %part_length\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Globals_Text[] =
+const Runtime_Row Runtime_Globals_Text[] = {
+  RUNTIME_ROW (OBJECT, "__all_tasks", "ptr", "",
     "; Runtime globals. No thread-local here is general-dynamic, so none of them\n"
     "; costs a __tls_get_addr call.\n"
-    "@__all_tasks = linkonce_odr global ptr null\n"
-    "@__master_done = linkonce_odr global i8 0\n"
+    "@__all_tasks = linkonce_odr global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__master_done", "i8", "",
+    "@__master_done = linkonce_odr global i8 0\n")
+  RUNTIME_ROW (OBJECT, "__ada_spin_cores", "i32", "",
     "; The number of online cores as __ada_tasking_init found it, or 0 if the\n"
     "; host doesn't say, and the number of running task threads, raised once a\n"
     "; thread is running and lowered by whichever join claims its identifier.\n"
     "; Both are only advice to __ada_spin_budget, and nothing relies on them\n"
     "; being right, so a stale read only mistunes one spin.\n"
-    "@__ada_spin_cores = linkonce_odr global i32 0\n"
-    "@__ada_task_threads = linkonce_odr global i32 0\n"
+    "@__ada_spin_cores = linkonce_odr global i32 0\n")
+  RUNTIME_ROW (OBJECT, "__ada_task_threads", "i32", "",
+    "@__ada_task_threads = linkonce_odr global i32 0\n")
+  RUNTIME_ROW (OBJECT, "__current_exception", "ptr", "",
     "; Per task: the current exception, the master chain and its own control\n"
     "; block.\n"
-    "@__current_exception = linkonce_odr thread_local(initialexec) global ptr null\n"
+    "@__current_exception = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__pending_detail", "ptr", "",
     "; A check that knows why it failed leaves its message in the pending slot.\n"
     "; Every raise moves that slot into the reported one, so a raise from\n"
     "; anywhere else clears it rather than inheriting it.\n"
-    "@__pending_detail = linkonce_odr thread_local(initialexec) global ptr null\n"
-    "@__reported_detail = linkonce_odr thread_local(initialexec) global ptr null\n"
+    "@__pending_detail = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__reported_detail", "ptr", "",
+    "@__reported_detail = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__finalize_failed", "i8", "",
     "; A Finalize that propagated an exception leaves its mark here. The\n"
     "; finalization that called it carries on, and turns the mark into\n"
     "; Program_Error once every object it is responsible for is finalized.\n"
-    "@__finalize_failed = linkonce_odr thread_local(initialexec) global i8 0\n"
-    "@__master_chain = linkonce_odr thread_local(initialexec) global ptr null\n"
+    "@__finalize_failed = linkonce_odr thread_local(initialexec) global i8 0\n")
+  RUNTIME_ROW (OBJECT, "__master_chain", "ptr", "",
+    "@__master_chain = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__master_free", "ptr", "",
     "; Free list of master records for this thread. Only the owning thread\n"
     "; enters or releases them, so no lock is needed.\n"
-    "@__master_free = linkonce_odr thread_local(initialexec) global ptr null\n"
+    "@__master_free = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__tcb_free", "ptr", "",
     "; Free list of task control blocks for this thread. Only the master's owner\n"
     "; creates and reclaims them, so no lock is needed here either.\n"
-    "@__tcb_free = linkonce_odr thread_local(initialexec) global ptr null\n"
-    "@__self_task = linkonce_odr thread_local(initialexec) global ptr null\n"
-    "@__abort_deferral = linkonce_odr thread_local(initialexec) global i32 0\n"
+    "@__tcb_free = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__master_spare", "ptr", "",
+    "; What a thread's two free lists held when its task ended: any thread takes\n"
+    "; from these, and gives to them, with the runtime lock held.\n"
+    "@__master_spare = linkonce_odr global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__tcb_spare", "ptr", "",
+    "@__tcb_spare = linkonce_odr global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__self_task", "ptr", "",
+    "@__self_task = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__abort_deferral", "i32", "",
+    "@__abort_deferral = linkonce_odr thread_local(initialexec) global i32 0\n")
 
+  RUNTIME_ROW (OBJECT, "__stack_floor", "i64", "",
     "; The stack floor of each task, -1 until __ada_stack_check sets it.\n"
-    "@__stack_floor = linkonce_odr thread_local(localexec) global i64 -1\n";
+    "@__stack_floor = linkonce_odr thread_local(localexec) global i64 -1\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Standard_Exceptions_Text[] =
+const Runtime_Row Runtime_Standard_Exceptions_Text[] = {
+  RUNTIME_ROW (OBJECT, "__exc.constraint_error", "[17 x i8]", "",
     "; Standard exception identities\n"
-    "@__exc.constraint_error = linkonce_odr constant [17 x i8] c\"CONSTRAINT_ERROR\\00\"\n"
-    "@__exc.numeric_error    = linkonce_odr constant [14 x i8] c\"NUMERIC_ERROR\\00\"\n"
-    "@__exc.program_error    = linkonce_odr constant [14 x i8] c\"PROGRAM_ERROR\\00\"\n"
-    "@__exc.storage_error    = linkonce_odr constant [14 x i8] c\"STORAGE_ERROR\\00\"\n"
-    "@__exc.tasking_error    = linkonce_odr constant [14 x i8] c\"TASKING_ERROR\\00\"\n"
+    "@__exc.constraint_error = linkonce_odr constant [17 x i8] c\"CONSTRAINT_ERROR\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__exc.numeric_error", "[14 x i8]", "",
+    "@__exc.numeric_error    = linkonce_odr constant [14 x i8] c\"NUMERIC_ERROR\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__exc.program_error", "[14 x i8]", "",
+    "@__exc.program_error    = linkonce_odr constant [14 x i8] c\"PROGRAM_ERROR\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__exc.storage_error", "[14 x i8]", "",
+    "@__exc.storage_error    = linkonce_odr constant [14 x i8] c\"STORAGE_ERROR\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__exc.tasking_error", "[14 x i8]", "",
+    "@__exc.tasking_error    = linkonce_odr constant [14 x i8] c\"TASKING_ERROR\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__exc.abort", "[6 x i8]", "",
     "@__exc.abort            = linkonce_odr constant [6 x i8] c\"ABORT\\00\"\n"
-    "\n";
+    "\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Windows_Threads_Text[] =
+const Runtime_Row Runtime_Windows_Threads_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_spawn", "i32 (ptr, ptr, i64)",
+               "CreateThread __ada_task_wrapper",
     "; dwStackSize is the size committed up front, unless the creation flags say\n"
     "; it is the reservation, and the reservation is what a Storage_Size names.\n"
     "; Zero leaves both to the image header.\n"
@@ -48566,12 +49263,14 @@ const char Runtime_Windows_Threads_Text[] =
     "  %bad = icmp eq ptr %h, null\n"
     "  %rc  = zext i1 %bad to i32\n"
     "  ret i32 %rc\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_join", "void (ptr)", "WaitForSingleObject CloseHandle",
     "define linkonce_odr void @__ada_rt_thread_join(ptr %tid) {\n"
     "  %_w = call i32 @WaitForSingleObject(ptr %tid, i32 -1)\n"
     "  %_c = call i32 @CloseHandle(ptr %tid)\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_settle", "void (ptr)", "WaitForSingleObject",
     "; A terminated task's thread may still be leaving the system. A caller told\n"
     "; of its termination waits for the handle, so the thread is gone before\n"
     "; Tasking_Error reaches the caller.\n"
@@ -48585,9 +49284,11 @@ const char Runtime_Windows_Threads_Text[] =
     "\n"
     "done:\n"
     "  ret void\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Windows_Clock_Text[] =
+const Runtime_Row Runtime_Windows_Clock_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_rt_now_ns", "i64 ()", "GetSystemTimeAsFileTime",
     "; Nanoseconds since the Unix epoch, from the 100 ns FILETIME clock.\n"
     "define linkonce_odr i64 @__ada_rt_now_ns() nounwind willreturn {\n"
     "  %ft = alloca i64, align 8\n"
@@ -48596,7 +49297,9 @@ const char Runtime_Windows_Clock_Text[] =
     "  %unix = sub i64 %t, 116444736000000000  ; 1601 to 1970\n"
     "  %ns   = mul i64 %unix, 100\n"
     "  ret i64 %ns\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_monotonic_ns", "i64 ()",
+               "QueryPerformanceCounter QueryPerformanceFrequency",
     "; Nanoseconds of the performance counter. Whole seconds and the remainder\n"
     "; are scaled separately so that neither product overflows.\n"
     "define linkonce_odr i64 @__ada_rt_monotonic_ns() nounwind willreturn {\n"
@@ -48613,24 +49316,30 @@ const char Runtime_Windows_Clock_Text[] =
     "  %part        = sdiv i64 %rest_scaled, %rate\n"
     "  %ns          = add i64 %whole, %part\n"
     "  ret i64 %ns\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Windows_Sleep_Text[] =
-  RUNTIME_SLEEP_FOR_WHAT_IS_LEFT ("", MILLISECONDS_FROM_NANOSECONDS ("%left")
+const Runtime_Row Runtime_Windows_Sleep_Text[] = {
+  RUNTIME_SLEEP_FOR_WHAT_IS_LEFT ("Sleep", "", MILLISECONDS_FROM_NANOSECONDS ("%left")
                                       "  call void @Sleep(i32 %ms)\n")
-  RUNTIME_VOID_HOOK ("rt_yield", "  %_y = call i32 @SwitchToThread()\n");
+  RUNTIME_VOID_HOOK ("SwitchToThread", "rt_yield", "  %_y = call i32 @SwitchToThread()\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Windows_Memory_Text[] =
-  COLLECTION_DEFAULT_RUNTIME (
+const Runtime_Row Runtime_Windows_Memory_Text[] = {
+  COLLECTION_DEFAULT_RUNTIME ("GlobalMemoryStatusEx",
     "  %status = alloca [64 x i8], align 8            ; MEMORYSTATUSEX\n"
     "  store i32 64, ptr %status                      ; dwLength\n"
     "  %rc    = call i32 @GlobalMemoryStatusEx(ptr %status)\n"
     "  %physp = getelementptr i8, ptr %status, i64 8  ; ullTotalPhys\n"
     "  %phys  = load i64, ptr %physp\n"
     "  %got   = icmp ne i32 %rc, 0\n"
-    "  %total = select i1 %got, i64 %phys, i64 0\n");
+    "  %total = select i1 %got, i64 %phys, i64 0\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Posix_Threads_Text[] =
+const Runtime_Row Runtime_Posix_Threads_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_spawn", "i32 (ptr, ptr, i64)",
+               "pthread_attr_init pthread_attr_setstacksize pthread_create __ada_task_wrapper "
+               "pthread_attr_destroy",
     "; A task's Storage_Size is its thread's stack, requested exactly. Zero asks\n"
     "; for the host's default. A size the host refuses (one below its own\n"
     "; minimum) leaves that default in place, since a stack larger than asked\n"
@@ -48658,36 +49367,41 @@ const char Runtime_Posix_Threads_Text[] =
     "\n"
     "done:\n"
     "  ret i32 %rc\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_join", "void (ptr)", "pthread_join",
     "define linkonce_odr void @__ada_rt_thread_join(ptr %tid) {\n"
     "  %_j = call i32 @pthread_join(ptr %tid, ptr null)\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_thread_settle", "void (ptr)", "",
     "define linkonce_odr void @__ada_rt_thread_settle(ptr %tid) {\n"
     "  ret void\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Kernel_Clock_Text[] =
-  RUNTIME_NOW_FUNCTION (
+const Runtime_Row Runtime_Kernel_Clock_Text[] = {
+  RUNTIME_NOW_FUNCTION ("__ada_sys_clock_gettime",
     "  %tsi = ptrtoint ptr %ts to i64\n"
     "  %_r = " LINUX_SYSTEM_CALL (clock_gettime, TEXT_OF (LINUX_CLOCK_REALTIME), "%tsi", "0", "0",
                                   "0", "0") "\n")
-  RUNTIME_MONOTONIC_FUNCTION (
+  RUNTIME_MONOTONIC_FUNCTION ("__ada_sys_clock_gettime",
     "  %tsi = ptrtoint ptr %ts to i64\n"
     "  %_r = " LINUX_SYSTEM_CALL (clock_gettime, TEXT_OF (LINUX_CLOCK_MONOTONIC), "%tsi", "0", "0",
-                                  "0", "0") "\n");
+                                  "0", "0") "\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Kernel_Sleep_Text[] =
-  RUNTIME_SLEEP_UNTIL (
+const Runtime_Row Runtime_Kernel_Sleep_Text[] = {
+  RUNTIME_SLEEP_UNTIL ("__ada_sys_clock_nanosleep",
     "  %tsi = ptrtoint ptr %ts to i64\n"
     "  %r = " LINUX_SYSTEM_CALL (clock_nanosleep, TEXT_OF (LINUX_CLOCK_MONOTONIC),
                                  TEXT_OF (LINUX_TIMER_ABSTIME), "%tsi", "0", "0", "0") "\n"
     "  %interrupted = icmp eq i64 %r, -" TEXT_OF (LINUX_EINTR) "\n")
-  RUNTIME_VOID_HOOK ("rt_yield",
-                     "  %_y = " LINUX_SYSTEM_CALL (sched_yield, "0", "0", "0", "0", "0", "0") "\n");
+  RUNTIME_VOID_HOOK ("__ada_sys_sched_yield", "rt_yield",
+                     "  %_y = " LINUX_SYSTEM_CALL (sched_yield, "0", "0", "0", "0", "0", "0") "\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Kernel_Memory_Text[] =
-  COLLECTION_DEFAULT_RUNTIME (
+const Runtime_Row Runtime_Kernel_Memory_Text[] = {
+  COLLECTION_DEFAULT_RUNTIME ("__ada_sys_sysinfo",
     "  %info     = alloca [" TEXT_OF (LINUX_SYSINFO_SIZE) " x i8], align 8\n"
     "  %infoi    = ptrtoint ptr %info to i64\n"
     "  %rc       = " LINUX_SYSTEM_CALL (sysinfo, "%infoi", "0", "0", "0", "0", "0") "\n"
@@ -48701,10 +49415,11 @@ const char Runtime_Kernel_Memory_Text[] =
     "  %unit     = zext i32 %unit32 to i64\n"
     "  %told     = icmp eq i64 %rc, 0\n"
     "  %product  = mul i64 %ram, %unit\n"
-    "  %total    = select i1 %told, i64 %product, i64 0\n");
+    "  %total    = select i1 %told, i64 %product, i64 0\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Configured_Memory_Text[] =
-  COLLECTION_DEFAULT_RUNTIME (
+const Runtime_Row Runtime_Configured_Memory_Text[] = {
+  COLLECTION_DEFAULT_RUNTIME ("__ada_c.physical_pages __ada_c.page_size sysconf",
     "  %pages_selector = load i32, ptr @__ada_c.physical_pages\n"
     "  %page_selector  = load i32, ptr @__ada_c.page_size\n"
     "  %pages_word     = call iPTR @sysconf(i32 %pages_selector)\n"
@@ -48715,34 +49430,43 @@ const char Runtime_Configured_Memory_Text[] =
     "  %sized          = icmp sgt i64 %page, 0\n"
     "  %told           = and i1 %counted, %sized\n"
     "  %product        = mul i64 %pages, %page\n"
-    "  %total          = select i1 %told, i64 %product, i64 0\n");
+    "  %total          = select i1 %told, i64 %product, i64 0\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Untold_Memory_Text[] =
-  COLLECTION_DEFAULT_RUNTIME (MACHINE_MEMORY_UNTOLD);
+const Runtime_Row Runtime_Untold_Memory_Text[] = {
+  COLLECTION_DEFAULT_RUNTIME ("", MACHINE_MEMORY_UNTOLD)
+  RUNTIME_ROWS_END };
 
-const char Runtime_C_Library_Clock_Text[] =
-  RUNTIME_NOW_FUNCTION (
+const Runtime_Row Runtime_C_Library_Clock_Text[] = {
+  RUNTIME_NOW_FUNCTION ("clock_gettime",
     "  %_r = call i32 @clock_gettime(i32 " TEXT_OF (LINUX_CLOCK_REALTIME) ", ptr %ts)\n")
-  RUNTIME_MONOTONIC_FUNCTION (
+  RUNTIME_MONOTONIC_FUNCTION ("__ada_c.monotonic_clock clock_gettime",
     "  %clock = load i32, ptr @__ada_c.monotonic_clock\n"
-    "  %_r    = call i32 @clock_gettime(i32 %clock, ptr %ts)\n");
+    "  %_r    = call i32 @clock_gettime(i32 %clock, ptr %ts)\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_C_Library_Sleep_Text[] =
-  RUNTIME_SLEEP_FOR_WHAT_IS_LEFT ("  %ts = alloca " TIMESPEC_STORAGE ", align 8\n",
+const Runtime_Row Runtime_C_Library_Sleep_Text[] = {
+  RUNTIME_SLEEP_FOR_WHAT_IS_LEFT ("nanosleep", "  %ts = alloca " TIMESPEC_STORAGE ", align 8\n",
                                   TIMESPEC_FROM_NANOSECONDS ("%ts", "%left")
                                   "  %_r = call i32 @nanosleep(ptr %ts, ptr null)\n")
-  RUNTIME_VOID_HOOK ("rt_yield", "  %_y = call i32 @sched_yield()\n");
+  RUNTIME_VOID_HOOK ("sched_yield", "rt_yield", "  %_y = call i32 @sched_yield()\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_C_Library_Deadline_Sleep_Text[] =
-  RUNTIME_SLEEP_UNTIL (
+const Runtime_Row Runtime_C_Library_Deadline_Sleep_Text[] = {
+  RUNTIME_SLEEP_UNTIL ("__ada_c.monotonic_clock __ada_c.absolute_timer "
+                       "__ada_c.interrupted_call clock_nanosleep",
+
     "  %clock        = load i32, ptr @__ada_c.monotonic_clock\n"
     "  %absolute     = load i32, ptr @__ada_c.absolute_timer\n"
     "  %interruption = load i32, ptr @__ada_c.interrupted_call\n"
     "  %r            = call i32 @clock_nanosleep(i32 %clock, i32 %absolute, ptr %ts, ptr null)\n"
     "  %interrupted  = icmp eq i32 %r, %interruption\n")
-  RUNTIME_VOID_HOOK ("rt_yield", "  %_y = call i32 @sched_yield()\n");
+  RUNTIME_VOID_HOOK ("sched_yield", "rt_yield", "  %_y = call i32 @sched_yield()\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Heap_Text[] =
+const Runtime_Row Runtime_Heap_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_allocate", "ptr (iPTR)",
+                   "__ada_heap_take __exc.storage_error __ada_raise",
     "; Storage: the general heap, the collection pools, the stack probe and the\n"
     "; secondary stack.\n"
     "; New returns fresh storage, so it aliases nothing the caller holds. This\n"
@@ -48763,21 +49487,22 @@ const char Runtime_Heap_Text[] =
     "  ret ptr %p\n"
     "\n"
     "exhausted:\n"
-  RAISE_RUNTIME_EXCEPTION ("e", "storage_error")
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_deallocate(ptr %p, iPTR %size_word) nounwind {\n"
+  RAISE_RUNTIME_EXCEPTION ("e", "storage_error"))
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_deallocate", ("ptr", "%p", "iPTR", "%size_word"),
+                   " nounwind", "__ada_heap_give",
     "entry:\n"
     "  %size = zextPTR iPTR %size_word to i64\n"
     "  call void @__ada_heap_give (ptr %p)  ; giving null is defined and does nothing\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Stack_Probe_Text[] =
-    "@__stk_anchor = linkonce_odr thread_local(initialexec) global i64 0\n"
+const Runtime_Row Runtime_Stack_Probe_Text[] = {
+  RUNTIME_ROW (OBJECT, "__stk_anchor", "i64", "",
+    "@__stk_anchor = linkonce_odr thread_local(initialexec) global i64 0\n")
 
-    "@__stk_limit  = linkonce_odr thread_local(initialexec) global i64 0\n"
+  RUNTIME_ROW (OBJECT, "__stk_limit", "i64", "",
+    "@__stk_limit  = linkonce_odr thread_local(initialexec) global i64 0\n")
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_stack_check", "void (iPTR)", "__stk_anchor __stk_limit",
     "; Stack probe, slow path: sets up @__stack_floor.\n"
     "define linkonce_odr void @__ada_stack_check(iPTR %size_word)"
       ADA_MAY_RAISE " noinline cold {\n"
@@ -48799,9 +49524,11 @@ const char Runtime_Stack_Probe_Text[] =
     "  %nolim = icmp eq i64 %l0, 0\n"
     "  br i1 %nolim, label %query, label %check\n"
     "\n"
-    "query:\n";
+    "query:\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Windows_Stack_Query_Text[] =
+const Runtime_Row Runtime_Windows_Stack_Query_Text[] = {
+  RUNTIME_MORE ("GetCurrentThreadStackLimits __stk_limit",
     "  %lohi = alloca [2 x i64]\n"
     "  %hi_p = getelementptr inbounds i8, ptr %lohi, i64 8\n"
     "  call void @GetCurrentThreadStackLimits(ptr %lohi, ptr %hi_p)\n"
@@ -48809,9 +49536,11 @@ const char Runtime_Windows_Stack_Query_Text[] =
     "  %hi = load i64, ptr %hi_p\n"
     "  %l2 = sub i64 %hi, %lo\n"
     "  store i64 %l2, ptr @__stk_limit\n"
-    "  br label %check\n";
+    "  br label %check\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Stack_Limits_Text[] =
+const Runtime_Row Runtime_Stack_Limits_Text[] = {
+  RUNTIME_MORE ("__stack_floor __exc.storage_error __ada_raise",
     "\n"
     "check:\n"
     "  %l      = phi i64 [%l2, %query], [%l0, %limit]\n"
@@ -48828,13 +49557,19 @@ const char Runtime_Stack_Limits_Text[] =
     "raise:\n"
   RAISE_RUNTIME_EXCEPTION ("e", "storage_error")
     "}\n"
-    "\n"
+    "\n")
+  RUNTIME_ROW (OBJECT, "__ss_first", "ptr", "",
     "; The secondary stack: one per task, kept in four thread-local words.\n"
-    "@__ss_first = linkonce_odr thread_local(initialexec) global ptr null\n"
-    "@__ss_chunk = linkonce_odr thread_local(initialexec) global ptr null\n"
-    "@__ss_top   = linkonce_odr thread_local(initialexec) global i64 0\n"
+    "@__ss_first = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__ss_chunk", "ptr", "",
+    "@__ss_chunk = linkonce_odr thread_local(initialexec) global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__ss_top", "i64", "",
+    "@__ss_top   = linkonce_odr thread_local(initialexec) global i64 0\n")
+  RUNTIME_ROW (OBJECT, "__ss_limit", "i64", "",
     "@__ss_limit = linkonce_odr thread_local(initialexec) global i64 0\n"
-    "\n"
+    "\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_ss_chunk_new", "ptr (ptr, i64)",
+                   "malloc __ss_first __exc.storage_error __ada_raise",
     "; Chunk header: { ptr next; i64 capacity }. The capacity doubles, up to a\n"
     "; cap.\n"
     "define linkonce_odr ptr @__ada_ss_chunk_new(ptr %previous, i64 %need)" ADA_MAY_RAISE " {\n"
@@ -48882,9 +49617,9 @@ const char Runtime_Stack_Limits_Text[] =
     "  ret ptr %chunk\n"
     "\n"
     "raise:\n"
-  RAISE_RUNTIME_EXCEPTION ("e", "storage_error")
-    "}\n"
-    "\n"
+  RAISE_RUNTIME_EXCEPTION ("e", "storage_error"))
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_ss_extend", "ptr (i64)",
+                   "__ss_chunk __ss_first __ada_ss_chunk_new __ss_limit __ss_top",
     "; Cold path: look for a chunk that is large enough, or allocate one.\n"
     "define linkonce_odr ptr @__ada_ss_extend(i64 %need) noinline" ADA_MAY_RAISE " {\n"
     "entry:\n"
@@ -48926,9 +49661,9 @@ const char Runtime_Stack_Limits_Text[] =
   SECONDARY_STACK_PUBLISH_LIMIT ("target", "%target")
     "  %end = add i64 %target_base, %need\n"
     "  store i64 %end, ptr @__ss_top\n"
-    "  ret ptr %target_payload\n"
-    "}\n"
-    "\n"
+    "  ret ptr %target_payload\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_sec_stack_alloc", "ptr (iPTR)",
+                   "__ss_top __ss_limit __ada_ss_extend",
     "; Fast path allocation. A zero-byte request still gets one cell.\n"
     "define linkonce_odr ptr @__ada_sec_stack_alloc(iPTR %size_word)" ADA_MAY_RAISE " {\n"
     "entry:\n"
@@ -48951,9 +49686,9 @@ const char Runtime_Stack_Limits_Text[] =
     "\n"
     "grow:\n"
     "  %grown = call ptr @__ada_ss_extend(i64 %need)\n"
-    "  ret ptr %grown\n"
-    "}\n"
-    "\n"
+    "  ret ptr %grown\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_sec_stack_mark", "{ ptr, i64, i64 } ()",
+                   "__ss_chunk __ss_top __ss_limit",
     "; A mark holds the current chunk, the bump pointer and its limit, and a\n"
     "; release restores them as they were, so it reads nothing else.\n"
     "define linkonce_odr "
@@ -48965,9 +49700,9 @@ const char Runtime_Stack_Limits_Text[] =
     "  %mark0 = insertvalue " SECONDARY_STACK_MARK_TYPE " undef, ptr %chunk, 0\n"
     "  %mark1 = insertvalue " SECONDARY_STACK_MARK_TYPE " %mark0, i64 %top, 1\n"
     "  %mark2 = insertvalue " SECONDARY_STACK_MARK_TYPE " %mark1, i64 %limit, 2\n"
-    "  ret " SECONDARY_STACK_MARK_TYPE " %mark2\n"
-    "}\n"
-    "\n"
+    "  ret " SECONDARY_STACK_MARK_TYPE " %mark2\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_sec_stack_release", "void ({ ptr, i64, i64 })",
+                   "__ss_chunk __ss_top __ss_limit",
     "define linkonce_odr void @__ada_sec_stack_release("
       SECONDARY_STACK_MARK_TYPE " %mark) nounwind willreturn {\n"
     "entry:\n"
@@ -48977,9 +49712,9 @@ const char Runtime_Stack_Limits_Text[] =
     "  store ptr %chunk, ptr @__ss_chunk\n"
     "  store i64 %top, ptr @__ss_top\n"
     "  store i64 %limit, ptr @__ss_limit\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_sec_stack_drop", "void ()",
+                   "__ss_first __ss_chunk __ss_top __ss_limit free",
     "; A task's secondary stack dies with the task. The body has returned, so\n"
     "; no frame of it is left holding a pointer into a chunk, and no other task\n"
     "; can hold one because the four words are thread-local. The head is\n"
@@ -49004,30 +49739,38 @@ const char Runtime_Stack_Limits_Text[] =
     "  br label %walk\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Windows_Lock_Text[] =
+const Runtime_Row Runtime_Windows_Lock_Text[] = {
+  RUNTIME_ROW (OBJECT, "__rv_mutex", "ptr", "",
     "; The runtime lock is a native SRWLOCK, for which zeroed storage is the\n"
     "; documented static initialiser.\n"
-    "@__rv_mutex = linkonce_odr global ptr null, align 8\n"
-  RUNTIME_TASKING_INIT (ADA_SPIN_CORE_QUERY)
-  RUNTIME_SPINNING_LOCK (WINDOWS_LOCK_ATTEMPT,
+    "@__rv_mutex = linkonce_odr global ptr null, align 8\n")
+  RUNTIME_TASKING_INIT ("__ada_processors_online __ada_spin_cores", ADA_SPIN_CORE_QUERY)
+  RUNTIME_SPINNING_LOCK ("TryAcquireSRWLockExclusive AcquireSRWLockExclusive __rv_mutex",
+                         WINDOWS_LOCK_ATTEMPT,
                          "  call void @AcquireSRWLockExclusive(ptr @__rv_mutex)\n")
-  RUNTIME_VOID_HOOK ("rt_unlock",
+  RUNTIME_VOID_HOOK ("ReleaseSRWLockExclusive __rv_mutex", "rt_unlock",
                      "  call void @ReleaseSRWLockExclusive(ptr @__rv_mutex)\n")
 #if ADA_WORD_WAIT_SIGNALED
+  RUNTIME_ROW (OBJECT, "__ada_str_kernelbase", "[15 x i8]", "",
     "; WaitOnAddress and WakeByAddressAll live in kernelbase from Windows 8 on.\n"
     "; kernel32 doesn't export them, and no import library a MinGW link can\n"
     "; rely on has them, so they are looked up once at the first park. A host\n"
     "; without them polls.\n"
-    "@__ada_str_kernelbase = private constant [15 x i8] c\"kernelbase.dll\\00\"\n"
-    "@__ada_str_waiton = private constant [14 x i8] c\"WaitOnAddress\\00\"\n"
-    "@__ada_str_wakeall = private constant [17 x i8] c\"WakeByAddressAll\\00\"\n"
-    "@__ada_pfn_waiton = internal global ptr null\n"
-    "@__ada_pfn_wakeall = internal global ptr null\n"
-  RUNTIME_WORD_WAIT (
+    "@__ada_str_kernelbase = private constant [15 x i8] c\"kernelbase.dll\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_str_waiton", "[14 x i8]", "",
+    "@__ada_str_waiton = private constant [14 x i8] c\"WaitOnAddress\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_str_wakeall", "[17 x i8]", "",
+    "@__ada_str_wakeall = private constant [17 x i8] c\"WakeByAddressAll\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_pfn_waiton", "ptr", "",
+    "@__ada_pfn_waiton = internal global ptr null\n")
+  RUNTIME_ROW (OBJECT, "__ada_pfn_wakeall", "ptr", "",
+    "@__ada_pfn_wakeall = internal global ptr null\n")
+  RUNTIME_WORD_WAIT ("__ada_pfn_waiton GetModuleHandleA __ada_str_kernelbase GetProcAddress "
+                     "__ada_str_waiton __ada_str_wakeall __ada_pfn_wakeall Sleep",
+
     "  %cmp = alloca i32, align 4\n"
     "  store i32 %expected, ptr %cmp\n",
     RUNTIME_WORD_MILLISECONDS_LEFT
@@ -49057,7 +49800,9 @@ const char Runtime_Windows_Lock_Text[] =
     "  br label %slept\n"
     "\n"
     "slept:\n")
-  RUNTIME_WORD_WAKE (
+  RUNTIME_WORD_WAKE ("__ada_pfn_wakeall GetModuleHandleA __ada_str_kernelbase GetProcAddress "
+                     "__ada_str_wakeall",
+
     "  %pw0      = load atomic ptr, ptr @__ada_pfn_wakeall acquire, align 8\n"
     "  %resolved = icmp ne ptr %pw0, null\n"
     "  br i1 %resolved, label %wake, label %lookup\n"
@@ -49078,31 +49823,38 @@ const char Runtime_Windows_Lock_Text[] =
     "\n"
     "woken:\n")
 #else
+  RUNTIME_ROW (OBJECT, "__ada_word_mutex", "ptr", "",
     "; Without an address wait, every word shares one condition variable under\n"
     "; its own lock. A waiter reads its word again under that lock before it\n"
     "; sleeps, and a waker takes the lock to broadcast.\n"
-    "@__ada_word_mutex = linkonce_odr global ptr null, align 8\n"
-    "@__ada_word_cond = linkonce_odr global ptr null, align 8\n"
-  RUNTIME_WORD_WAIT ("",
+    "@__ada_word_mutex = linkonce_odr global ptr null, align 8\n")
+  RUNTIME_ROW (OBJECT, "__ada_word_cond", "ptr", "",
+    "@__ada_word_cond = linkonce_odr global ptr null, align 8\n")
+  RUNTIME_WORD_WAIT ("AcquireSRWLockExclusive __ada_word_mutex SleepConditionVariableSRW "
+                     "__ada_word_cond ReleaseSRWLockExclusive",
+                     "",
                      RUNTIME_WORD_CONDITION_SLEEP (
       "  call void @AcquireSRWLockExclusive(ptr @__ada_word_mutex)\n",
       "  call void @ReleaseSRWLockExclusive(ptr @__ada_word_mutex)\n",
       RUNTIME_WORD_MILLISECONDS_LEFT
       "  %_s = call i32 @SleepConditionVariableSRW(ptr @__ada_word_cond, ptr @__ada_word_mutex"
         ", i32 %wait_ms, i32 0)\n"))
-  RUNTIME_WORD_WAKE (
+  RUNTIME_WORD_WAKE ("AcquireSRWLockExclusive __ada_word_mutex WakeAllConditionVariable "
+                     "__ada_word_cond ReleaseSRWLockExclusive",
+
     "  call void @AcquireSRWLockExclusive(ptr @__ada_word_mutex)\n"
     "  call void @WakeAllConditionVariable(ptr @__ada_word_cond)\n"
     "  call void @ReleaseSRWLockExclusive(ptr @__ada_word_mutex)\n")
 #endif
-  ;
+  RUNTIME_ROWS_END };
 
-const char Runtime_Futex_Lock_Text[] =
+const Runtime_Row Runtime_Futex_Lock_Text[] = {
+  RUNTIME_ROW (OBJECT, "__rv_mutex", "i32", "",
     "; The runtime lock is a futex word: 0 free, 1 held, 2 held with a sleeper,\n"
     "; so releasing it makes a system call only when someone is sleeping.\n"
-    "@__rv_mutex = linkonce_odr global i32 0, align 4\n"
-  RUNTIME_TASKING_INIT (ADA_SPIN_CORE_QUERY)
-  RUNTIME_SPINNING_LOCK (WORD_LOCK_ATTEMPT,
+    "@__rv_mutex = linkonce_odr global i32 0, align 4\n")
+  RUNTIME_TASKING_INIT ("__ada_processors_online __ada_spin_cores", ADA_SPIN_CORE_QUERY)
+  RUNTIME_SPINNING_LOCK ("__rv_mutex __ada_sys_futex", WORD_LOCK_ATTEMPT,
                          "  br label %contend\n"
                          "\n"
                          "contend:\n"
@@ -49117,6 +49869,7 @@ const char Runtime_Futex_Lock_Text[] =
                          "  br label %contend\n"
                          "\n"
                          "taken:\n")
+  RUNTIME_ROW (ROUTINE, "__ada_rt_unlock", "void ()", "__rv_mutex __ada_sys_futex",
     "define linkonce_odr void @__ada_rt_unlock() {\n"
     "entry:\n"
     "  %was   = atomicrmw xchg ptr @__rv_mutex, i32 0 release\n"
@@ -49130,11 +49883,12 @@ const char Runtime_Futex_Lock_Text[] =
     "\n"
     "out:\n"
     "  ret void\n"
-    "}\n"
+    "}\n")
+  RUNTIME_PROSE (
     "; FUTEX_WAIT_BITSET waits until an absolute instant on the monotonic clock,\n"
     "; so the deadline can be passed as the timeout unchanged, and FUTEX_WAKE\n"
-    "; wakes every waiter.\n"
-  RUNTIME_WORD_WAIT (RUNTIME_WORD_TIMESPEC_PROLOGUE,
+    "; wakes every waiter.\n")
+  RUNTIME_WORD_WAIT ("__ada_sys_futex", RUNTIME_WORD_TIMESPEC_PROLOGUE,
                      "  br i1 %timed, label %clocked, label %wait\n"
                      "\n"
                      "clocked:\n"
@@ -49149,73 +49903,91 @@ const char Runtime_Futex_Lock_Text[] =
                      "  %_rc = " LINUX_SYSTEM_CALL (futex, "%wi",
                                                     TEXT_OF (LINUX_FUTEX_WAIT_BITSET_PRIVATE),
                                                     "%exp64", "%tspi", "0", "4294967295") "\n")
-  RUNTIME_WORD_WAKE (
+  RUNTIME_WORD_WAKE ("__ada_sys_futex",
     "  %wi = ptrtoint ptr %w to i64\n"
     "  %_rc = " LINUX_SYSTEM_CALL (futex, "%wi", TEXT_OF (LINUX_FUTEX_WAKE_PRIVATE), "2147483647",
-                                   "0", "0", "0") "\n");
+                                   "0", "0", "0") "\n")
+  RUNTIME_ROWS_END };
 
-#define PTHREAD_LOCK_TEXT(set_clock, timed_wait)                                                   \
-  "; Sized for the largest pthread objects of any target (VxWorks: 80).\n"                         \
-  "; Zeroed storage isn't a valid mutex or condition everywhere, so main\n"                        \
-  "; initialises them through __ada_tasking_init before elaboration.\n"                            \
-  "@__rv_mutex = linkonce_odr global " PTHREAD_STORAGE (MUTEX) " zeroinitializer, align 8\n"       \
-  "; Without an address wait, every word shares one condition variable under\n"                    \
-  "; its own lock. A waiter reads its word again under that lock before it\n"                      \
-  "; sleeps, and a waker takes the lock to broadcast.\n"                                           \
-  "@__ada_word_mutex = linkonce_odr global " PTHREAD_STORAGE (MUTEX) " zeroinitializer, align 8\n" \
-  "@__ada_word_cond = linkonce_odr global " PTHREAD_STORAGE (CONDITION) " zeroinitializer"         \
-    ", align 8\n"                                                                                  \
-  RUNTIME_TASKING_INIT (                                                                           \
-    "  %condition_attributes = alloca " PTHREAD_STORAGE (CONDITION_ATTRIBUTES) ", align 8\n"       \
-    "  %_m  = call i32 @pthread_mutex_init(ptr @__rv_mutex, ptr null)\n"                           \
-    "  %_wm = call i32 @pthread_mutex_init(ptr @__ada_word_mutex, ptr null)\n"                     \
-    "  %_wa = call i32 @pthread_condattr_init(ptr %condition_attributes)\n"                        \
-    set_clock                                                                                      \
-    "  %_wc = call i32 @pthread_cond_init(ptr @__ada_word_cond, ptr %condition_attributes)\n"      \
-    "  %_wd = call i32 @pthread_condattr_destroy(ptr %condition_attributes)\n"                     \
-    ADA_SPIN_CORE_QUERY)                                                                           \
-  RUNTIME_SPINNING_LOCK (PTHREAD_LOCK_ATTEMPT,                                                     \
-                         "  %_l = call i32 @pthread_mutex_lock(ptr @__rv_mutex)\n")                \
-  RUNTIME_VOID_HOOK ("rt_unlock",                                                                  \
-                     "  %_u = call i32 @pthread_mutex_unlock(ptr @__rv_mutex)\n")                  \
-  RUNTIME_WORD_WAIT (RUNTIME_WORD_TIMESPEC_PROLOGUE,                                               \
-                     RUNTIME_WORD_CONDITION_SLEEP (                                                \
-      "  %_l = call i32 @pthread_mutex_lock(ptr @__ada_word_mutex)\n",                             \
-      "  %_u = call i32 @pthread_mutex_unlock(ptr @__ada_word_mutex)\n",                           \
-      "  br i1 %timed, label %clocked, label %forever\n"                                           \
-      "\n"                                                                                         \
-      "clocked:\n"                                                                                 \
-      timed_wait                                                                                   \
-      "  br label %unlock\n"                                                                       \
-      "\n"                                                                                         \
-      "forever:\n"                                                                                 \
-      "  %_c = call i32 @pthread_cond_wait(ptr @__ada_word_cond, ptr @__ada_word_mutex)\n"))       \
-  RUNTIME_WORD_WAKE (                                                                              \
-    "  %_l = call i32 @pthread_mutex_lock(ptr @__ada_word_mutex)\n"                                \
-    "  %_b = call i32 @pthread_cond_broadcast(ptr @__ada_word_cond)\n"                             \
+#define PTHREAD_LOCK_TEXT(clock_references, set_clock, wait_references, timed_wait)             \
+  RUNTIME_ROW (OBJECT, "__rv_mutex", "[" TEXT_OF (PTHREAD_MUTEX_SIZE) " x i8]", "",             \
+  "; Sized for the largest pthread objects of any target (VxWorks: 80).\n"                      \
+  "; Zeroed storage isn't a valid mutex or condition everywhere, so main\n"                     \
+  "; initialises them through __ada_tasking_init before elaboration.\n"                         \
+  "@__rv_mutex = linkonce_odr global " PTHREAD_STORAGE (MUTEX) " zeroinitializer, align 8\n")   \
+  RUNTIME_ROW (OBJECT, "__ada_word_mutex", "[" TEXT_OF (PTHREAD_MUTEX_SIZE) " x i8]", "",       \
+  "; Without an address wait, every word shares one condition variable under\n"                 \
+  "; its own lock. A waiter reads its word again under that lock before it\n"                   \
+  "; sleeps, and a waker takes the lock to broadcast.\n"                                        \
+  "@__ada_word_mutex = linkonce_odr global " PTHREAD_STORAGE (MUTEX)                            \
+    " zeroinitializer, align 8\n")                                                              \
+  RUNTIME_ROW (OBJECT, "__ada_word_cond", "[" TEXT_OF (PTHREAD_CONDITION_SIZE) " x i8]", "",    \
+  "@__ada_word_cond = linkonce_odr global " PTHREAD_STORAGE (CONDITION) " zeroinitializer"      \
+    ", align 8\n")                                                                              \
+  RUNTIME_TASKING_INIT ("pthread_mutex_init __rv_mutex __ada_word_mutex pthread_condattr_init " \
+                        "pthread_cond_init __ada_word_cond pthread_condattr_destroy "           \
+                        "__ada_processors_online __ada_spin_cores " clock_references,           \
+    "  %condition_attributes = alloca " PTHREAD_STORAGE (CONDITION_ATTRIBUTES) ", align 8\n"    \
+    "  %_m  = call i32 @pthread_mutex_init(ptr @__rv_mutex, ptr null)\n"                        \
+    "  %_wm = call i32 @pthread_mutex_init(ptr @__ada_word_mutex, ptr null)\n"                  \
+    "  %_wa = call i32 @pthread_condattr_init(ptr %condition_attributes)\n"                     \
+    set_clock                                                                                   \
+    "  %_wc = call i32 @pthread_cond_init(ptr @__ada_word_cond, ptr %condition_attributes)\n"   \
+    "  %_wd = call i32 @pthread_condattr_destroy(ptr %condition_attributes)\n"                  \
+    ADA_SPIN_CORE_QUERY)                                                                        \
+  RUNTIME_SPINNING_LOCK ("pthread_mutex_trylock pthread_mutex_lock __rv_mutex",                 \
+                         PTHREAD_LOCK_ATTEMPT,                                                  \
+                         "  %_l = call i32 @pthread_mutex_lock(ptr @__rv_mutex)\n")             \
+  RUNTIME_VOID_HOOK ("pthread_mutex_unlock __rv_mutex",                                         \
+                     "rt_unlock",                                                               \
+                     "  %_u = call i32 @pthread_mutex_unlock(ptr @__rv_mutex)\n")               \
+  RUNTIME_WORD_WAIT ("pthread_mutex_lock __ada_word_mutex pthread_cond_wait __ada_word_cond "   \
+                     "pthread_mutex_unlock " wait_references,                                   \
+                     RUNTIME_WORD_TIMESPEC_PROLOGUE,                                            \
+                     RUNTIME_WORD_CONDITION_SLEEP (                                             \
+      "  %_l = call i32 @pthread_mutex_lock(ptr @__ada_word_mutex)\n",                          \
+      "  %_u = call i32 @pthread_mutex_unlock(ptr @__ada_word_mutex)\n",                        \
+      "  br i1 %timed, label %clocked, label %forever\n"                                        \
+      "\n"                                                                                      \
+      "clocked:\n"                                                                              \
+      timed_wait                                                                                \
+      "  br label %unlock\n"                                                                    \
+      "\n"                                                                                      \
+      "forever:\n"                                                                              \
+      "  %_c = call i32 @pthread_cond_wait(ptr @__ada_word_cond, ptr @__ada_word_mutex)\n"))    \
+  RUNTIME_WORD_WAKE ("pthread_mutex_lock __ada_word_mutex pthread_cond_broadcast "              \
+                     "__ada_word_cond pthread_mutex_unlock",                                    \
+    "  %_l = call i32 @pthread_mutex_lock(ptr @__ada_word_mutex)\n"                             \
+    "  %_b = call i32 @pthread_cond_broadcast(ptr @__ada_word_cond)\n"                          \
     "  %_u = call i32 @pthread_mutex_unlock(ptr @__ada_word_mutex)\n")
 
-const char Runtime_Pthread_Lock_Text[] =
+const Runtime_Row Runtime_Pthread_Lock_Text[] = {
+  RUNTIME_PROSE (
     "; The condition uses the monotonic clock, so a word can wait until its\n"
-    "; deadline unchanged.\n"
-  PTHREAD_LOCK_TEXT (
+    "; deadline unchanged.\n")
+  PTHREAD_LOCK_TEXT ("__ada_c.monotonic_clock pthread_condattr_setclock",
     "  %clock = load i32, ptr @__ada_c.monotonic_clock\n"
     "  %_ws   = call i32 @pthread_condattr_setclock(ptr %condition_attributes, i32 %clock)\n",
+    "pthread_cond_timedwait",
     TIMESPEC_FROM_NANOSECONDS ("%ts", "%deadline")
     "  %_t = call i32 @pthread_cond_timedwait(ptr @__ada_word_cond, ptr @__ada_word_mutex"
-      ", ptr %ts)\n");
+      ", ptr %ts)\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Darwin_Pthread_Lock_Text[] =
+const Runtime_Row Runtime_Darwin_Pthread_Lock_Text[] = {
+  RUNTIME_PROSE (
     "; A Darwin condition only uses the wall clock, so a word waits for the time\n"
-    "; left until its deadline instead.\n"
-  PTHREAD_LOCK_TEXT (
-    "",
+    "; left until its deadline instead.\n")
+  PTHREAD_LOCK_TEXT ("", "", "pthread_cond_timedwait_relative_np",
     "  %left = sub i64 %deadline, %now\n"
     TIMESPEC_FROM_NANOSECONDS ("%ts", "%left")
     "  %_t = call i32 @pthread_cond_timedwait_relative_np(ptr @__ada_word_cond"
-      ", ptr @__ada_word_mutex, ptr %ts)\n");
+      ", ptr @__ada_word_mutex, ptr %ts)\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Windows_Personality_Text[] =
+const Runtime_Row Runtime_Windows_Personality_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_unwind_cache",
+               "[" TEXT_OF (ADA_EH_CACHE_ENTRIES) " x { iPTR, iPTR }]", "",
     "; Windows structured exception handling: the language handler that every\n"
     "; protected frame names. It reads the same call-site table as the other\n"
     "; targets, through the same per-task cache. It stops an Ada raise where a\n"
@@ -49225,8 +49997,9 @@ const char Runtime_Windows_Personality_Text[] =
     "@__ada_unwind_cache = linkonce_odr thread_local(initialexec) global ["
       TEXT_OF (ADA_EH_CACHE_ENTRIES) " x { " PTR_INT_TYPE ", " PTR_INT_TYPE " }] zeroinitializer"
       ", align 16\n"
-    "\n"
+    "\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_seh_lsda_field", "iPTR (ptr, i8)", "",
     "define linkonce_odr " PTR_INT_TYPE " @__ada_seh_lsda_field(ptr %cursor"
       ", i8 %encoding) nounwind uwtable {\n"
     "entry:\n"
@@ -49279,10 +50052,10 @@ const char Runtime_Windows_Personality_Text[] =
     "  %double_word_value = load i64, ptr %at, align 1\n"
     "  %after_double_word = getelementptr inbounds i8, ptr %at, i64 8\n"
     "  store ptr %after_double_word, ptr %cursor\n"
-    "  ret i64 %double_word_value\n"
-    "}\n"
-    "\n"
+    "  ret i64 %double_word_value\n")
 
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_seh_landing_pad", "iPTR (ptr, iPTR)",
+                   "__ada_seh_lsda_field",
     "define linkonce_odr " PTR_INT_TYPE " @__ada_seh_landing_pad(ptr %dispatch"
       ", " PTR_INT_TYPE " %site) nounwind uwtable {\n"
     "entry:\n"
@@ -49348,10 +50121,10 @@ const char Runtime_Windows_Personality_Text[] =
     "  ret i64 %landing\n"
     "\n"
     "none:\n"
-    "  ret i64 0\n"
-    "}\n"
-    "\n"
+    "  ret i64 0\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_personality_seh", "i32 (ptr, ptr, ptr, ptr)",
+                   "__ada_unwind_cache __ada_seh_landing_pad RtlUnwindEx",
     "define linkonce_odr " C_INT_TYPE " @" ADA_EH_SEH_PERSONALITY "(ptr %record, ptr %frame"
       ", ptr %machine, ptr %dispatch) nounwind uwtable {\n"
     "entry:\n"
@@ -49395,10 +50168,9 @@ const char Runtime_Windows_Personality_Text[] =
     "  unreachable\n"
     "\n"
     "onward:\n"
-    "  ret " C_INT_TYPE " " TEXT_OF (SEH_CONTINUE_SEARCH) "\n"
-    "}\n"
-    "\n"
+    "  ret " C_INT_TYPE " " TEXT_OF (SEH_CONTINUE_SEARCH) "\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_seh_unhandled", "i32 (ptr)", "__ada_report_unhandled",
     "define linkonce_odr " C_INT_TYPE " @"
       ADA_EH_SEH_UNHANDLED "(ptr %pointers) nounwind uwtable {\n"
     "entry:\n"
@@ -49412,11 +50184,12 @@ const char Runtime_Windows_Personality_Text[] =
     "  unreachable\n"
     "\n"
     "declined:\n"
-    "  ret " C_INT_TYPE " " TEXT_OF (SEH_FILTER_CONTINUE_SEARCH) "\n"
-    "}\n"
-    "\n";
+    "  ret " C_INT_TYPE " " TEXT_OF (SEH_FILTER_CONTINUE_SEARCH) "\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Personality_Search_Text[] =
+const Runtime_Row Runtime_Personality_Search_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_unwind_cache",
+               "[" TEXT_OF (ADA_EH_CACHE_ENTRIES) " x { iPTR, iPTR }]", "",
     "; Choose a frame's landing pad. A per-task direct-mapped cache sits over\n"
     "; the frame tables, so each call site is decoded once rather than on every\n"
     "; raise.\n"
@@ -49424,7 +50197,9 @@ const char Runtime_Personality_Search_Text[] =
     "@__ada_unwind_cache = linkonce_odr thread_local(initialexec) global ["
       TEXT_OF (ADA_EH_CACHE_ENTRIES) " x { " PTR_INT_TYPE ", " PTR_INT_TYPE " }] zeroinitializer"
       ", align 16\n"
-    "\n"
+    "\n")
+  RUNTIME_ROW (ROUTINE, "__ada_personality", "i32 (i32, i32, i64)",
+               "_Unwind_GetIPInfo __ada_unwind_cache",
     "define linkonce_odr " C_INT_TYPE " @" ADA_EH_PERSONALITY "(" C_INT_TYPE " %version"
       ", " C_INT_TYPE " %actions, i64 %class,\n"
     "    ptr %exception, ptr %context) nounwind uwtable {\n"
@@ -49449,9 +50224,11 @@ const char Runtime_Personality_Search_Text[] =
     "  br i1 %passes_through, label %onward, label %install\n"
     "\n"
     "install:\n"
-    "  %object = ptrtoint ptr %exception to " PTR_INT_TYPE "\n";
+    "  %object = ptrtoint ptr %exception to " PTR_INT_TYPE "\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Personality_Install_Text[] =
+const Runtime_Row Runtime_Personality_Install_Text[] = {
+  RUNTIME_MORE ("_Unwind_SetIP __gcc_personality_v0 _Unwind_GetIP",
     "  call void @_Unwind_SetIP(ptr %context, " PTR_INT_TYPE " %pad)\n"
     "  ret " C_INT_TYPE " " ADA_URC_INSTALL_CONTEXT "\n"
     "\n"
@@ -49478,24 +50255,34 @@ const char Runtime_Personality_Install_Text[] =
     "verbatim:\n"
     "  ret " C_INT_TYPE " %verdict\n"
     "}\n"
-    "\n";
+    "\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Unwind_Path_Text[] =
+const Runtime_Row Runtime_Unwind_Path_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_unwind_path",
+               "[" TEXT_OF (ADA_EH_PATH_ENTRIES) " x { i64, i64, i64, i64, i64, i64, ["
+               TEXT_OF (ADA_EH_PATH_DEPTH) " x [10 x i64]] }]", "",
     "@__ada_unwind_path = linkonce_odr thread_local(initialexec) global "
-      ADA_EH_PATH_ARRAY " zeroinitializer, align 16\n"
+      ADA_EH_PATH_ARRAY " zeroinitializer, align 16\n")
+  RUNTIME_ROW (OBJECT, "__ada_unwind_block", "[10 x i64]", "",
     "@__ada_unwind_block = linkonce_odr thread_local(initialexec) global [10 x i64] zeroinitializer"
-      ", align 16\n";
+      ", align 16\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Unwind_Leap_Text[] =
+const Runtime_Row Runtime_Unwind_Leap_Text[] = {
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_unwind_leap", "void (i64)", "",
     "define linkonce_odr void @__ada_unwind_leap(i64 %blk) naked noinline nounwind {\n"
     "  call void asm sideeffect \"movq (%rdi), %rax\\0A\\09"
     X86_64_UNWIND_REGS (X86_64_UNWIND_LEAP)
       "movq 72(%rdi), %rax\\0A\\09movq 64(%rdi), %rcx\\0A\\09"
       "movq 56(%rdi), %rsp\\0A\\09xorl %edx, %edx\\0A\\09jmpq *%rcx\", \"\"()\n"
     "  unreachable\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Unwind_Prepare_Text[] =
+const Runtime_Row Runtime_Unwind_Prepare_Text[] = {
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_unwind_prepare", "i64 (ptr, i64)",
+               "__ada_unwind_block __ada_unwind_exception",
     "define linkonce_odr i64 @__ada_unwind_prepare(ptr %row, i64 %sp0) nounwind {\n"
     "entry:\n"
     "  %frame_count_addr = getelementptr " ADA_EH_PATH_ROW ", ptr %row, i64 0, i32 2\n"
@@ -49579,19 +50366,24 @@ const char Runtime_Unwind_Prepare_Text[] =
     "\n"
     "fail:\n"
     "  ret i64 0\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Unwind_Tables_Text[] =
-  UNWIND_LEB_TEXT ("linkonce_odr", "__ada_eh")
-  UNWIND_READ_TEXT ("linkonce_odr", "__ada_eh")
-  UNWIND_DESCRIBE_TEXT ("linkonce_odr", "__ada_eh")
-  CFI_RULES_TEXT ("linkonce_odr", "__ada_eh");
+const Runtime_Row Runtime_Unwind_Tables_Text[] = {
+  UNWIND_LEB_TEXT (ROUTINE, "__ada_eh")
+  UNWIND_READ_TEXT (ROUTINE, "__ada_eh")
+  UNWIND_DESCRIBE_TEXT (ROUTINE, "__ada_eh")
+  CFI_RULES_TEXT (ROUTINE, "__ada_eh")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Unwind_Frame_Rules_Text[] =
+const Runtime_Row Runtime_Unwind_Frame_Rules_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_eh_slot_register", "[7 x i64]", "",
     "@__ada_eh_slot_register = linkonce_odr hidden constant [7 x i64] ["
     X86_64_UNWIND_REGS (X86_64_UNWIND_DWARF)
       "i64 16], align 8\n"
-    "\n"
+    "\n")
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_eh_frame_rules", "i1 (ptr, i64, i1, ptr)",
+               "__ada_eh_rules __ada_eh_slot_register",
     "define linkonce_odr i1 @__ada_eh_frame_rules(ptr %frame, i64 %target, i1 %strict"
       ", ptr %out) nounwind {\n"
     "entry:\n"
@@ -49678,9 +50470,13 @@ const char Runtime_Unwind_Frame_Rules_Text[] =
     "\n"
     "refuse:\n"
     "  ret i1 false\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Unwind_Record_Text[] =
+const Runtime_Row Runtime_Unwind_Record_Text[] = {
+  RUNTIME_ROW (LARGE_ROUTINE, "__ada_unwind_record", "void (i64, i64)",
+               "__ada_unwind_path _Unwind_Find_FDE __ada_eh_describe __ada_unwind_cache "
+               "__ada_eh_frame_rules PERSONALITY_ROUTINE",
     "define linkonce_odr void @__ada_unwind_record(i64 %site, i64 %sp0) nounwind {\n"
     "entry:\n"
     "  %bases     = alloca [3 x i64], align 8\n"
@@ -49844,16 +50640,21 @@ const char Runtime_Unwind_Record_Text[] =
     "\n"
     "done:\n"
     "  ret void\n"
-    "}\n";
+    "}\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Structured_Raise_Text[] =
+const Runtime_Row Runtime_Structured_Raise_Text[] = {
+  RUNTIME_PROSE (
     "; Raising an exception on Windows: call RaiseException with the Ada code,\n"
     "; and the system dispatches it frame by frame to each language handler.\n"
     "; The first frame whose landing pad covers the call is unwound to. If no\n"
     "; frame keeps the exception, the top-level filter that main installs\n"
-    "; reports it and terminates.\n";
+    "; reports it and terminates.\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Forced_Unwind_Stop_Text[] =
+const Runtime_Row Runtime_Forced_Unwind_Stop_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_unwind_exception", "{ i64, ptr, [UNWIND_PRIVATE_WORDS x iPTR] }",
+               "",
     "; Raising an exception with a single-phase forced unwind. It runs each\n"
     "; protected frame's landing pad and stops at the first one that keeps the\n"
     "; exception. If the walk runs out of stack, the stop function reports the\n"
@@ -49862,7 +50663,8 @@ const char Runtime_Forced_Unwind_Stop_Text[] =
     "@__ada_unwind_exception = linkonce_odr thread_local(initialexec) global { i64, ptr"
       ", [UNWIND_PRIVATE_WORDS x iPTR] } { i64 " ADA_EH_EXCEPTION_CLASS ", ptr null"
       ", [UNWIND_PRIVATE_WORDS x iPTR] zeroinitializer }, align 16\n"
-    "\n"
+    "\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_unwind_stop", "i32 (i32, i32, i64)", "__ada_report_unhandled",
     "define linkonce_odr " C_INT_TYPE " @__ada_unwind_stop(" C_INT_TYPE " %version"
       ", " C_INT_TYPE " %actions, i64 %class,\n"
     "    ptr %exception, ptr %context, ptr %argument) nounwind uwtable {\n"
@@ -49875,11 +50677,14 @@ const char Runtime_Forced_Unwind_Stop_Text[] =
     "  unreachable\n"
     "\n"
     "keep_going:\n"
-    "  ret " C_INT_TYPE " 0  ; _URC_NO_REASON\n"
-    "}\n"
-    "\n";
+    "  ret " C_INT_TYPE " 0  ; _URC_NO_REASON\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Raise_Report_Text[] =
+const Runtime_Row Runtime_Raise_Report_Text[] = {
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_report_occurrence", "void (ptr, ptr)",
+                   "__current_exception __reported_detail strlen llvm.memcpy.p0.p0.i64 "
+                   "__ada_occurrence_write .occurrence.close __ada_stderr __ada_fwrite "
+                   "__ada_fflush",
     "; Exception handling runtime\n"
     "define linkonce_odr void @__ada_report_occurrence(ptr %lead"
       ", ptr %subject) nounwind cold noinline {\n"
@@ -49929,18 +50734,18 @@ const char Runtime_Raise_Report_Text[] =
     "  %_written_out  = call iPTR @__ada_fwrite(iPTR %buffer_word, iPTR 1, iPTR %total_word"
       ", iPTR %stream)\n"
     "  %_flushed      = call i32 @__ada_fflush(iPTR %stream)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_report_unhandled() noreturn nounwind cold {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_report_unhandled", (), " noreturn nounwind cold",
+                   "__ada_files_flush_all __ada_report_occurrence .occurrence.unhandled exit",
     "entry:\n"
     "  call void @__ada_files_flush_all()\n"
     "  call void @__ada_report_occurrence(ptr @.occurrence.unhandled, ptr null)\n"
     "  call void @exit(i32 1)\n"
-    "  unreachable\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_report_task_unhandled(ptr %tcb) nounwind cold noinline {\n"
+    "  unreachable\n")
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_report_task_unhandled", ("ptr", "%tcb"),
+                   " nounwind cold noinline",
+                   "__current_exception __exc.abort .occurrence.in_a_task .occurrence.in_task "
+                   "__ada_report_occurrence",
     "entry:\n"
     "  %exception = load ptr, ptr @__current_exception\n"
     "  %aborted   = icmp eq ptr %exception, @__exc.abort\n"
@@ -49955,19 +50760,21 @@ const char Runtime_Raise_Report_Text[] =
     "  br label %out\n"
     "\n"
     "out:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-  "";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Windows_Raise_Text[] =
+const Runtime_Row Runtime_Windows_Raise_Text[] = {
+  RUNTIME_MORE ("RaiseException __ada_report_unhandled",
     "  call void @RaiseException(i32 " ADA_EH_SEH_CODE ", i32 0, i32 0, ptr null)\n"
     "  call void @__ada_report_unhandled()\n"
     "  unreachable\n"
     "}\n"
-    "\n";
+    "\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Owned_Raise_Text[] =
+const Runtime_Row Runtime_Owned_Raise_Text[] = {
+  RUNTIME_MORE ("llvm.returnaddress llvm.addressofreturnaddress.p0 __ada_unwind_path "
+                "__ada_unwind_prepare __ada_unwind_record __ada_unwind_block __ada_unwind_leap",
     "  %return_address      = call ptr @llvm.returnaddress(i32 0)\n"
     "  %site                = ptrtoint ptr %return_address to i64\n"
     "  %return_slot         = call ptr @llvm.addressofreturnaddress.p0()\n"
@@ -50004,95 +50811,101 @@ const char Runtime_Owned_Raise_Text[] =
     "  musttail call void @__ada_unwind_leap(i64 %block)\n"
     "  ret void\n"
     "\n"
-    "go_slow:\n";
+    "go_slow:\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Forced_Unwind_Raise_Text[] =
+const Runtime_Row Runtime_Forced_Unwind_Raise_Text[] = {
+  RUNTIME_MORE ("_Unwind_ForcedUnwind __ada_unwind_exception __ada_unwind_stop",
     "  %reason = tail call " C_INT_TYPE " @_Unwind_ForcedUnwind(ptr @__ada_unwind_exception,\n"
     "      ptr @__ada_unwind_stop, ptr null)\n"
     "  ret void\n"
     "}\n"
-    "\n";
+    "\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Machine_Throw_Raise_Text[] =
+const Runtime_Row Runtime_Machine_Throw_Raise_Text[] = {
+  RUNTIME_MORE ("llvm.wasm.throw",
     "  call void @llvm.wasm.throw(i32 " TEXT_OF (WEBASSEMBLY_EXCEPTION_TAG) ", ptr null)\n"
     "  unreachable\n"
     "}\n"
-    "\n";
-
-#define ADA_MAIN_STRUCTURED_EXCEPTIONS                                         \
-  "  call ptr @SetUnhandledExceptionFilter(ptr @" ADA_EH_SEH_UNHANDLED ")\n"
+    "\n")
+  RUNTIME_ROWS_END };
 
 typedef struct {
-  const char *personality;
-  const char *raise_definitions;
-  const char *raise;
-  const char *personality_search;
-  const char *personality_install;
-  const char *main_installation;
-  bool        machine_exceptions;
+  const char        *personality;
+  const Runtime_Row *raise_definitions;
+  const Runtime_Row *raise;
+  const Runtime_Row *personality_search;
+  const Runtime_Row *personality_install;
+  const char        *unhandled_filter;
+  bool               machine_exceptions;
 } Unwind_Model;
 
 const Unwind_Model Unwind_Models[UNWIND_TABLES_COUNT] = {
-  [UNWIND_TABLES_ITANIUM]             = { "@" ADA_EH_PERSONALITY,
+  [UNWIND_TABLES_ITANIUM]             = { ADA_EH_PERSONALITY,
                                           Runtime_Forced_Unwind_Stop_Text,
                                           Runtime_Forced_Unwind_Raise_Text,
                                           Runtime_Personality_Search_Text,
                                           Runtime_Personality_Install_Text,
-                                          "" },
-  [UNWIND_TABLES_ARM_EXCEPTION_INDEX] = { "@" ADA_EH_PERSONALITY,
+                                          NULL },
+  [UNWIND_TABLES_ARM_EXCEPTION_INDEX] = { ADA_EH_PERSONALITY,
                                           Runtime_Forced_Unwind_Stop_Text,
                                           Runtime_Forced_Unwind_Raise_Text,
                                           Runtime_Exception_Index_Personality_Text,
                                           NULL,
-                                          "" },
-  [UNWIND_TABLES_WINDOWS]             = { "@" ADA_EH_SEH_PERSONALITY,
+                                          NULL },
+  [UNWIND_TABLES_WINDOWS]             = { ADA_EH_SEH_PERSONALITY,
                                           Runtime_Structured_Raise_Text,
                                           Runtime_Windows_Raise_Text,
                                           Runtime_Windows_Personality_Text,
                                           NULL,
-                                          ADA_MAIN_STRUCTURED_EXCEPTIONS },
-  [UNWIND_TABLES_WINDOWS_GNU]         = { "@" ADA_EH_GNU_SEH_PERSONALITY,
+                                          ADA_EH_SEH_UNHANDLED },
+  [UNWIND_TABLES_WINDOWS_GNU]         = { ADA_EH_GNU_SEH_PERSONALITY,
                                           Runtime_Forced_Unwind_Stop_Text,
                                           Runtime_Forced_Unwind_Raise_Text,
-                                          "",
                                           NULL,
-                                          "" },
-  [UNWIND_TABLES_NONE]                = { "@" WEBASSEMBLY_PERSONALITY,
-                                          "",
+                                          NULL,
+                                          NULL },
+  [UNWIND_TABLES_NONE]                = { WEBASSEMBLY_PERSONALITY,
+                                          NULL,
                                           Runtime_Machine_Throw_Raise_Text,
-                                          "",
                                           NULL,
-                                          "",                               true }
+                                          NULL,
+                                          NULL,                             true }
 };
 
 const Unwind_Model *Target_Unwind_Model (void);
 
-const char Runtime_Reraise_Text[] =
-    "define linkonce_odr void @__ada_reraise() uwtable noinline cold {\n"
+const Runtime_Row Runtime_Reraise_Text[] = {
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_reraise", (), " uwtable noinline cold",
+                   "__ada_current_exception __reported_detail __pending_detail __ada_raise",
     "  %exception_id = call i64 @__ada_current_exception()\n"
     "  %detail       = load ptr, ptr @__reported_detail\n"
     "  store ptr %detail, ptr @__pending_detail\n"
     "  tail call void @__ada_raise(i64 %exception_id)\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Current_Exception_Text[] =
-    "define linkonce_odr i64 @__ada_current_exception() nounwind willreturn {\n"
+const Runtime_Row Runtime_Current_Exception_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_current_exception", (), " nounwind willreturn",
+                   "__current_exception",
     "  %identity     = load ptr, ptr @__current_exception\n"
     "  %exception_id = ptrtoint ptr %identity to " RUNTIME_WORD_TYPE "\n"
-    "  ret i64 %exception_id\n"
-    "}\n"
-    "\n";
+    "  ret i64 %exception_id\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Occurrences_Text[] =
+const Runtime_Row Runtime_Occurrences_Text[] = {
+  RUNTIME_ROW (OBJECT, "__exception_message", "[" TEXT_OF (EXCEPTION_MESSAGE_ROOM) " x i8]", "",
     "; Exception occurrences: the message of the current occurrence, the layout\n"
     "; of the unhandled-exception report, and Ada.Exceptions operating on the\n"
     "; copies an Exception_Occurrence holds.\n"
     "@__exception_message = linkonce_odr thread_local(initialexec) global ["
-      TEXT_OF (EXCEPTION_MESSAGE_ROOM) " x i8] zeroinitializer\n";
+      TEXT_OF (EXCEPTION_MESSAGE_ROOM) " x i8] zeroinitializer\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Occurrence_Write_Text[] =
+const Runtime_Row Runtime_Occurrence_Write_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_occurrence_write", "i64 (ptr, ptr, ptr, ptr, i64)",
+                   "strlen llvm.memcpy.p0.p0.i64",
     "\n"
     "; Write the report of an occurrence: %prefix and the exception's name, then\n"
     "; its message after a colon on the same line, or on lines of its own if it\n"
@@ -50145,11 +50958,10 @@ const char Runtime_Occurrence_Write_Text[] =
     "  %newline_p   = getelementptr i8, ptr %out, i64 %inline_end\n"
     "  store i8 10, ptr %newline_p\n"
     "  %inline_length = add i64 %inline_end, 1\n"
-    "  ret i64 %inline_length\n"
-    "}\n"
-    "\n"
+    "  ret i64 %inline_length\n")
 
-    "define linkonce_odr void @__ada_pend_text(ptr %text, i64 %length) nounwind {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_pend_text", ("ptr", "%text", "i64", "%length"),
+                   " nounwind", "__pending_detail llvm.memmove.p0.p0.i64 __exception_message",
     "entry:\n"
     "  %empty = icmp slt i64 %length, 1\n"
     "  br i1 %empty, label %none, label %some\n"
@@ -50166,15 +50978,17 @@ const char Runtime_Occurrence_Write_Text[] =
     "  %end = getelementptr i8, ptr @__exception_message, i64 %kept\n"
     "  store i8 0, ptr %end\n"
     "  store ptr @__exception_message, ptr @__pending_detail\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROW (ROUTINE, "__ada_pend_message", "void ({ptr, ptr})", "",
     "define linkonce_odr void @__ada_pend_message(" FAT_PTR_TYPE " %message) nounwind {\n"
-    "entry:\n";
+    "entry:\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Occurrence_Capture_Text[] =
-    "define linkonce_odr void @__ada_occurrence_capture(ptr %x) nounwind {\n"
+const Runtime_Row Runtime_Occurrence_Capture_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_occurrence_capture", ("ptr", "%x"), " nounwind",
+                   "__current_exception __reported_detail __exception_message strlen "
+                   "llvm.memcpy.p0.p0.i64",
     "entry:\n"
     "  %current  = load ptr, ptr @__current_exception\n"
     "  %identity = ptrtoint ptr %current to i64\n"
@@ -50199,11 +51013,10 @@ const char Runtime_Occurrence_Capture_Text[] =
     "  store i64 0, ptr %detail_at, align 1\n"
     "  %length32 = trunc i64 %length to i32\n"
     "  store i32 %length32, ptr %length_at, align 1\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr ptr @__ada_occurrence_text(ptr %x, ptr %length_out) nounwind {\n"
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_occurrence_text", ("ptr", "%x", "ptr", "%length_out"),
+                   " nounwind", "strlen",
     "entry:\n"
     "  %detail_at   = " OCCURRENCE_FIELD ("%x", DETAIL) "\n"
     "  %detail_word = load i64, ptr %detail_at, align 1\n"
@@ -50223,35 +51036,34 @@ const char Runtime_Occurrence_Capture_Text[] =
     "  %held_length   = sext i32 %held_length32 to i64\n"
     "  store i64 %held_length, ptr %length_out\n"
     "  %text_at = " OCCURRENCE_FIELD ("%x", TEXT) "\n"
-    "  ret ptr %text_at\n"
-    "}\n"
-    "\n"
+    "  ret ptr %text_at\n")
 
-    "define linkonce_odr i64 @__ada_exception_identity(ptr %x) nounwind {\n"
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_exception_identity", ("ptr", "%x"), " nounwind", "",
     "  %identity = load i64, ptr %x, align 1\n"
-    "  ret i64 %identity\n"
-    "}\n"
-    "\n"
+    "  ret i64 %identity\n")
 
-    "define linkonce_odr void @__ada_save_occurrence(ptr %target, ptr %source) nounwind {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_save_occurrence", ("ptr", "%target",
+                    "ptr", "%source"), " nounwind", "llvm.memmove.p0.p0.i64",
     "  call void @llvm.memmove.p0.p0.i64(ptr %target, ptr %source, i64 " TEXT_OF (OCCURRENCE_SIZE)
       ", i1 false)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROW (OBJECT, "__ada_null_occurrence", "[" TEXT_OF (OCCURRENCE_SIZE) " x i8]", "",
     "@__ada_null_occurrence = linkonce_odr constant ["
       TEXT_OF (OCCURRENCE_SIZE) " x i8] zeroinitializer\n"
-    "\n"
+    "\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_saved_occurrence", "ptr (ptr)",
+                   "__ada_allocate __ada_save_occurrence",
     "define linkonce_odr ptr @__ada_saved_occurrence(ptr %source)" ADA_MAY_RAISE " {\n"
     "entry:\n"
     "  %copy = call ptr @__ada_allocate(iPTR " TEXT_OF (OCCURRENCE_SIZE) ")\n"
     "  call void @__ada_save_occurrence(ptr %copy, ptr %source)\n"
-    "  ret ptr %copy\n"
-    "}\n"
-    "\n"
+    "  ret ptr %copy\n")
 
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_raise_exception", "void (i64, {ptr, ptr})",
+                   ".detail.raise_null_id __pending_detail __exc.constraint_error __ada_raise "
+                   "__ada_pend_message",
     "define linkonce_odr void @__ada_raise_exception(i64 %id"
       ", " FAT_PTR_TYPE " %message) uwtable noinline cold {\n"
     "entry:\n"
@@ -50262,11 +51074,10 @@ const char Runtime_Occurrence_Capture_Text[] =
     "live:\n"
     "  call void @__ada_pend_message(" FAT_PTR_TYPE " %message)\n"
     "  tail call void @__ada_raise(i64 %id)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
-    "define linkonce_odr void @__ada_reraise_occurrence(ptr %x) uwtable noinline cold {\n"
+  RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_reraise_occurrence", ("ptr", "%x"),
+                   " uwtable noinline cold", "__pending_detail __ada_pend_text __ada_raise",
     "entry:\n"
     "  %id      = load i64, ptr %x, align 1\n"
     "  %null_id = icmp eq i64 %id, 0\n"
@@ -50296,10 +51107,10 @@ const char Runtime_Occurrence_Capture_Text[] =
     "\n"
     "raise:\n"
     "  tail call void @__ada_raise(i64 %id)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROUTINE (ROUTINE, "__ada_message_export", "ptr ()",
+                   "__reported_detail strlen malloc llvm.memcpy.p0.p0.i64",
     "; A message passed to another task travels as a copy of its own, which the\n"
     "; receiving side frees once it has taken the text.\n"
     "define linkonce_odr ptr @__ada_message_export() nounwind {\n"
@@ -50322,11 +51133,10 @@ const char Runtime_Occurrence_Capture_Text[] =
     "\n"
     "fill:\n"
     "  call void @llvm.memcpy.p0.p0.i64(ptr %block, ptr %detail, i64 %room, i1 false)\n"
-    "  ret ptr %block\n"
-    "}\n"
-    "\n"
+    "  ret ptr %block\n")
 
-    "define linkonce_odr void @__ada_message_import(ptr %block) nounwind {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_message_import", ("ptr", "%block"), " nounwind",
+                   "__pending_detail strlen __ada_pend_text free",
     "entry:\n"
     "  %silent = icmp eq ptr %block, null\n"
     "  br i1 %silent, label %none, label %adopt\n"
@@ -50340,10 +51150,10 @@ const char Runtime_Occurrence_Capture_Text[] =
     "  %length      = zextPTR iPTR %length_word to i64\n"
     "  call void @__ada_pend_text(ptr %block, i64 %length)\n"
     "  call void @free(ptr %block)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
 
+  RUNTIME_ROW (ROUTINE, "__ada_exception_name", "{ptr, ptr} (i64)",
+               ".detail.name_null_id __pending_detail __exc.constraint_error __ada_raise strlen",
     "define linkonce_odr " FAT_PTR_TYPE " @__ada_exception_name(i64 %id)" ADA_MAY_RAISE " {\n"
     "entry:\n"
     "  %null_id = icmp eq i64 %id, 0\n"
@@ -50353,21 +51163,20 @@ const char Runtime_Occurrence_Capture_Text[] =
     "named:\n"
     "  %name        = inttoptr i64 %id to ptr\n"
     "  %length_word = call iPTR @strlen(ptr %name)\n"
-    "  %length      = zextPTR iPTR %length_word to i64\n";
+    "  %length      = zextPTR iPTR %length_word to i64\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Address_Arithmetic_Text[] =
-    "define linkonce_odr iPTR @__ada_address_plus(iPTR %left, iPTR %right) nounwind willreturn"
-      " memory(none) {\n"
+const Runtime_Row Runtime_Address_Arithmetic_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "iPTR", "__ada_address_plus", ("iPTR", "%left", "iPTR", "%right"),
+                   " nounwind willreturn memory(none)", "",
     "  %sum = add iPTR %left, %right\n"
-    "  ret iPTR %sum\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr iPTR @__ada_address_minus(iPTR %left, iPTR %right) nounwind willreturn"
-      " memory(none) {\n"
+    "  ret iPTR %sum\n")
+  RUNTIME_DEFINED (ROUTINE, "iPTR", "__ada_address_minus", ("iPTR", "%left", "iPTR", "%right"),
+                   " nounwind willreturn memory(none)", "",
     "  %difference = sub iPTR %left, %right\n"
-    "  ret iPTR %difference\n"
-    "}\n"
-    "\n"
+    "  ret iPTR %difference\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_address_mod", "iPTR (iPTR, iPTR)",
+                   ".detail.address_modulus __pending_detail __exc.constraint_error __ada_raise",
     "define linkonce_odr iPTR @__ada_address_mod(iPTR %left, iPTR %right)" ADA_MAY_RAISE " {\n"
     "entry:\n"
     "  %positive = icmp sgt iPTR %right, 0\n"
@@ -50376,62 +51185,57 @@ const char Runtime_Address_Arithmetic_Text[] =
     "\n"
     "divide:\n"
     "  %remainder = urem iPTR %left, %right\n"
-    "  ret iPTR %remainder\n"
-    "}\n"
-    "\n";
+    "  ret iPTR %remainder\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Standard_Pool_Text[] =
+const Runtime_Row Runtime_Standard_Pool_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_standard_pool_allocate", "void (ptr, ptr, iPTR, iPTR)",
+                   "__ada_allocate",
     "define linkonce_odr void @__ada_standard_pool_allocate(ptr %pool, ptr %address, iPTR %size,"
       " iPTR %alignment)" ADA_MAY_RAISE " {\n"
     "  %block = call ptr @__ada_allocate(iPTR %size)\n"
     "  %word  = ptrtoint ptr %block to iPTR\n"
     "  store iPTR %word, ptr %address\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_standard_pool_deallocate(ptr %pool, iPTR %address, iPTR %size,"
-      " iPTR %alignment) nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_standard_pool_deallocate", ("ptr", "%pool",
+                    "iPTR", "%address", "iPTR", "%size", "iPTR", "%alignment"), " nounwind",
+                   "__ada_deallocate",
     "  %block = inttoptr iPTR %address to ptr\n"
     "  call void @__ada_deallocate(ptr %block, iPTR 0)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr iPTR @__ada_standard_pool_storage_size(ptr %pool) nounwind willreturn"
-      " memory(none) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "iPTR", "__ada_standard_pool_storage_size", ("ptr", "%pool"),
+                   " nounwind willreturn memory(none)", "",
     "  %most = lshr iPTR -1, 1\n"
-    "  ret iPTR %most\n"
-    "}\n"
-    "\n";
+    "  ret iPTR %most\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Subpool_Text[] =
+const Runtime_Row Runtime_Subpool_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_subpool_deallocate", "void (ptr, iPTR, iPTR, iPTR)", "",
     "; A subpool's chain of live objects: a three-word head cell, reached\n"
     "; through the subpool's Allocated_Chain, and a node before each object\n"
     "; whose third word names the routine that finalizes that object.\n"
     "define linkonce_odr void @__ada_subpool_deallocate(ptr %pool, iPTR %address, iPTR %size,"
       " iPTR %alignment) nounwind willreturn memory(none) {\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr iPTR @__ada_subpool_storage_size(ptr %pool) nounwind willreturn"
-      " memory(none) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "iPTR", "__ada_subpool_storage_size", ("ptr", "%pool"),
+                   " nounwind willreturn memory(none)", "",
     "  %most = lshr iPTR -1, 1\n"
-    "  ret iPTR %most\n"
-    "}\n"
-    "\n"
+    "  ret iPTR %most\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_subpool_without_a_default", "ptr (ptr)",
+                   ".detail.subpool_without_a_default __pending_detail __exc.program_error "
+                   "__ada_raise",
     "define linkonce_odr ptr @__ada_subpool_without_a_default(ptr %pool)" ADA_MAY_RAISE " {\n"
     "entry:\n"
     "  store ptr @.detail.subpool_without_a_default, ptr @__pending_detail\n"
-    RAISE_RUNTIME_EXCEPTION ("no_default", "program_error")
-    "}\n"
-    "\n"
+    RAISE_RUNTIME_EXCEPTION ("no_default", "program_error"))
+  RUNTIME_ROUTINE (ROUTINE, "__ada_subpool_open_chain", "iPTR ()", "__ada_allocate",
     "define linkonce_odr iPTR @__ada_subpool_open_chain()" ADA_MAY_RAISE " {\n"
     "  %head = call ptr @__ada_allocate(iPTR "
       TEXT_OF (COLLECTION_HEAD_CELL_BYTES) ")\n"
     "  store " COLLECTION_HEAD_CELL_TYPE " zeroinitializer, ptr %head\n"
     "  %word = ptrtoint ptr %head to iPTR\n"
-    "  ret iPTR %word\n"
-    "}\n"
-    "\n"
+    "  ret iPTR %word\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_subpool_finalize_objects", "void (iPTR)", "__ada_chain_detach",
     "define linkonce_odr void @__ada_subpool_finalize_objects(iPTR %chain)"
       ADA_MAY_RAISE " {\n"
     "entry:\n"
@@ -50456,10 +51260,9 @@ const char Runtime_Subpool_Text[] =
     "  br label %loop\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_subpool_close_chain(iPTR %chain) nounwind {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_subpool_close_chain", ("iPTR", "%chain"),
+                   " nounwind", "__ada_deallocate",
     "entry:\n"
     "  %head  = inttoptr iPTR %chain to ptr\n"
     "  %empty = icmp eq ptr %head, null\n"
@@ -50471,11 +51274,13 @@ const char Runtime_Subpool_Text[] =
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Occurrence_Name_Text[] =
+const Runtime_Row Runtime_Occurrence_Name_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_exception_occurrence_name", "{ptr, ptr} (ptr)",
+                   ".detail.name_null_occurrence __pending_detail __exc.constraint_error "
+                   "__ada_raise __ada_exception_name",
     "define linkonce_odr " FAT_PTR_TYPE " @__ada_exception_occurrence_name(ptr %x)"
       ADA_MAY_RAISE " {\n"
     "entry:\n"
@@ -50486,10 +51291,11 @@ const char Runtime_Occurrence_Name_Text[] =
     "\n"
     "named:\n"
     "  %name = call " FAT_PTR_TYPE " @__ada_exception_name(i64 %id)\n"
-    "  ret " FAT_PTR_TYPE " %name\n"
-    "}\n"
-    "\n"
+    "  ret " FAT_PTR_TYPE " %name\n")
 
+  RUNTIME_ROW (ROUTINE, "__ada_exception_message", "{ptr, ptr} (ptr)",
+               ".detail.message_null_occurrence __pending_detail __exc.constraint_error "
+               "__ada_raise __ada_occurrence_text",
     "define linkonce_odr " FAT_PTR_TYPE " @__ada_exception_message(ptr %x)" ADA_MAY_RAISE " {\n"
     "entry:\n"
     "  %length_slot = alloca i64, align 8\n"
@@ -50500,9 +51306,14 @@ const char Runtime_Occurrence_Name_Text[] =
     "\n"
     "live:\n"
     "  %data   = call ptr @__ada_occurrence_text(ptr %x, ptr %length_slot)\n"
-    "  %length = load i64, ptr %length_slot\n";
+    "  %length = load i64, ptr %length_slot\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Exception_Information_Text[] =
+const Runtime_Row Runtime_Exception_Information_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_exception_information", "{ptr, ptr} (ptr)",
+               ".detail.information_null_occurrence __pending_detail __exc.constraint_error "
+               "__ada_raise __ada_occurrence_text strlen __ada_sec_stack_alloc "
+               "__ada_occurrence_write .occurrence.raised",
     "define linkonce_odr " FAT_PTR_TYPE " @__ada_exception_information(ptr %x)" ADA_MAY_RAISE " {\n"
     "entry:\n"
     "  %length_slot = alloca i64, align 8\n"
@@ -50522,23 +51333,26 @@ const char Runtime_Exception_Information_Text[] =
     "  %room_word        = truncPTR i64 %room to iPTR\n"
     "  %buffer           = call ptr @__ada_sec_stack_alloc(iPTR %room_word)\n"
     "  %written          = call i64 @__ada_occurrence_write(ptr %buffer, ptr @.occurrence.raised"
-      ", ptr %name, ptr %data, i64 %length)\n";
+      ", ptr %name, ptr %data, i64 %length)\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Task_Wrapper_Head_Text[] =
+const Runtime_Row Runtime_Task_Wrapper_Head_Text[] = {
+  RUNTIME_ROW (ROUTINE, "__ada_task_wrapper", "ptr (ptr)", "__ada_self_bind __ada_dispatch_start",
     "define linkonce_odr ptr @__ada_task_wrapper(ptr %tcb) {\n"
     "entry:\n"
     "  call void @__ada_self_bind(ptr %tcb)\n"
-    "  call void @__ada_dispatch_start(ptr %tcb)\n";
+    "  call void @__ada_dispatch_start(ptr %tcb)\n")
+  RUNTIME_ROWS_END };
 
-#define TASK_NAME_CLAMP(limit)                                                 \
-  "  %long = icmp ugt i64 %len, " limit "\n"                                   \
-  "  %cut  = sub i64 %len, " limit "\n"                                        \
-  "  %skip = select i1 %long, i64 %cut, i64 0\n"                               \
+#define TASK_NAME_CLAMP(limit)                         \
+  "  %long = icmp ugt i64 %len, " limit "\n"           \
+  "  %cut  = sub i64 %len, " limit "\n"                \
+  "  %skip = select i1 %long, i64 %cut, i64 0\n"       \
   "  %tail = getelementptr i8, ptr %name, i64 %skip\n"
 
-#define PTHREAD_TASK_NAME_TEXT                                                 \
-  TASK_NAME_CLAMP ("15")                                                       \
-  "  %self = call iPTR @pthread_self()\n"                                      \
+#define PTHREAD_TASK_NAME_TEXT                                      \
+  TASK_NAME_CLAMP ("15")                                            \
+  "  %self = call iPTR @pthread_self()\n"                           \
   "  %_sn  = call i32 @pthread_setname_np(iPTR %self, ptr %tail)\n"
 
 #define KERNEL_TASK_NAME_TEXT                                                  \
@@ -50547,61 +51361,62 @@ const char Runtime_Task_Wrapper_Head_Text[] =
   "  %_sn = " LINUX_SYSTEM_CALL (prctl, TEXT_OF (LINUX_PR_SET_NAME), "%taili", \
                                  "0", "0", "0", "0") "\n"
 
-#define WINDOWS_TASK_NAME_TEXT                                                 \
-  "  %wbuf = alloca [64 x i16], align 2\n"                                     \
-  TASK_NAME_CLAMP ("63")                                                       \
-  "  %wlen = sub i64 %len, %skip\n"                                            \
-  "  br label %widen\n"                                                        \
-  "\n"                                                                         \
-  "widen:\n"                                                                   \
-  "  %i  = phi i64 [ 0, %setname ], [ %inext, %widen ]\n"                      \
-  "  %cp = getelementptr i8, ptr %tail, i64 %i\n"                              \
-  "  %c  = load i8, ptr %cp\n"                                                 \
-  "  %w  = zext i8 %c to i16\n"                                                \
-  "  %wp = getelementptr i16, ptr %wbuf, i64 %i\n"                             \
-  "  store i16 %w, ptr %wp\n"                                                  \
-  "  %inext = add i64 %i, 1\n"                                                 \
-  "  %more  = icmp ule i64 %inext, %wlen\n"                                    \
-  "  br i1 %more, label %widen, label %named\n"                                \
-  "\n"                                                                         \
-  "named:\n"                                                                   \
-  "  %h   = call ptr @GetCurrentThread()\n"                                    \
+#define WINDOWS_TASK_NAME_TEXT                                   \
+  "  %wbuf = alloca [64 x i16], align 2\n"                       \
+  TASK_NAME_CLAMP ("63")                                         \
+  "  %wlen = sub i64 %len, %skip\n"                              \
+  "  br label %widen\n"                                          \
+  "\n"                                                           \
+  "widen:\n"                                                     \
+  "  %i  = phi i64 [ 0, %setname ], [ %inext, %widen ]\n"        \
+  "  %cp = getelementptr i8, ptr %tail, i64 %i\n"                \
+  "  %c  = load i8, ptr %cp\n"                                   \
+  "  %w  = zext i8 %c to i16\n"                                  \
+  "  %wp = getelementptr i16, ptr %wbuf, i64 %i\n"               \
+  "  store i16 %w, ptr %wp\n"                                    \
+  "  %inext = add i64 %i, 1\n"                                   \
+  "  %more  = icmp ule i64 %inext, %wlen\n"                      \
+  "  br i1 %more, label %widen, label %named\n"                  \
+  "\n"                                                           \
+  "named:\n"                                                     \
+  "  %h   = call ptr @GetCurrentThread()\n"                      \
   "  %_sd = call i32 @SetThreadDescription(ptr %h, ptr %wbuf)\n"
 
-#define DARWIN_TASK_NAME_TEXT                                                  \
-  TASK_NAME_CLAMP ("63")                                                       \
+#define DARWIN_TASK_NAME_TEXT                                \
+  TASK_NAME_CLAMP ("63")                                     \
   "  %_sn = call i32 (ptr) @pthread_setname_np(ptr %tail)\n"
 
-#define VXWORKS_TASK_NAME_TEXT                                                 \
-  TASK_NAME_CLAMP ("31")                                                       \
-  "  %self = call iPTR @taskIdSelf()\n"                                        \
+#define VXWORKS_TASK_NAME_TEXT                               \
+  TASK_NAME_CLAMP ("31")                                     \
+  "  %self = call iPTR @taskIdSelf()\n"                      \
   "  %_sn  = call i32 @taskNameSet(iPTR %self, ptr %tail)\n"
 
-#define RUNTIME_TASK_NAMING(naming)                                            \
-  "  %namep   = " TASK_FIELD ("%tcb", NAME) "\n"                               \
-  "  %name    = load ptr, ptr %namep\n"                                        \
-  "  %unnamed = icmp eq ptr %name, null\n"                                     \
-  "  br i1 %unnamed, label %run, label %setname\n"                             \
-  "\n"                                                                         \
-  "setname:\n"                                                                 \
-  "  %len_word = call iPTR @strlen(ptr %name)\n"                               \
-  "  %len      = zextPTR iPTR %len_word to i64\n"                              \
+#define RUNTIME_TASK_NAMING(naming)                \
+  "  %namep   = " TASK_FIELD ("%tcb", NAME) "\n"   \
+  "  %name    = load ptr, ptr %namep\n"            \
+  "  %unnamed = icmp eq ptr %name, null\n"         \
+  "  br i1 %unnamed, label %run, label %setname\n" \
+  "\n"                                             \
+  "setname:\n"                                     \
+  "  %len_word = call iPTR @strlen(ptr %name)\n"   \
+  "  %len      = zextPTR iPTR %len_word to i64\n"  \
   naming
 
-#define PARTITION_TEXT_FUNCTION(name, object)                                       \
-  "define linkonce_odr ptr @__ada_" name "() nounwind {\n"                          \
-  "  %named = icmp ne ptr @" object ", null\n"                                      \
-  "  %text  = select i1 %named, ptr @" object ", ptr @__ada_partition_unnamed\n"    \
-  "  ret ptr %text\n"                                                               \
-  "}\n"                                                                             \
-  "\n"
+#define PARTITION_TEXT_FUNCTION(name, object)                                           \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_" name, "ptr ()", object " __ada_partition_unnamed", \
+  "define linkonce_odr ptr @__ada_" name "() nounwind {\n"                              \
+  "  %named = icmp ne ptr @" object ", null\n"                                          \
+  "  %text  = select i1 %named, ptr @" object ", ptr @__ada_partition_unnamed\n"        \
+  "  ret ptr %text\n")
 
-const char Runtime_Partition_Text[] =
+const Runtime_Row Runtime_Partition_Text[] = {
+  RUNTIME_ROW (OBJECT, "__ada_partition_unnamed", "[1 x i8]", "",
     "; What the binder says of the partition this program is. The three objects\n"
     "; are read weakly: a program whose entry-point module defines none of them\n"
     "; is the one partition, 0, of a program that has no key and shares no unit.\n"
-    "@__ada_partition_unnamed = linkonce_odr constant [1 x i8] zeroinitializer\n"
-    "define linkonce_odr i32 @__ada_partition_self() nounwind {\n"
+    "@__ada_partition_unnamed = linkonce_odr constant [1 x i8] zeroinitializer\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_partition_self", (), " nounwind",
+                   "__turboada_partition_self",
     "entry:\n"
     "  %named = icmp ne ptr @__turboada_partition_self, null\n"
     "  br i1 %named, label %told, label %alone\n"
@@ -50611,9 +51426,8 @@ const char Runtime_Partition_Text[] =
     "  ret i32 %self\n"
     "\n"
     "alone:\n"
-    "  ret i32 0\n"
-    "}\n"
-    "\n"
+    "  ret i32 0\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_partition_serves", "i32 ()", "__turboada_partition_serves",
     "; A partition with no main subprogram is there to serve, and says so.\n"
     "define linkonce_odr i32 @__ada_partition_serves() nounwind {\n"
     "entry:\n"
@@ -50626,13 +51440,15 @@ const char Runtime_Partition_Text[] =
     "  ret i32 %word\n"
     "\n"
     "untold:\n"
-    "  ret i32 0\n"
-    "}\n"
-    "\n"
+    "  ret i32 0\n")
     PARTITION_TEXT_FUNCTION ("program_key",   "__turboada_program_key")
-    PARTITION_TEXT_FUNCTION ("unit_versions", "__turboada_unit_versions");
+    PARTITION_TEXT_FUNCTION ("unit_versions", "__turboada_unit_versions")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Passive_Lock_Text[] =
+const Runtime_Row Runtime_Passive_Lock_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_prot_enter_passive", "void (ptr)",
+                   "__ada_prot_ceiling_check __ada_protected_action __ada_meeting_process "
+                   "__ada_meeting_gone __ada_dispatch_yield",
     "; A protected object of a shared passive unit lies in storage that every\n"
     "; partition of a node maps, so a caller that finds its lock held cannot\n"
     "; sleep on it: that sleep is one only its own partition could end. It gives\n"
@@ -50676,17 +51492,15 @@ const char Runtime_Passive_Lock_Text[] =
     "  br label %try\n"
     "\n"
     "held:\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_prot_leave_passive(ptr %po) {\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_prot_leave_passive", ("ptr", "%po"), "",
+                   "__ada_protected_action __ada_dispatch_point",
     "  %lock_addr = " PROTECTED_HEADER_FIELD ("%po", LOCK_WORD) "\n"
     "  store atomic i32 0, ptr %lock_addr release, align 4\n"
     "  call void @__ada_protected_action(i32 -1)\n"
     "  call void @__ada_dispatch_point()\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
 #define PARTITION_PATH_BYTES     "512"
 #define FILE_LOCK_SHARED         "1"
@@ -50697,73 +51511,78 @@ const char Runtime_Passive_Lock_Text[] =
 #define MEMORY_SHARED_AND_PLACED "17"
 
 #define MEETING_CALL_LIST(_)                                                                       \
-  _ ("ptr",  "environment", "ptr %name",       "ptr @getenv(ptr %name)",               "null")     \
+  _ ("ptr",  "environment", "ptr %name",       "ptr", "getenv", "(ptr %name)",                     \
+                   "null")                                                                         \
   _ ("ptr",  "signal",   "i32 %signal, ptr %action",                                               \
-     "ptr @signal(i32 %signal, ptr %action)",                                          "null")     \
-  _ ("i32",  "process",  "",                   "i32 @getpid()",                        "0")        \
-  _ ("i32",  "gone",     "i32 %process",       "i32 @kill(i32 %process, i32 0)",       "0")        \
-  _ ("i32",  "create",   "ptr %path, i32 %mode", "i32 @creat(ptr %path, i32 %mode)",   "-1")       \
+     "ptr", "signal", "(i32 %signal, ptr %action)",                                                \
+                                                  "null")                                          \
+  _ ("i32",  "process",  "",                   "i32", "getpid", "()",                        "0")  \
+  _ ("i32",  "gone",     "i32 %process",       "i32", "kill", "(i32 %process, i32 0)",       "0")  \
+  _ ("i32",  "create",   "ptr %path, i32 %mode", "i32", "creat", "(ptr %path, i32 %mode)",   "-1") \
   _ ("i32",  "open",     "ptr %path, i32 %flags",                                                  \
-     "i32 (ptr, i32, ...) @open(ptr %path, i32 %flags)",                               "-1")       \
-  _ ("i32",  "lock",     "i32 %file, i32 %how", "i32 @flock(i32 %file, i32 %how)",     "-1")       \
-  _ ("i32",  "rename",   "ptr %from, ptr %to", "i32 @rename(ptr %from, ptr %to)",      "-1")       \
-  _ ("i32",  "remove",   "ptr %path",          "i32 @unlink(ptr %path)",               "-1")       \
+     "i32 (ptr, i32, ...)", "open", "(ptr %path, i32 %flags)",                               "-1") \
+  _ ("i32",  "lock",     "i32 %file, i32 %how", "i32", "flock", "(i32 %file, i32 %how)",     "-1") \
+  _ ("i32",  "rename",   "ptr %from, ptr %to", "i32", "rename", "(ptr %from, ptr %to)",      "-1") \
+  _ ("i32",  "remove",   "ptr %path",          "i32", "unlink", "(ptr %path)",               "-1") \
   _ ("i32",  "link",     "ptr %target, ptr %path",                                                 \
-     "i32 @symlink(ptr %target, ptr %path)",                                           "-1")       \
+     "i32", "symlink", "(ptr %target, ptr %path)",                                           "-1") \
   _ ("iPTR", "read_link", "ptr %path, ptr %into, iPTR %room",                                      \
-     "iPTR @readlink(ptr %path, ptr %into, iPTR %room)",                               "-1")       \
+     "iPTR", "readlink", "(ptr %path, ptr %into, iPTR %room)",                               "-1") \
   _ ("iPTR", "read",     "i32 %file, ptr %into, iPTR %count",                                      \
-     "iPTR @read(i32 %file, ptr %into, iPTR %count)",                                  "-1")       \
+     "iPTR", "read", "(i32 %file, ptr %into, iPTR %count)",                                  "-1") \
   _ ("iPTR", "write",    "i32 %file, ptr %from, iPTR %count",                                      \
-     "iPTR @write(i32 %file, ptr %from, iPTR %count)",                                 "-1")       \
-  _ ("i32",  "close",    "i32 %file",          "i32 @close(i32 %file)",                "-1")       \
+     "iPTR", "write", "(i32 %file, ptr %from, iPTR %count)",                                 "-1") \
+  _ ("i32",  "close",    "i32 %file",          "i32", "close", "(i32 %file)",                "-1") \
   _ ("i32",  "socket",   "i32 %domain, i32 %kind, i32 %protocol",                                  \
-     "i32 @socket(i32 %domain, i32 %kind, i32 %protocol)",                             "-1")       \
+     "i32", "socket", "(i32 %domain, i32 %kind, i32 %protocol)",                             "-1") \
   _ ("i32",  "bind",     "i32 %socket, ptr %name, i32 %length",                                    \
-     "i32 @bind(i32 %socket, ptr %name, i32 %length)",                                 "-1")       \
+     "i32", "bind", "(i32 %socket, ptr %name, i32 %length)",                                 "-1") \
   _ ("i32",  "listen",   "i32 %socket, i32 %backlog",                                              \
-     "i32 @listen(i32 %socket, i32 %backlog)",                                         "-1")       \
+     "i32", "listen", "(i32 %socket, i32 %backlog)",                                         "-1") \
   _ ("i32",  "accept",   "i32 %socket, ptr %name, ptr %length",                                    \
-     "i32 @accept(i32 %socket, ptr %name, ptr %length)",                               "-1")       \
+     "i32", "accept", "(i32 %socket, ptr %name, ptr %length)",                               "-1") \
   _ ("i32",  "connect",  "i32 %socket, ptr %name, i32 %length",                                    \
-     "i32 @connect(i32 %socket, ptr %name, i32 %length)",                              "-1")       \
+     "i32", "connect", "(i32 %socket, ptr %name, i32 %length)",                              "-1") \
   _ ("i32",  "hang_up",  "i32 %socket, i32 %how",                                                  \
-     "i32 @shutdown(i32 %socket, i32 %how)",                                           "-1")
+     "i32", "shutdown", "(i32 %socket, i32 %how)",                                           "-1")
 
-#define MEETING_CALL_OPENING(result, name, parameters)                                        \
+#define MEETING_CALL_OPENING(result, name, parameters)                                  \
   "define linkonce_odr " result " @__ada_meeting_" name "(" parameters ") nounwind {\n"
-#define MEETING_CALL_MADE(result, name, parameters, call, refusal)                            \
-  MEETING_CALL_OPENING (result, name, parameters)                                             \
-  "  %done = call " call "\n"                                                                 \
-  "  ret " result " %done\n"                                                                  \
-  "}\n"                                                                                       \
-  "\n"
-#define MEETING_CALL_REFUSED(result, name, parameters, call, refusal)                         \
-  MEETING_CALL_OPENING (result, name, parameters)                                             \
-  "  ret " result " " refusal "\n"                                                            \
-  "}\n"                                                                                       \
-  "\n"
-#define MEETING_POSSIBLE_TEXT(answer)                                                         \
-  "define linkonce_odr i32 @__ada_meeting_possible() nounwind {\n"                            \
-  "  ret i32 " answer "\n"                                                                    \
-  "}\n"                                                                                       \
-  "\n"
+#define MEETING_CALL_MADE(result, name, parameters, profile, callee, operands, refusal) \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_meeting_" name, result " (" parameters ")", callee,  \
+  MEETING_CALL_OPENING (result, name, parameters)                                       \
+  "  %done = call " profile " @" callee operands "\n"                                   \
+  "  ret " result " %done\n")
+#define MEETING_CALL_REFUSED(result, name, parameters, profile, callee, operands, refusal) \
+  RUNTIME_ROUTINE (ROUTINE, "__ada_meeting_" name, result " (" parameters ")", "",         \
+  MEETING_CALL_OPENING (result, name, parameters)                                          \
+  "  ret " result " " refusal "\n")
+#define MEETING_POSSIBLE_TEXT(answer)                                             \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_meeting_possible", (), " nounwind", "", \
+  "  ret i32 " answer "\n")
 
-const char Runtime_Shared_Storage_Text[] =
+const Runtime_Row Runtime_Shared_Storage_Text[] = {
+  RUNTIME_PROSE (
     "; What the partitions of one program on one node meet through, as the\n"
     "; default body of System.RPC calls it: the files, the links and the local\n"
-    "; sockets of this system.\n"
+    "; sockets of this system.\n")
     MEETING_POSSIBLE_TEXT ("1")
     MEETING_CALL_LIST (MEETING_CALL_MADE)
+  RUNTIME_ROW (OBJECT, "__ada_partition_given", "[20 x i8]", "",
     "; The directory in which the partitions of one program meet on a node,\n"
     "; made if it is not there:\n"
     "; ${TURBOADA_PARTITIONS:-${TMPDIR:-/tmp}}/turboada-KEY.\n"
-    "@__ada_partition_given = linkonce_odr constant [20 x i8] c\"TURBOADA_PARTITIONS\\00\"\n"
-    "@__ada_partition_temporary = linkonce_odr constant [7 x i8] c\"TMPDIR\\00\"\n"
-    "@__ada_partition_usual = linkonce_odr constant [5 x i8] c\"/tmp\\00\"\n"
-    "@__ada_partition_pattern = linkonce_odr constant [15 x i8] c\"%s/turboada-%s\\00\"\n"
-    "@__ada_passive_pattern = linkonce_odr constant [14 x i8] c\"%s/%s.passive\\00\"\n"
-    "define linkonce_odr ptr @__ada_text_or(ptr %text, ptr %otherwise) nounwind {\n"
+    "@__ada_partition_given = linkonce_odr constant [20 x i8] c\"TURBOADA_PARTITIONS\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_partition_temporary", "[7 x i8]", "",
+    "@__ada_partition_temporary = linkonce_odr constant [7 x i8] c\"TMPDIR\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_partition_usual", "[5 x i8]", "",
+    "@__ada_partition_usual = linkonce_odr constant [5 x i8] c\"/tmp\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_partition_pattern", "[15 x i8]", "",
+    "@__ada_partition_pattern = linkonce_odr constant [15 x i8] c\"%s/turboada-%s\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_passive_pattern", "[14 x i8]", "",
+    "@__ada_passive_pattern = linkonce_odr constant [14 x i8] c\"%s/%s.passive\\00\"\n")
+  RUNTIME_DEFINED (ROUTINE, "ptr", "__ada_text_or", ("ptr", "%text", "ptr", "%otherwise"),
+                   " nounwind", "",
     "entry:\n"
     "  %absent = icmp eq ptr %text, null\n"
     "  br i1 %absent, label %other, label %look\n"
@@ -50777,10 +51596,12 @@ const char Runtime_Shared_Storage_Text[] =
     "  ret ptr %text\n"
     "\n"
     "other:\n"
-    "  ret ptr %otherwise\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_partition_directory(ptr %into, iPTR %room) nounwind {\n"
+    "  ret ptr %otherwise\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_partition_directory", ("ptr", "%into",
+                    "iPTR", "%room"), " nounwind",
+                   "getenv __ada_partition_given __ada_partition_temporary __ada_text_or "
+                   "__ada_partition_usual __ada_program_key mkdir snprintf "
+                   "__ada_partition_pattern",
     "  %given     = call ptr @getenv(ptr @__ada_partition_given)\n"
     "  %temporary = call ptr @getenv(ptr @__ada_partition_temporary)\n"
     "  %usual     = call ptr @__ada_text_or(ptr %temporary, ptr @__ada_partition_usual)\n"
@@ -50790,9 +51611,9 @@ const char Runtime_Shared_Storage_Text[] =
     "  %_w        = call i32 (ptr, iPTR, ptr, ...) @snprintf(ptr %into, iPTR %room"
       ", ptr @__ada_partition_pattern, ptr %home, ptr %key)\n"
     "  %_d        = call i32 @mkdir(ptr %into, i32 448)\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
+    "  ret void\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_unit_version", "{ ptr, iPTR } (ptr)",
+                   "__ada_unit_versions strlen memchr strncasecmp",
     "; What this partition's unit versions say of a unit: the line that begins\n"
     "; with its name, in either case, from the name on, and how long that is;\n"
     "; nothing where no line names the unit.\n"
@@ -50836,9 +51657,11 @@ const char Runtime_Shared_Storage_Text[] =
     "  ret { ptr, iPTR } %whole\n"
     "\n"
     "none:\n"
-    "  ret { ptr, iPTR } zeroinitializer\n"
-    "}\n"
-    "\n"
+    "  ret { ptr, iPTR } zeroinitializer\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_shared_passive", "void (ptr, i64, ptr)",
+                   "__ada_partition_self __ada_partition_directory snprintf "
+                   "__ada_passive_pattern __ada_unit_version __ada_c.open_create open flock "
+                   "lseek read memcmp unlink ftruncate write mmap __exc.program_error __ada_raise",
     "; RM E.2.1: the variables of a shared passive unit are one block of the\n"
     "; program's own data, whole pages of it. When a partition has elaborated\n"
     "; the unit, the block gives way to the file UNIT.passive of the directory,\n"
@@ -50932,25 +51755,24 @@ const char Runtime_Shared_Storage_Text[] =
     RAISE_RUNTIME_EXCEPTION ("program_error_id", "program_error")
     "\n"
     "done:\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Private_Storage_Text[] =
+const Runtime_Row Runtime_Private_Storage_Text[] = {
+  RUNTIME_PROSE (
     "; On this system the partitions of a program have nowhere to meet: every\n"
     "; call the default body of System.RPC makes to find another is refused,\n"
-    "; and the block of a shared passive unit stays the program's own.\n"
+    "; and the block of a shared passive unit stays the program's own.\n")
     MEETING_POSSIBLE_TEXT ("0")
     MEETING_CALL_LIST (MEETING_CALL_REFUSED)
-    "define linkonce_odr void @__ada_partition_directory(ptr %into, iPTR %room) nounwind {\n"
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_partition_directory", ("ptr", "%into",
+                    "iPTR", "%room"), " nounwind", "",
     "  store i8 0, ptr %into\n"
-    "  ret void\n"
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_shared_passive(ptr %block, i64 %bytes, ptr %unit) {\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_shared_passive", ("ptr", "%block", "i64", "%bytes",
+                    "ptr", "%unit"), "", "",
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
 #define WORD_WAIT_LOCK (ADA_WORD_WAIT_SIGNALED ? Runtime_Futex_Lock_Text : NULL)
 
@@ -50959,14 +51781,14 @@ const Runtime_Profile Posix_Runtime_Profile = {
   .clock             = Runtime_C_Library_Clock_Text,
   .sleep             = Runtime_C_Library_Deadline_Sleep_Text,
   .memory            = Runtime_Configured_Memory_Text,
-  .stack_query       = C_LIBRARY_STACK_QUERY,
+  .stack_query       = RUNTIME_ROWS (RUNTIME_MORE ("getrlimit __stk_limit", C_LIBRARY_STACK_QUERY)),
   .synchronisation   = Runtime_Pthread_Lock_Text,
-  .processors_online = C_LIBRARY_PROCESSORS_ONLINE_TEXT,
-  .task_block        = POSIX_TASK_BLOCK_TEXT,
-  .environment       = POSIX_ENVIRONMENT_TEXT,
+  .processors_online = RUNTIME_ROWS (C_LIBRARY_PROCESSORS_ONLINE_TEXT),
+  .task_block        = RUNTIME_ROWS (POSIX_TASK_BLOCK_TEXT),
+  .environment       = RUNTIME_ROWS (POSIX_ENVIRONMENT_TEXT),
   .memory_pages      = Runtime_Posix_Memory_Pages_Text,
-  .dynamic_loading   = POSIX_DYNAMIC_LOADING_TEXT,
-  .directories       = POSIX_DIRECTORIES_TEXT,
+  .dynamic_loading   = RUNTIME_ROWS (POSIX_DYNAMIC_LOADING_TEXT),
+  .directories       = RUNTIME_ROWS (POSIX_DIRECTORIES_TEXT),
   .shared_storage    = Runtime_Shared_Storage_Text
 };
 
@@ -50978,10 +51800,12 @@ const Runtime_Profile System_Call_Profiles[] = {
   },
   [SYSTEM_CALLS_BY_LINUX_KERNEL] = {
     .sleep             = Runtime_Kernel_Sleep_Text,
-    .stack_query       = KERNEL_STACK_QUERY,
+    .stack_query       = RUNTIME_ROWS (RUNTIME_MORE ("__ada_sys_prlimit64 __stk_limit",
+                                                     KERNEL_STACK_QUERY)),
     .synchronisation   = WORD_WAIT_LOCK,
-    .processors_online = KERNEL_PROCESSORS_ONLINE_TEXT,
-    .task_name         = RUNTIME_TASK_NAMING (KERNEL_TASK_NAME_TEXT),
+    .processors_online = RUNTIME_ROWS (KERNEL_PROCESSORS_ONLINE_TEXT),
+    .task_name         = RUNTIME_ROWS (RUNTIME_MORE ("strlen __ada_sys_prctl",
+                                                     RUNTIME_TASK_NAMING (KERNEL_TASK_NAME_TEXT))),
     .files             = Runtime_Own_Files_Text
   },
   [SYSTEM_CALLS_BY_WINDOWS_API]  = {
@@ -50992,36 +51816,46 @@ const Runtime_Profile System_Call_Profiles[] = {
 
 const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
   [THREAD_EXTENSIONS_GNU]        = {
-    .task_name         = RUNTIME_TASK_NAMING (PTHREAD_TASK_NAME_TEXT)
+    .task_name         = RUNTIME_ROWS (RUNTIME_MORE ("strlen pthread_self pthread_setname_np",
+                                                     RUNTIME_TASK_NAMING (PTHREAD_TASK_NAME_TEXT)))
   },
   [THREAD_EXTENSIONS_DARWIN]     = {
     .sleep             = Runtime_C_Library_Sleep_Text,
-    .stack_query       = DARWIN_STACK_QUERY,
+    .stack_query       = RUNTIME_ROWS (RUNTIME_MORE ("pthread_self pthread_get_stacksize_np "
+                                                     "__stk_limit", DARWIN_STACK_QUERY)),
     .synchronisation   = Runtime_Darwin_Pthread_Lock_Text,
-    .task_name         = RUNTIME_TASK_NAMING (DARWIN_TASK_NAME_TEXT)
+    .task_name         = RUNTIME_ROWS (RUNTIME_MORE ("strlen pthread_setname_np",
+                                                     RUNTIME_TASK_NAMING (DARWIN_TASK_NAME_TEXT)))
   },
   [THREAD_EXTENSIONS_FREEBSD]    = {
-    .word_wait         = UMTX_FUTEX_TEXT,
-    .stack_query       = FREEBSD_STACK_QUERY,
+    .word_wait         = RUNTIME_ROWS (UMTX_FUTEX_TEXT),
+    .stack_query       = RUNTIME_ROWS (RUNTIME_MORE (
+                           "pthread_attr_init pthread_self pthread_attr_get_np "
+                           "pthread_attr_getstacksize pthread_attr_destroy __stk_limit",
+                           FREEBSD_STACK_QUERY)),
     .synchronisation   = WORD_WAIT_LOCK,
-    .task_name         = RUNTIME_TASK_NAMING (PTHREAD_TASK_NAME_TEXT)
+    .task_name         = RUNTIME_ROWS (RUNTIME_MORE ("strlen pthread_self pthread_setname_np",
+                                                     RUNTIME_TASK_NAMING (PTHREAD_TASK_NAME_TEXT)))
   },
   [THREAD_EXTENSIONS_INTEGRITY]  = {
     .threads           = Runtime_Integrity_Threads_Text,
     .clock             = Runtime_Integrity_Clock_Text,
     .sleep             = Runtime_Integrity_Sleep_Text,
     .memory            = Runtime_Untold_Memory_Text,
-    .stack_query       = INTEGRITY_STACK_QUERY,
+    .stack_query       = RUNTIME_ROWS (RUNTIME_MORE ("CurrentTask GetTaskStackLimits __stk_limit",
+                                                     INTEGRITY_STACK_QUERY)),
     .synchronisation   = Runtime_Integrity_Synchronisation_Text,
-    .processors_online = ONE_PROCESSOR_ONLINE_TEXT,
+    .processors_online = RUNTIME_ROWS (ONE_PROCESSOR_ONLINE_TEXT),
     .shared_storage    = Runtime_Private_Storage_Text
   },
   [THREAD_EXTENSIONS_VXWORKS]    = {
     .sleep             = Runtime_C_Library_Sleep_Text,
     .memory            = Runtime_Untold_Memory_Text,
-    .stack_query       = VXWORKS_STACK_QUERY,
-    .processors_online = VXWORKS_PROCESSORS_ONLINE_TEXT,
-    .task_name         = RUNTIME_TASK_NAMING (VXWORKS_TASK_NAME_TEXT),
+    .stack_query       = RUNTIME_ROWS (RUNTIME_MORE ("taskIdSelf taskInfoGet __stk_limit",
+                                                     VXWORKS_STACK_QUERY)),
+    .processors_online = RUNTIME_ROWS (VXWORKS_PROCESSORS_ONLINE_TEXT),
+    .task_name         = RUNTIME_ROWS (RUNTIME_MORE ("strlen taskIdSelf taskNameSet",
+                                                     RUNTIME_TASK_NAMING (VXWORKS_TASK_NAME_TEXT))),
     .shared_storage    = Runtime_Private_Storage_Text
   },
   [THREAD_EXTENSIONS_BARE_METAL] = {
@@ -51029,9 +51863,9 @@ const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
     .clock             = Runtime_Bare_Metal_Clock_Text,
     .sleep             = Runtime_Bare_Metal_Sleep_Text,
     .memory            = Runtime_Untold_Memory_Text,
-    .stack_query       = LINKED_STACK_QUERY,
+    .stack_query       = RUNTIME_ROWS (RUNTIME_MORE ("__stk_limit", LINKED_STACK_QUERY)),
     .synchronisation   = Runtime_Spin_Word_Synchronisation_Text,
-    .processors_online = ONE_PROCESSOR_ONLINE_TEXT,
+    .processors_online = RUNTIME_ROWS (ONE_PROCESSOR_ONLINE_TEXT),
     .shared_storage    = Runtime_Private_Storage_Text
   },
   [THREAD_EXTENSIONS_WASI]       = {
@@ -51039,9 +51873,9 @@ const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
     .clock             = Runtime_Wasi_Clock_Text,
     .sleep             = Runtime_Wasi_Sleep_Text,
     .memory            = Runtime_Untold_Memory_Text,
-    .stack_query       = LINKED_STACK_QUERY,
+    .stack_query       = RUNTIME_ROWS (RUNTIME_MORE ("__stk_limit", LINKED_STACK_QUERY)),
     .synchronisation   = Runtime_Spin_Word_Synchronisation_Text,
-    .processors_online = ONE_PROCESSOR_ONLINE_TEXT,
+    .processors_online = RUNTIME_ROWS (ONE_PROCESSOR_ONLINE_TEXT),
     .shared_storage    = Runtime_Private_Storage_Text
   },
   [THREAD_EXTENSIONS_WINDOWS]    = {
@@ -51051,52 +51885,62 @@ const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
     .memory            = Runtime_Windows_Memory_Text,
     .stack_query       = Runtime_Windows_Stack_Query_Text,
     .synchronisation   = Runtime_Windows_Lock_Text,
-    .processors_online = WINDOWS_PROCESSORS_ONLINE_TEXT,
-    .task_float_setup  = WINDOWS_FLOAT_SETUP,
-    .task_name         = RUNTIME_TASK_NAMING (WINDOWS_TASK_NAME_TEXT)
+    .processors_online = RUNTIME_ROWS (WINDOWS_PROCESSORS_ONLINE_TEXT),
+    .task_float_setup  = RUNTIME_ROWS (RUNTIME_MORE ("", WINDOWS_FLOAT_SETUP)),
+    .task_name         = RUNTIME_ROWS (RUNTIME_MORE ("strlen GetCurrentThread SetThreadDescription",
+                                                     RUNTIME_TASK_NAMING (WINDOWS_TASK_NAME_TEXT)))
   }
 };
 
 const Runtime_Profile C_Library_Profiles[] = {
   [C_LIBRARY_GNU]     = {
-    .files             = C_LIBRARY_FILES (STANDARD_STREAM_GNU, FORWARDED_TEMPORARY_FILE,
-                                          LONG_FILE_POSITIONS)
+    .files             = RUNTIME_ROWS (
+      C_LIBRARY_FILES (STANDARD_STREAM_GNU, FORWARDED_TEMPORARY_FILE,
+                                          LONG_FILE_POSITIONS))
   },
   [C_LIBRARY_BSD]     = {
-    .error_location    = ERROR_LOCATION_FUNCTION ("@__error"),
-    .word_wait         = YIELDING_FUTEX_TEXT ("sched_yield"),
-    .files             = C_LIBRARY_FILES (STANDARD_STREAM_BSD, FORWARDED_TEMPORARY_FILE,
-                                          WIDE_FILE_POSITIONS ("@ftello", "@fseeko"))
+    .error_location    = RUNTIME_ROWS (ERROR_LOCATION_FUNCTION ("__error")),
+    .word_wait         = RUNTIME_ROWS (YIELDING_FUTEX_TEXT ("sched_yield")),
+    .files             = RUNTIME_ROWS (
+      C_LIBRARY_FILES (STANDARD_STREAM_BSD, FORWARDED_TEMPORARY_FILE,
+                                          WIDE_FILE_POSITIONS ("@ftello", "@fseeko")))
   },
   [C_LIBRARY_UCRT]    = {
-    .task_block        = WINDOWS_TASK_BLOCK_TEXT,
-    .environment       = WINDOWS_ENVIRONMENT_TEXT,
+    .task_block        = RUNTIME_ROWS (WINDOWS_TASK_BLOCK_TEXT),
+    .environment       = RUNTIME_ROWS (WINDOWS_ENVIRONMENT_TEXT),
     .memory_pages      = Runtime_Windows_Memory_Pages_Text,
-    .dynamic_loading   = WINDOWS_DYNAMIC_LOADING_TEXT,
-    .directories       = WINDOWS_DIRECTORIES_TEXT,
+    .dynamic_loading   = RUNTIME_ROWS (WINDOWS_DYNAMIC_LOADING_TEXT),
+    .directories       = RUNTIME_ROWS (WINDOWS_DIRECTORIES_TEXT),
     .shared_storage    = Runtime_Private_Storage_Text,
-    .files             = C_LIBRARY_FILES (STANDARD_STREAM_UCRT, FORWARDED_TEMPORARY_FILE,
-                                          WIDE_FILE_POSITIONS ("@_ftelli64", "@_fseeki64"))
+    .files             = RUNTIME_ROWS (
+      C_LIBRARY_FILES (STANDARD_STREAM_UCRT, FORWARDED_TEMPORARY_FILE,
+                                          WIDE_FILE_POSITIONS ("@_ftelli64", "@_fseeki64")))
   },
   [C_LIBRARY_VXWORKS] = {
-    .error_location    = ERROR_LOCATION_FUNCTION ("@__errno"),
-    .word_wait         = YIELDING_FUTEX_TEXT ("sched_yield"),
-    .files             = C_LIBRARY_FILES (STANDARD_STREAM_VXWORKS, FORWARDED_TEMPORARY_FILE,
-                                          LONG_FILE_POSITIONS)
+    .error_location    = RUNTIME_ROWS (ERROR_LOCATION_FUNCTION ("__errno")),
+    .word_wait         = RUNTIME_ROWS (YIELDING_FUTEX_TEXT ("sched_yield")),
+    .files             = RUNTIME_ROWS (
+      C_LIBRARY_FILES (STANDARD_STREAM_VXWORKS, FORWARDED_TEMPORARY_FILE,
+                                          LONG_FILE_POSITIONS))
   },
   [C_LIBRARY_QNX]     = {
-    .error_location    = ERROR_LOCATION_FUNCTION ("@__get_errno_ptr"),
-    .word_wait         = YIELDING_FUTEX_TEXT ("sched_yield"),
-    .files             = C_LIBRARY_FILES (STANDARD_STREAM_GNU, FORWARDED_TEMPORARY_FILE,
-                                          WIDE_FILE_POSITIONS ("@ftello", "@fseeko"))
+    .error_location    = RUNTIME_ROWS (ERROR_LOCATION_FUNCTION ("__get_errno_ptr")),
+    .word_wait         = RUNTIME_ROWS (YIELDING_FUTEX_TEXT ("sched_yield")),
+    .files             = RUNTIME_ROWS (
+      C_LIBRARY_FILES (STANDARD_STREAM_GNU, FORWARDED_TEMPORARY_FILE,
+                                          WIDE_FILE_POSITIONS ("@ftello", "@fseeko")))
   },
   [C_LIBRARY_WASI]    = {
-    .files             = C_LIBRARY_FILES (STANDARD_STREAM_GNU, WASI_TEMPORARY_FILE,
-                                          WIDE_FILE_POSITIONS ("@ftello", "@fseeko"))
+    .files             = RUNTIME_ROWS (
+      C_LIBRARY_FILES (STANDARD_STREAM_GNU, WASI_TEMPORARY_FILE,
+                                          WIDE_FILE_POSITIONS ("@ftello", "@fseeko")))
   }
 };
 
-const char Runtime_Task_Run_Text[] =
+const Runtime_Row Runtime_Task_Run_Text[] = {
+  RUNTIME_MORE ("__ada_abort_deferral __ada_task_ended __ada_sec_stack_drop "
+                "__ada_heap_cache_retire __ada_free_lists_bequeath __ada_rt_lock "
+                "__ada_task_complete __ada_awake_dec __ada_rt_unlock __ada_dispatch_leave",
     "  br label %run\n"
     "\n"
     "run:\n"
@@ -51112,6 +51956,7 @@ const char Runtime_Task_Run_Text[] =
     "  call void @__ada_task_ended(ptr %tcb, ptr %ended)\n"
     "  call void @__ada_sec_stack_drop()\n"
     "  call void @__ada_heap_cache_retire()\n"
+    "  call void @__ada_free_lists_bequeath()\n"
     "  call void @__ada_rt_lock()\n"
     "  call void @__ada_task_complete(ptr %tcb, i8 1)  ; dependents already awaited\n"
     "  %pp         = " TASK_FIELD ("%tcb", PASSIVE) "\n"
@@ -51130,7 +51975,9 @@ const char Runtime_Task_Run_Text[] =
     "  call void @__ada_dispatch_leave(ptr %tcb)\n"
     "  ret ptr null\n"
     "}\n"
-    "\n"
+    "\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_task_ended", "void (ptr, ptr)",
+                   "__ada_occurrence_capture __exc.abort __ada_hook_task_termination",
     "; RM C.7.3: tell the package responsible for termination handlers how the\n"
     "; task ended: normally, by abort, or by an exception from its body, whose\n"
     "; occurrence is the last one this thread raised.\n"
@@ -51154,25 +52001,27 @@ const char Runtime_Task_Run_Text[] =
     "  %task       = ptrtoint ptr %tcb to iPTR\n"
     "  %occurrence = ptrtoint ptr %x to iPTR\n"
     "  call void @__ada_hook_task_termination(iPTR %task, i32 %cause, iPTR %occurrence)\n"
-    "  ret void\n"
-    "}\n"
-    "\n";
+    "  ret void\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Integer_Image_Text[] =
+const Runtime_Row Runtime_Integer_Image_Text[] = {
+  RUNTIME_PROSE (
     "; Attribute runtime support\n"
     "; Integer'Image and Modular'Image: a sign or a leading blank, then the\n"
-    "; digits.\n";
+    "; digits.\n")
+  RUNTIME_ROWS_END };
 
-#define CHARACTER_STRING_ELEMENT(widths)                                     \
-  "  %wide = icmp ugt i64 %bytes, 2\n"                                       \
-  "  %two  = icmp eq i64 %bytes, 2\n"                                        \
-  "  br i1 %wide, label %four, label %narrow\n"                              \
-  "\n"                                                                       \
-  "narrow:\n"                                                                \
-  "  br i1 %two, label %two_bytes, label %one_byte\n"                        \
+#define CHARACTER_STRING_ELEMENT(widths)              \
+  "  %wide = icmp ugt i64 %bytes, 2\n"                \
+  "  %two  = icmp eq i64 %bytes, 2\n"                 \
+  "  br i1 %wide, label %four, label %narrow\n"       \
+  "\n"                                                \
+  "narrow:\n"                                         \
+  "  br i1 %two, label %two_bytes, label %one_byte\n" \
   widths
 
-const char Runtime_Character_Image_Text[] =
+const Runtime_Row Runtime_Character_Image_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_string_element", "i32 (ptr, i64, i64)", "",
     "; Read or write one element of a string of the predefined character types,\n"
     "; %bytes wide, as its code.\n"
     "define linkonce_odr i32 @__ada_string_element(ptr %data, i64 %index"
@@ -51195,11 +52044,10 @@ const char Runtime_Character_Image_Text[] =
     "four:\n"
     "  %p4 = getelementptr inbounds i32, ptr %data, i64 %index\n"
     "  %v4 = load i32, ptr %p4\n"
-    "  ret i32 %v4\n")
-    "}\n"
-    "\n"
-    "define linkonce_odr void @__ada_store_string_element(ptr %data, i64 %index, i64 %bytes"
-      ", i32 %code) nounwind willreturn memory(argmem: write) {\n"
+    "  ret i32 %v4\n"))
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_store_string_element", ("ptr", "%data",
+                    "i64", "%index", "i64", "%bytes", "i32", "%code"),
+                   " nounwind willreturn memory(argmem: write)", "",
     "entry:\n"
   CHARACTER_STRING_ELEMENT (
     "\n"
@@ -51218,9 +52066,9 @@ const char Runtime_Character_Image_Text[] =
     "four:\n"
     "  %p4 = getelementptr inbounds i32, ptr %data, i64 %index\n"
     "  store i32 %code, ptr %p4\n"
-    "  ret void\n")
-    "}\n"
-    "\n"
+    "  ret void\n"))
+  RUNTIME_ROUTINE (ROUTINE, "__ada_string_of_elements", "{ptr, ptr} (i64, i64)",
+                   "__ada_sec_stack_alloc",
     "; A string of %count elements, each %bytes wide, on the secondary stack,\n"
     "; with bounds 1 .. %count.\n"
     "define linkonce_odr " FAT_PTR_TYPE " @__ada_string_of_elements(i64 %count"
@@ -51237,9 +52085,9 @@ const char Runtime_Character_Image_Text[] =
     "  store i32 %last, ptr %high\n"
     "  %fat1 = insertvalue " FAT_PTR_TYPE " undef, ptr %data, 0\n"
     "  %fat2 = insertvalue " FAT_PTR_TYPE " %fat1, ptr %bounds, 1\n"
-    "  ret " FAT_PTR_TYPE " %fat2\n"
-    "}\n"
-    "\n"
+    "  ret " FAT_PTR_TYPE " %fat2\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_character_image", "{ptr, ptr} (i32, i64)",
+                   "__ada_character_names __ada_string_of_elements __ada_store_string_element",
     "; 'Image of the predefined character types: the character between two\n"
     "; quotes, or HEX_ and eight hexadecimal digits for a code the elements\n"
     "; can't hold or one that names no character.\n"
@@ -51317,9 +52165,9 @@ const char Runtime_Character_Image_Text[] =
     "  br i1 %more, label %digit, label %spelled_out\n"
     "\n"
     "spelled_out:\n"
-    "  ret " FAT_PTR_TYPE " %twelve\n"
-    "}\n"
-    "\n"
+    "  ret " FAT_PTR_TYPE " %twelve\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_character_name_code", "i64 (ptr, i64, i64, i64)",
+                   "__ada_character_names __ada_string_element",
     "; The code of a nongraphic character's name, with letters in either case,\n"
     "; or -1.\n"
     "define linkonce_odr i64 @__ada_character_name_code(ptr %data, i64 %first, i64 %length"
@@ -51372,9 +52220,9 @@ const char Runtime_Character_Image_Text[] =
     "  ret i64 %code\n"
     "\n"
     "none:\n"
-    "  ret i64 -1\n"
-    "}\n"
-    "\n"
+    "  ret i64 -1\n")
+  RUNTIME_ROUTINE (LARGE_ROUTINE, "__ada_character_value", "i64 ({ptr, ptr}, i64)",
+                   "__ada_string_element __ada_character_name_code",
     "; 'Value of the predefined character types: the code that an image names,\n"
     "; ignoring blanks around it, or -1.\n"
     "define linkonce_odr i64 @__ada_character_value(" FAT_PTR_TYPE " %image"
@@ -51494,9 +52342,9 @@ const char Runtime_Character_Image_Text[] =
     "  ret i64 %sum\n"
     "\n"
     "refuse:\n"
-    "  ret i64 -1\n"
-    "}\n"
-    "\n"
+    "  ret i64 -1\n")
+  RUNTIME_ROUTINE (ROUTINE, "__ada_string_width", "{ptr, ptr} ({ptr, ptr}, i64, i64)",
+                   "__ada_string_of_elements __ada_string_element __ada_store_string_element",
     "; Convert a string of the predefined character types to another element\n"
     "; width. Widening keeps every code; narrowing replaces a code the narrower\n"
     "; elements can't hold with the substitute character 26. The result keeps\n"
@@ -51538,11 +52386,11 @@ const char Runtime_Character_Image_Text[] =
     "\n"
     "done:\n"
     "  %result = insertvalue " FAT_PTR_TYPE " %made, ptr %bounds, 1\n"
-    "  ret " FAT_PTR_TYPE " %result\n"
-    "}\n"
-    "\n";
+    "  ret " FAT_PTR_TYPE " %result\n")
+  RUNTIME_ROWS_END };
 
-const char Runtime_Folded_Compare_Text[] =
+const Runtime_Row Runtime_Folded_Compare_Text[] = {
+  RUNTIME_ROUTINE (ROUTINE, "__ada_folded_compare", "i32 (ptr, ptr, iPTR)", "",
     "; A case-folded byte comparison for Enumeration'Value, written here so no\n"
     "; program has to import the C library's.\n"
     "define linkonce_odr " C_INT_TYPE " @__ada_folded_compare(ptr nocapture readonly %a"
@@ -51586,9 +52434,12 @@ const char Runtime_Folded_Compare_Text[] =
     "  ret " C_INT_TYPE " %d\n"
     "\n"
     "equal:\n"
-    "  ret " C_INT_TYPE " 0\n"
-    "}\n"
-    "\n";
+    "  ret " C_INT_TYPE " 0\n")
+  RUNTIME_ROWS_END };
+
+const Runtime_Row Runtime_Tasking_Banner_Text[] = {
+  RUNTIME_PROSE ("; Tasking runtime\n")
+  RUNTIME_ROWS_END };
 
 const Runtime_Helper Runtime_Helpers[] = {
 #define RUNTIME_HELPER_ROW(group, epilogue, body)                  \

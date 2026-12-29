@@ -3,6 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 set "SOURCE=turboada.c"
+set "HEADER=turboada.h"
 set "RUNTIME=turboada-runtime.ada"
 set "LEGACY=turboada-runtime-legacy.ada"
 set "APIS=turboada-runtime-apis.ada"
@@ -172,7 +173,7 @@ echo unpacked from %LIBRARIES% and must stay with ta.exe, which loads it when it
 echo runs. The libraries the API units load (SDL3, OpenAL Soft, zlib, Opus) are
 echo unpacked from the folder %LIBRARIES% keeps for the target and machine
 echo beside the compiler, which copies the ones a program needs beside the
-echo program it links. bin-libraries.tsv states where each file came from.
+echo program it links. .github/libraries.sh states where each file came from.
 exit /b 0
 
 :clean
@@ -299,7 +300,7 @@ exit /b 0
 
 :require_sources
 set "MISSING="
-for %%F in ("%SOURCE%" "%RUNTIME%" "%LEGACY%" "%APIS%") do if not exist %%F set "MISSING=%%~F"
+for %%F in ("%SOURCE%" "%HEADER%" "%RUNTIME%" "%LEGACY%" "%APIS%") do if not exist %%F set "MISSING=%%~F"
 if not defined MISSING exit /b 0
 echo Cannot find %MISSING%. Run this script from the folder it came in.
 exit /b 1
@@ -403,7 +404,8 @@ if not errorlevel 1 (
   exit /b 0
 )
 if not exist staging\failure.log copy /y staging\attempt.log staging\failure.log >nul
-"%SystemRoot%\System32\findstr.exe" /r /c:"turboada\.c[:(][0-9][0-9]*[:,][0-9][0-9]*.*error:" staging\attempt.log >nul && goto attempt_rejected
+"%SystemRoot%\System32\findstr.exe" /r /c:"turboada\.[ch][:(][0-9][0-9]*[:,][0-9][0-9]*.*error:" staging\attempt.log >nul && goto attempt_rejected
+"%SystemRoot%\System32\findstr.exe" /c:"for another machine than" /c:"bad value" staging\attempt.log >nul && set "REJECTED=%REJECTED%%TOOL% "
 if "%~1"=="%REMEMBERED%" del /q "%MEMORY%" >nul 2>nul
 goto attempt_failed
 :attempt_rejected
@@ -703,14 +705,14 @@ exit /b 0
 :version
 set "MAJOR="
 set "MINOR="
-for /f "tokens=3" %%V in ('%SystemRoot%\System32\findstr.exe /r /c:"^#define TURBOADA_VERSION_MAJOR" %SOURCE%') do set "MAJOR=%%V"
-for /f "tokens=3" %%V in ('%SystemRoot%\System32\findstr.exe /r /c:"^#define TURBOADA_VERSION_MINOR" %SOURCE%') do set "MINOR=%%V"
+for /f "tokens=3" %%V in ('%SystemRoot%\System32\findstr.exe /r /c:"^#define TURBOADA_VERSION_MAJOR" %HEADER%') do set "MAJOR=%%V"
+for /f "tokens=3" %%V in ('%SystemRoot%\System32\findstr.exe /r /c:"^#define TURBOADA_VERSION_MINOR" %HEADER%') do set "MINOR=%%V"
 set "VERSION=%MAJOR%.%MINOR%"
 if not defined MAJOR goto version_missing
 if not defined MINOR goto version_missing
 exit /b 0
 :version_missing
-echo Cannot read TURBOADA_VERSION_MAJOR/_MINOR from %SOURCE%.
+echo Cannot read TURBOADA_VERSION_MAJOR/_MINOR from %HEADER%.
 exit /b 1
 
 :icons

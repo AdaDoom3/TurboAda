@@ -45,8 +45,8 @@ jobs:
           bash test.sh unpack
           python3 repro/linkage_check.py
 
-      - name: reproducers, ACATS 1.11, extensions, project
-        run: bash test.sh ci repro acats extensions project
+      - name: reproducers, ACATS 4.2A, extensions, project
+        run: bash test.sh ci repro acats42 extensions project
 
       - name: upload the gate's results
         if: failure()
