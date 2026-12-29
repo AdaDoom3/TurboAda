@@ -7,11 +7,16 @@
 </p>
 
 ## News
-
+*Notable changes between releases:*
+### v1.8
+NOTE: *Still in process of stabilization - releases incoming*
+- New targets added including *x86*, *MIPS*, *SPARC*, *VxWorks*, etc
+- Full Ada 2022 support:
+  - "Zero-overhead" tagged types
+  - Storage pools/subpools
+  - Optional objects (`null or`)
+  - Annex E (Distributed systems) 
 ### v1.6-1.7
-
-*Notable Changes since last release:*
-
 - Ownership model for access types similar to Rust: move, borrow, and "last use" semantics ([see manual for details](https://github.com/AdaDoom3/TurboAda/blob/main/turboada-manual.md#48-allocators))
 - Generalized case statements and expressions ([AI22-0153-1](https://docs.google.com/document/d/1BcrkFXejfc8JS6CtWgwS81XQ5rsCRmNEtuEJ4aT5KKc/edit?tab=t.0#heading=h.jkzlqjr4ytjw))
 - Optimized runtime
@@ -45,21 +50,22 @@ An example FPS game engine in also included in this release - contributions welc
 
 | | |
 |---|---|
-| Compiler | `turboada.c`, 143k lines, no generated code, no third-party source |
-| Runtime | `turboada-runtime.ada`, 3k lines of Ada; `turboada-runtime-legacy.ada`, containers and `Interfaces.C`; `turboada-runtime-apis.ada`, bindings to SDL 3, OpenAL, Vulkan, OpenGL, DirectX, zlib, Opus, Metal, BSD sockets and libmpg123 |
-| Language | all of MIL-STD-1815A: tasking, generics, fixed point, representation clauses |
-| Additional features | protected types, controlled types, child units, general and anonymous access, contracts and more; `-ada83` turns them off |
-| Conformance | 3561 / 3561, ACATS 1.11; 234 / 234 of the post Ada 83 tests |
-| Targets | Linux, macOS, Windows |
+| Compiler | `turboada.h` (the specification and the runtime's LLVM IR text, 52k lines) and `turboada.c` (the function bodies, 130k lines); one translation unit, no generated code, no third-party source |
+| Runtime | `turboada-runtime.ada`, 4k lines of Ada; `turboada-runtime-legacy.ada`, containers and `Interfaces.C`; `turboada-runtime-apis.ada`, bindings to SDL 3, OpenAL, Vulkan, OpenGL, DirectX, zlib, Opus, Metal, BSD sockets and libmpg123 |
+| Language | Ada 83 through Ada 2022, chosen by mode: `-ada83` holds MIL-STD-1815A's rules, `-ada22` holds ISO/IEC 8652:2023 strictly, and the default is Ada 2022 with the extensions below |
+| Additional features | ownership for access types, generalized case, optional objects (`null or T`), distributed programs (Annex E) and more; `-ada83` turns everything after Ada 83 off |
+| Conformance | 3561 / 3561, ACATS 1.11 under `-ada83`; 4160 / 4161, ACATS 4.2A under `-ada22`; 556 / 556 of the post Ada 83 tests |
+| Hosts | Linux, FreeBSD, macOS, Windows (x86-64 and AArch64; Linux and FreeBSD also RISC-V, PowerPC and MIPS) |
+| Targets | Linux, macOS, FreeBSD, Windows (MinGW and MSVC), VxWorks, INTEGRITY, QNX, WASI and bare metal, on 32- and 64-bit x86, Arm, RISC-V, PowerPC, MIPS, SPARC and m68k |
 
 ## Quick start
 
 From the [latest release](https://github.com/AdaDoom3/Ada83/releases/latest),
-unpack the archive for your platform: `bin-linux.zip`, `bin-macos.zip` or
-`bin-windows.zip`
+unpack the archive for your platform, `bin-<system>-<machine>.zip`: `bin-linux-x86_64.zip`,
+`bin-macos-universal.zip`, `bin-windows-x86_64.zip` and the rest
 
 ```ada
-use Text_IO;
+with Ada.Text_IO; use Ada.Text_IO;
 procedure Hello is
   begin
     Put_Line ("Hello, Ada world!");
@@ -68,8 +74,7 @@ procedure Hello is
 
 ```
 $ ./ta hello.ada -o hello
-Compiled 'hello.ada' -> 'hello.native.ll'
-Generated ALI file 'hello.native.ali'
+Compiled 'hello.ada' -> 'hello'
 $ ./hello
 Hello, Ada world!
 ```
@@ -96,9 +101,9 @@ Every build script writes into `bin-<target>/` - `bin-linux/ta`,
 
 | Platform | Command | Produces |
 | -------- | ------- | -------- |
-| Linux    | `make package` | `builds/bin-linux.zip`, extension and artwork included |
-| macOS    | `osascript make.applescript package` | `builds/bin-macos.zip`, both slices together |
-| Windows  | `make.bat package` | `builds/bin-windows.zip`, `LLVM-C.dll` included |
+| Linux    | `make package` | `builds/bin-linux-x86_64.zip`, extension and artwork included |
+| macOS    | `osascript make.applescript package` | `builds/bin-macos-universal.zip`, both slices together |
+| Windows  | `make.bat package` | `builds/bin-windows-x86_64.zip`, `LLVM-C.dll` included |
 
 Each archive has the target's folder of `bin-libraries.zip` in the same directory as the
 compiler.
@@ -122,25 +127,17 @@ To build the game, simply use the compiled `ta` executable:
 | **L** | Post-compilation | `47 / 47` | **100%** ✅ |
 | | **Total** | **`3561 / 3561`** | **100%** ✅ |
 
-Post Ada 83 features are contained in their own suite `acats-bonus/`
+ACATS 4.2A, under `-ada22`:
 
-## Additional features
-
-| Area | What is there |
-|------|---------------|
-| Concurrency | protected types, objects and entries, with timed and conditional entry calls and `requeue`; `delay until`; asynchronous select (`select ... then abort`); access to protected operations; task discriminants |
-| Types | controlled types (`Ada.Finalization`) without tagged types; general access types, `aliased`, `'Access`; anonymous access types, access discriminants and their accessibility checks; access-to-subprogram types; subtype predicates; discriminants of an unconstrained type (`Name : String`); record definitions with no component list (`is null record`, `is record;`) |
-| Program structure | child units, public and private, with their visibility rules; `Ada.`-prefixed names for the predefined units; a context-clause `use` that implies its `with` (as GNAT admits under `-gnatX`); prefixed (dot) calls |
-| Expressions | if, case, quantified and declare expressions; raise expressions; expression functions; null procedures; user-defined literals; delta aggregates for records and arrays; iterated component associations with a choice list or `for ... of` |
-| Contracts | `Pre`, `Post`, `Assert` and `Predicate`, with the aspects that carry them |
-| Iteration | `for ... of` over arrays and containers; user-defined iterators; generalized references and indexing |
-| Statements | `continue`, `goto ... when`, `raise ... with` and `Ada.Exceptions`; extended return statements (`return X : T do ... end return;`) |
-| Generics | defaults for generic formals |
-| Input-output | streams: `'Read`, `'Write`, `Stream_Size`, user streams, `Stream_IO` |
-| Systems | `Volatile` and `Atomic` (RM C.6) |
-| Interfacing | `Interfaces`, `Interfaces.C` and `Interfaces.C.Strings`; `pragma Dynamic_Library` and `pragma Dynamic_Library_Resolver`, which bind a package's imported subprograms and objects at their first use from the shared libraries it names, raising `Program_Error` for a symbol none provides; the units `SDL`, `OpenAL`, `Vulkan`, `OpenGL`, `DirectX`, `Zlib`, `Opus`, `Metal`, `Sockets` and `MP3`, written that way, so `with SDL;` works on any platform |
-
-Note: Tagged types and dispatching are *deliberately* excluded from the subset.
+| Suite | Category | Passed | Completion |
+|:-----:|----------|-------:|-----------:|
+| **A** | Acceptance | `75 / 75` | **100%** ✅ |
+| **B** | Illegality | `1484 / 1484` | **100%** ✅ |
+| **C** | Executable | `2516 / 2516` | **100%** ✅ |
+| **D** | Numerics | `4 / 4` | **100%** ✅ |
+| **E** | Inspection | `11 / 11` | **100%** ✅ |
+| **L** | Post-compilation | `71 / 71` | **100%** ✅ |
+| | **Total** | **`4161 / 4161`** | **100%** ✅ |
 
 ## Benchmarks
 
@@ -223,9 +220,8 @@ lli hello.ll                         # Interpret the IR
 
 ## Debugging
 
-`-g` builds a binary every LLVM tool reads — lldb, lldb-dap — and `-ggdb`
-targets gdb's Ada mode instead; either defaults the build to `-O0` unless
-an explicit `-O` is given.
+Using `-g` builds a binary for LLVM tooling (lldb, lldb-dap) by default; to target gdb use `-ggdb`.
+Note that either defaults the build to `-O0` unless an explicit `-O` level is given.
 
 ```sh
 ./ta -g hello.ada -o hello     # Debug info for lldb, lldb-dap, any LLVM tool
@@ -278,13 +274,14 @@ $1 = (depth => 3, label => "climb")
 
 ## Tests
 
-The ACATS conformance tests are in `tests.zip` - `test.sh` conducts the testing using multi-threading when possible.
+The ACATS conformance tests (1.11 and 4.2A) are in `tests.zip` - `test.sh` conducts the testing using multi-threading when possible.
 
 ```sh
-bash test.sh                # All tests: ACATS, extensions, projects, bonus, debug, reproducers, fuzz
+bash test.sh                # All tests: ACATS 1.11 and 4.2A, extensions, projects, bonus, debug, reproducers, fuzz
 bash test.sh run c          # One class
 bash test.sh run c45        # One group
 bash test.sh check          # Run, then diff against the baseline
+bash test.sh acats42 c3     # ACATS 4.2A, one group
 bash test.sh bonus          # Post Ada 83 features
 bash test.sh repro          # Reproducers, managed by the headers in each file
 bash test.sh fuzz           # Generated feature-based tests
@@ -295,8 +292,8 @@ bash test.sh help           # Command help
 
 ## Release Workflow
 
-1. Update `turboada.c` with `TURBOADA_VERSION_MINOR` or `TURBOADA_VERSION_MAJOR` through a normal PR and merge to main.
+1. Update `turboada.h` with `TURBOADA_VERSION_MINOR` or `TURBOADA_VERSION_MAJOR` through a normal PR and merge to main.
 2. Update git with `git tag v1.0 && git push origin v1.0`
-3. Allow `release.yml` to verify the tag, build and packages all platforms and publishes.
+3. Allow `release.yml` to verify the tag and that CI passed on `main` for that commit, build and package every host of `release-targets.tsv`, and publish.
 
 The tag refuses to publish unless the tag matches `TURBOADA_VERSION_*` and no release exists under that tag. A tag on an unmerged branch, or one that conflicting with `TURBOADA_VERSION_*`, publishes nothing.

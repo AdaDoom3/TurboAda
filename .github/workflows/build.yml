@@ -1,12 +1,12 @@
-name: build
+name: Build
 
 on:
   workflow_call:
     inputs:
-      platform:
-        description: linux, macos or windows
-        required: true
-        type: string
+      suite:
+        description: Also run every suite against each package that runs where it is built, the cross scenarios of the targets table, and an ACATS chapter under emulation
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,45 +16,193 @@ defaults:
     shell: bash
 
 jobs:
-  build:
-    name: build + suite
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-latest","macos":"macos-latest","windows":"windows-latest"}')[inputs.platform] }}
-    timeout-minutes: 120
-    env:
-      CI_PLATFORM: ${{ inputs.platform }}
+  targets:
+    name: read the targets table
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.read.outputs.matrix }}
+      scenarios: ${{ steps.read.outputs.scenarios }}
+      cross-acats: ${{ steps.read.outputs.cross-acats }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+
+      - id: read
+        run: |
+          matrix=$(bash .github/targets.sh matrix)
+          scenarios=$(bash .github/targets.sh scenarios)
+          cross=$(bash .github/targets.sh cross-acats)
+          [[ -n $matrix && -n $scenarios && -n $cross ]] ||
+            { echo "::error::the targets table gave no matrix, no scenarios or no cross targets"; exit 1; }
+          {
+            echo "matrix=$matrix"
+            echo "scenarios=$(tr '\n' ' ' <<< "$scenarios")"
+            echo "cross-acats=$(tr '\n' ' ' <<< "$cross")"
+          } >> "$GITHUB_OUTPUT"
+
+  package:
+    name: ${{ matrix.package }} (${{ matrix.proof }})
+    needs: targets
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.suite && 180 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    env:
+      CI_PLATFORM: ${{ matrix.package }}
+      ADA83: builds/bin-${{ matrix.package }}/ta
+    steps:
+      - uses: actions/checkout@v7
 
       - name: toolchain
         uses: ./.github/actions/toolchain
         with:
-          platform: ${{ inputs.platform }}
+          platform: ${{ matrix.host }}
+          machine: ${{ matrix.machine }}
+          zig: ${{ matrix.zig }}
 
-      - name: build compiler
-        if: inputs.platform != 'windows'
-        run: make ta
+      - name: package
+        if: matrix.host != 'windows'
+        env:
+          ADA83: ''
+        run: ${{ matrix.command }}
 
-      - name: build compiler
-        if: inputs.platform == 'windows'
+      - name: package
+        if: matrix.host == 'windows'
         shell: cmd
-        run: make.bat
+        env:
+          ADA83: ''
+        run: ${{ matrix.command }}
 
-      - name: run suite
-        if: inputs.platform != 'windows'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.package }}
+          path: builds/bin-${{ matrix.package }}.zip
+          if-no-files-found: error
+
+      - if: matrix.vsix
+        uses: actions/upload-artifact@v7
+        with:
+          name: vsix
+          path: ${{ matrix.vsix }}
+          if-no-files-found: error
+
+      - name: every suite, on the packaged compiler
+        if: inputs.suite && matrix.suite && matrix.host != 'windows'
         run: bash test.sh ci
 
-      - name: run suite
-        if: inputs.platform == 'windows'
+      - name: every suite, on the packaged compiler
+        if: inputs.suite && matrix.suite && matrix.host == 'windows'
         shell: msys2 {0}
         run: bash test.sh ci
 
-      - name: upload results on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
+      - name: collect the conformance summary
+        if: ${{ !cancelled() && inputs.suite && matrix.suite }}
+        run: |
+          mkdir -p conformance
+          for summary in test_results/*/summary.md; do
+            [[ -f $summary ]] || continue
+            cp "$summary" "conformance/conformance-${{ matrix.package }}.md"
+            cp "${summary%/*}/results.tsv" "conformance/results-${{ matrix.package }}.tsv"
+          done
+
+      - name: upload the conformance summary
+        if: ${{ !cancelled() && inputs.suite && matrix.suite }}
+        uses: actions/upload-artifact@v7
         with:
-          name: results-${{ inputs.platform }}
+          name: conformance-${{ matrix.package }}
+          path: conformance
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: upload the suite's logs
+        if: failure() && inputs.suite && matrix.suite
+        uses: actions/upload-artifact@v7
+        with:
+          name: results-${{ matrix.package }}
           path: |
             test_results/*/results.tsv
+            test_results/*/summary.tsv
+            test_results/*/test_summary.txt
+            test_results/*/logs/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+  emulated:
+    name: windows-x86_64 on windows-11-arm
+    needs: package
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-windows-x86_64
+          path: builds
+
+      - name: prove the x86-64 package under emulation
+        run: |
+          version=$(bash .github/version.sh)
+          mkdir proof
+          cd proof
+          unzip -q ../builds/bin-windows-x86_64.zip
+          answer=$(./ta.exe --version | tr -d '\r' | head -1)
+          [[ $answer == "ta $version" ]] ||
+            { echo "::error::the package answered '$answer', not 'ta $version'"; exit 1; }
+          printf '%s\n' 'with Text_IO;' 'procedure Hello is' 'begin' \
+            '  Text_IO.Put_Line ("ta runs under emulation");' 'end Hello;' > hello.adb
+          ./ta.exe hello.adb -o hello
+          [[ $(./hello.exe | tr -d '\r') == 'ta runs under emulation' ]] ||
+            { echo "::error::the program the package built did not run"; exit 1; }
+          echo "bin-windows-x86_64.zip builds and runs a program on Windows on ARM under emulation." >> "$GITHUB_STEP_SUMMARY"
+
+  cross:
+    name: the cross targets of the targets table
+    if: inputs.suite
+    needs: targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CI_PLATFORM: cross
+      SCENARIOS: ${{ needs.targets.outputs.scenarios }}
+      CROSS_ACATS: ${{ needs.targets.outputs.cross-acats }}
+      CROSS_SLICE: c3
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: toolchain
+        uses: ./.github/actions/toolchain
+        with:
+          platform: linux
+          zig: true
+          emulation: true
+
+      - name: build compiler
+        run: make ta
+
+      - name: the scenario of every cross target
+        run: |
+          read -ra scenarios <<< "$SCENARIOS"
+          ((${#scenarios[@]})) ||
+            { echo "::error::the targets table named no cross scenario; this step runs them, not every suite"; exit 1; }
+          bash test.sh ci "${scenarios[@]}"
+
+      - name: ACATS ${{ env.CROSS_SLICE }} under emulation
+        if: ${{ !cancelled() }}
+        run: |
+          for target in $CROSS_ACATS; do
+            bash test.sh ci --target "$target" "$CROSS_SLICE"
+          done
+
+      - name: upload the cross results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: results-cross
+          path: |
+            test_results/*/results.tsv
+            test_results/*/summary.tsv
             test_results/*/test_summary.txt
             test_results/*/logs/**
           if-no-files-found: ignore

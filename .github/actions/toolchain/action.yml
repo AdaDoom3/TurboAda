@@ -1,50 +1,105 @@
 name: toolchain
-description: The compiler's toolchain and the suite's tools for one platform
+description: The compiler's toolchain and the suites' tools for one host, each network install tried up to three times
 
 inputs:
   platform:
-    description: linux, macos or windows
+    description: The host, linux, macos or windows
     required: true
-
-outputs:
-  mingw:
-    description: The MINGW64 bin directory ta links with on Windows
-    value: ${{ steps.msys2.outputs.msys2-location }}\mingw64\bin
+  machine:
+    description: The machine of a windows host, x86_64 or aarch64, which chooses the MSYS2 environment
+    default: x86_64
+  zig:
+    description: true to install the Zig the makefile names, which links for other systems
+    default: 'false'
+  emulation:
+    description: true to install what the cross scenarios of the targets table link and run with on a linux host - clang, lld, qemu-user, and the GNU cross toolchains of the two targets Zig does not link (sparc64, m68k)
+    default: 'false'
 
 runs:
   using: composite
   steps:
     - if: inputs.platform == 'linux'
       shell: bash
+      env:
+        EMULATION: ${{ inputs.emulation }}
       run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends llvm
-        for tool in lli llvm-link; do
-          command -v "$tool" >/dev/null && continue
-          found=$(find /usr/lib/llvm-*/bin /usr/bin -maxdepth 1 -name "$tool-*" 2>/dev/null | sort -V | tail -1)
-          [[ -n $found ]] && sudo ln -sf "$found" "/usr/local/bin/$tool"
-        done
-        command -v lli && command -v llvm-link
+        packages=(llvm gdb)
+        [[ $EMULATION != true ]] || packages+=(clang lld qemu-user
+                                               gcc-sparc64-linux-gnu libc6-dev-sparc64-cross
+                                               gcc-m68k-linux-gnu libc6-dev-m68k-cross)
+        bash "$GITHUB_ACTION_PATH/attempt" sudo apt-get update -qq
+        bash "$GITHUB_ACTION_PATH/attempt" sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        lli=$(find /usr/lib/llvm-*/bin -maxdepth 1 -name lli | sort -V | tail -1)
+        [[ -n $lli ]] || { echo "::error::the llvm package installed no lli"; exit 1; }
+        dirname "$lli" >> "$GITHUB_PATH"
 
     - if: inputs.platform == 'macos'
       shell: bash
       run: |
-        brew install llvm coreutils bash
+        bash "$GITHUB_ACTION_PATH/attempt" brew install llvm coreutils bash
         echo "$(brew --prefix)/bin"      >> "$GITHUB_PATH"
         echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
 
     - if: inputs.platform == 'windows'
-      id: msys2
+      id: msys2-packages
+      shell: bash
+      env:
+        MACHINE: ${{ inputs.machine }}
+      run: |
+        case $MACHINE in
+          x86_64)  msystem=MINGW64    prefix=mingw-w64-x86_64        root=/mingw64    debugger=gdb ;;
+          aarch64) msystem=CLANGARM64 prefix=mingw-w64-clang-aarch64 root=/clangarm64 debugger=lldb ;;
+          *) echo "::error::no MSYS2 environment is named for a windows host on $MACHINE"; exit 1 ;;
+        esac
+        packages=($prefix-llvm $prefix-clang $prefix-lld $prefix-$debugger $prefix-python
+                  base-devel unzip zip)
+        {
+          echo "list=${packages[*]}"
+          echo "msystem=$msystem"
+          echo "root=$root"
+        } >> "$GITHUB_OUTPUT"
+
+    - if: inputs.platform == 'windows'
+      id: msys2-first
+      continue-on-error: true
       uses: msys2/setup-msys2@v2
       with:
-        msystem: MINGW64
+        msystem: ${{ steps.msys2-packages.outputs.msystem }}
         release: false
         update: true
-        install: >-
-          mingw-w64-x86_64-llvm
-          mingw-w64-x86_64-clang
-          mingw-w64-x86_64-lld
-          mingw-w64-x86_64-python
-          base-devel
-          unzip
-          zip
+        install: ${{ steps.msys2-packages.outputs.list }}
+
+    - if: steps.msys2-first.outcome == 'failure'
+      id: msys2-second
+      continue-on-error: true
+      uses: msys2/setup-msys2@v2
+      with:
+        msystem: ${{ steps.msys2-packages.outputs.msystem }}
+        release: false
+        update: true
+        install: ${{ steps.msys2-packages.outputs.list }}
+
+    - if: steps.msys2-second.outcome == 'failure'
+      uses: msys2/setup-msys2@v2
+      with:
+        msystem: ${{ steps.msys2-packages.outputs.msystem }}
+        release: false
+        update: true
+        install: ${{ steps.msys2-packages.outputs.list }}
+
+    - if: inputs.platform == 'windows'
+      shell: msys2 {0}
+      run: cygpath -w ${{ steps.msys2-packages.outputs.root }}/bin >> "$GITHUB_PATH"
+
+    - if: inputs.zig == 'true'
+      id: zig
+      shell: bash
+      run: |
+        version=$(sed -n 's/^ZIG_VERSION *= *//p' makefile)
+        [[ -n $version ]] || { echo "::error file=makefile::the makefile names no ZIG_VERSION"; exit 1; }
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - if: inputs.zig == 'true'
+      uses: mlugg/setup-zig@v2
+      with:
+        version: ${{ steps.zig.outputs.version }}

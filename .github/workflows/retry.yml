@@ -1,0 +1,79 @@
+name: Retry
+
+on:
+  workflow_run:
+    workflows: [CI, Release, Benchmark]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+concurrency:
+  group: retry-${{ github.event.workflow_run.id }}
+
+jobs:
+  retry:
+    name: retry what the machine failed
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RETRIES: 3
+      RUN: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      EVENT: ${{ github.event.workflow_run.event }}
+      MACHINE_FAILURE: >-
+        lost communication with the server|received a shutdown signal|was not
+        acquired by runner|request to deprovision|encountered an error while
+        running your job|stopped hearing from
+    steps:
+      - name: re-run the failed jobs when every failure is the machine's
+        run: |
+          report() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+
+          if ((ATTEMPT > RETRIES)); then
+            report "Run $RUN failed on attempt $ATTEMPT: its $RETRIES automatic retries are spent."
+            exit 0
+          fi
+
+          newest=$(gh api -X GET "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs" \
+                     -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 --jq '.workflow_runs[0].id')
+          if [[ $newest != "$RUN" ]]; then
+            report "Run $RUN was superseded by run $newest on $BRANCH: not retried."
+            exit 0
+          fi
+
+          failures=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+                       --jq '.jobs[] | select(.conclusion == "failure")
+                             | [.id, .name, (.steps // [] | length),
+                                ([.steps // [] | .[] | select(.conclusion == "failure") | .name] | join(", "))]
+                             | @tsv')
+          machine=()
+          while IFS=$'\t' read -r job name steps failed; do
+            [[ -n $job ]] || continue
+            if ((steps == 0)) || [[ $failed == 'Set up job' ]]; then
+              machine+=("$name")
+              continue
+            fi
+            if [[ -z $failed ]]; then
+              notes=$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')
+              if grep -Eqi "$MACHINE_FAILURE" <<< "$notes"; then
+                machine+=("$name")
+                continue
+              fi
+            fi
+            report "Run $RUN: $name ${failed:+failed in $failed}${failed:-stopped with no failed step and no sign of a lost machine}, which is not the machine's doing: not retried."
+            exit 0
+          done <<< "$failures"
+
+          if ((${#machine[@]} == 0)); then
+            report "Run $RUN has no failed job to judge: not retried."
+            exit 0
+          fi
+          report "Run $RUN attempt $ATTEMPT lost its machine in: $(IFS=,; echo "${machine[*]}"); retry $ATTEMPT of $RETRIES."
+          gh run rerun "$RUN" --failed

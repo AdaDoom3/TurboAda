@@ -7,7 +7,13 @@
 - [1. Introduction](#1-introduction)
 
   - [1.1 Scope of the Standard](#11-scope-of-the-standard)
-  - [1.2 Design Goals and Sources](#13-design-goals-and-sources)
+    - [1.1.1 Language Modes](#111-language-modes)
+    - [1.1.2 Relaxations of the Default Mode](#112-relaxations-of-the-default-mode)
+  - [1.2 Structure of the Standard](#12-structure-of-the-standard)
+  - [1.3 Design Goals and Sources](#13-design-goals-and-sources)
+  - [1.4 Language Summary](#14-language-summary)
+  - [1.5 Method of Description and Syntax Notation](#15-method-of-description-and-syntax-notation)
+  - [1.6 Classification of Errors](#16-classification-of-errors)
 - [2. Lexical Elements](#2-lexical-elements)
 
   - [2.1 Character Set](#21-character-set)
@@ -56,7 +62,16 @@
   - [3.8 Access Types](#38-access-types)
     - [3.8.1 Incomplete Type Declarations](#381-incomplete-type-declarations)
     - [3.8.2 Operations of Access Types](#382-operations-of-access-types)
+    - [3.8.3 Accessibility Checks](#383-accessibility-checks)
   - [3.9 Declarative Parts](#39-declarative-parts)
+  - [3.10 Tagged Types and Type Extensions](#310-tagged-types-and-type-extensions)
+    - [3.10.1 Type Extensions](#3101-type-extensions)
+    - [3.10.2 Class-Wide Types](#3102-class-wide-types)
+    - [3.10.3 Dispatching Operations](#3103-dispatching-operations)
+    - [3.10.4 Abstract Types and Subprograms](#3104-abstract-types-and-subprograms)
+    - [3.10.5 Interface Types](#3105-interface-types)
+    - [3.10.6 The Package Ada.Tags](#3106-the-package-adatags)
+    - [3.10.7 Representation of Tagged Types](#3107-representation-of-tagged-types)
 - [4. Names and Expressions](#4-names-and-expressions)
 
   - [4.1 Names](#41-names)
@@ -68,6 +83,7 @@
   - [4.3 Aggregates](#43-aggregates)
     - [4.3.1 Record Aggregates](#431-record-aggregates)
     - [4.3.2 Array Aggregates](#432-array-aggregates)
+    - [4.3.3 Extension Aggregates](#433-extension-aggregates)
   - [4.4 Expressions](#44-expressions)
   - [4.5 Operators and Expression Evaluation](#45-operators-and-expression-evaluation)
     - [4.5.1 Logical Operators and Short-circuit Control Forms](#451-logical-operators-and-short-circuit-control-forms)
@@ -107,6 +123,7 @@
   - [6.5 Function Subprograms](#65-function-subprograms)
   - [6.6 Parameter and Result Type Profile - Overloading of Subprograms](#66-parameter-and-result-type-profile---overloading-of-subprograms)
   - [6.7 Overloading of Operators](#67-overloading-of-operators)
+  - [6.8 Preconditions and Postconditions](#68-preconditions-and-postconditions)
 - [7. Packages](#7-packages)
 
   - [7.1 Package Structure](#71-package-structure)
@@ -117,8 +134,10 @@
     - [7.4.2 Operations of a Private Type](#742-operations-of-a-private-type)
     - [7.4.3 Deferred Constants](#743-deferred-constants)
     - [7.4.4 Limited Types](#744-limited-types)
+    - [7.4.5 Type Invariants](#745-type-invariants)
   - [7.5 Example of a Table Management Package](#75-example-of-a-table-management-package)
   - [7.6 Example of a Text Handling Package](#76-example-of-a-text-handling-package)
+  - [7.7 Controlled Types](#77-controlled-types)
 - [8. Visibility Rules](#8-visibility-rules)
 
   - [8.1 Declarative Region](#81-declarative-region)
@@ -146,6 +165,7 @@
   - [9.10 Abort Statements](#910-abort-statements)
   - [9.11 Shared Variables](#911-shared-variables)
   - [9.12 Example of Tasking](#912-example-of-tasking)
+  - [9.13 Synchronized Interfaces](#913-synchronized-interfaces)
 - [10. Program Structure and Compilation
   Issues](#10-program-structure-and-compilation-issues)
 
@@ -203,6 +223,8 @@
   - [13.10 Unchecked Programming](#1310-unchecked-programming)
     - [13.10.1 Unchecked Storage Deallocation](#13101-unchecked-storage-deallocation)
     - [13.10.2 Unchecked Type Conversions](#13102-unchecked-type-conversions)
+    - [13.10.3 Default Storage Pools](#13103-default-storage-pools)
+  - [13.11 Freezing Rules](#1311-freezing-rules)
 - [14. Input-Output](#14-input-output)
 
   - [14.1 External Files and File Objects](#141-external-files-and-file-objects)
@@ -265,7 +287,163 @@
 
 ## 1. Introduction
 
-### 1.1 Structure of the Standard
+### 1.1 Scope of the Standard
+
+This manual describes the Ada programming language as the TurboAda compiler
+accepts it. Its text is that of the 1983 reference manual, ANSI/MIL-STD-1815A,
+which remains the definition of every construct that standard contains. The
+language has since been revised four times, and the compiler implements most of
+what the revisions added, up to ISO/IEC 8652:2023: tagged types and interfaces,
+protected types, child units, access-to-subprogram types, aspects and contracts,
+the later forms of expressions, statements and generic formal parameters, and
+the predefined library that came with them. Each such addition is described
+where the 1983 structure places its subject, in a paragraph headed
+**Extension** that states the syntax and the rules as the compiler applies
+them and cites the clause of the later standard it follows. Where the compiler
+departs from that standard, the paragraph says what the compiler does.
+
+The compiler does not claim every part of ISO/IEC 8652:2023. Appendix
+[F](#f-implementation-dependent-characteristics) lists the specialized needs
+annexes it provides, in whole or in part, and those it does not.
+
+#### 1.1.1 Language Modes
+
+The compiler accepts one of three languages, chosen for a whole compilation by
+an option of the command line (see Appendix
+[F](#f-implementation-dependent-characteristics)).
+
+- The *default mode* is used when neither option below is given. It admits
+  every construct this manual describes, and it relaxes a number of legality
+  rules of the later standard, listed in section
+  [1.1.2](#112-relaxations-of-the-default-mode).
+
+- The *original mode*, selected by `-ada83`, admits the language of
+  ANSI/MIL-STD-1815A and nothing else. Every construct described in an
+  **Extension** paragraph is refused, with a message of the form "*construct*
+  is not allowed in strict mode", and the words reserved only by the later
+  standards (such as `tagged`, `protected`, `abstract`, `interface` and
+  `overriding`) are ordinary identifiers. The heading of each **Extension**
+  paragraph says "off under `-ada83`" for this reason. A few additions do not
+  disturb any program of the original language and are kept in this mode; the
+  heading of their paragraph says so.
+
+- The *strict mode*, selected by `-ada22`, admits every construct this manual
+  describes and holds the rules of ISO/IEC 8652:2023 as that standard states
+  them. A relaxation of the default mode is then an error. Where an
+  **Extension** paragraph behaves differently under `-ada22`, its heading or
+  its text says how.
+
+The policy that separates the default mode from the strict mode is this. A
+legality rule whose only purpose is to restrict what may be written, and that
+a sensible extension of the language can lift without changing the meaning of
+any program the rule accepts, is enforced only under `-ada22`. A rule that
+guards against code that is unsafe or has no meaning — a dangling reference, a
+call of a subprogram that has no body, an object of an abstract type, a
+violation of a type's privacy — is enforced in every mode. A program that is
+legal under `-ada22` is therefore legal in the default mode and means the same
+there.
+
+The units of the predefined library are compiled in the default mode whatever
+option is given: an option selects the language of the program, not of the
+library the compiler supplies.
+
+A diagnostic never names a language or an edition of the standard. A construct
+that the chosen mode does not admit "is not allowed in strict mode", whichever
+of the two restricting options made it so.
+
+**Example:**
+
+```ada
+use Text_IO;                        --  no with clause names Text_IO
+procedure Greet is
+  type Shape is tagged null record; --  a tagged type
+  Unit : Shape;
+begin
+  Put_Line (if Unit = Unit then "Hello" else "?");
+end Greet;
+```
+
+In the default mode this unit is legal: the use clause stands for a with clause
+as well (see [10.1.1](#1011-context-clauses---with-clauses)). Under `-ada22`
+the use clause is rejected, because `Text_IO` "is not named by a with clause of
+this context clause", and the tagged type is accepted. Under `-ada83` both are
+rejected: the use clause for the same reason, and the declaration of `Shape`
+because "a tagged type is not allowed in strict mode".
+
+#### 1.1.2 Relaxations of the Default Mode
+
+The table below lists the rules of ISO/IEC 8652:2023 that the default mode
+relaxes. Each is enforced under `-ada22` unless the table says otherwise. The
+original mode has the rules of its own standard: a relaxation that concerns a construct of the original
+language is off under `-ada83` as well, unless the table says otherwise, and
+one that concerns a later construct does not arise there.
+
+| What the default mode accepts | Under `-ada22` | See |
+|---|---|---|
+| A use clause of a context clause that names a library package no with clause mentions; it stands for the with clause as well. | The package "is not named by a with clause of this context clause". | [10.1.1](#1011-context-clauses---with-clauses) |
+| A use all clause, which publishes the visible declarations of a package through another. | "a use all clause is not allowed in strict mode". | [8.4](#84-use-clauses) |
+| A simple name that denotes one of the additions to the package STANDARD (`Tag`, `Task_Id`, `Assert` and the others) where no other declaration of the identifier is visible. | The simple name is undefined; the addition is named by selection or through its library package. | [8.6](#86-the-package-standard) |
+| Handlers for both NUMERIC_ERROR and CONSTRAINT_ERROR in one exception part. Also accepted under `-ada83`, where the two are distinct exceptions. | NUMERIC_ERROR renames CONSTRAINT_ERROR, so the exception "already has a handler in this frame". | [11.1](#111-exception-declarations) |
+| A condition that overload resolution can read with BOOLEAN and with another boolean type; BOOLEAN is taken. | The condition is ambiguous. | [5.3](#53-if-statements) |
+| A case statement or case expression that selects on a value that is not discrete, or on a list of expressions. | The construct "is not allowed in strict mode". | [5.4](#54-case-statements) |
+| A prefixed call `Object.Operation (...)` whose prefix is not of a tagged type. | The prefix must be of a tagged type. | [4.1.3](#413-selected-components) |
+| `S'Definite` for a subtype S that is not a generic formal type. | "the prefix of 'Definite denotes a formal private type or a formal derived type". | [12.1.2](#1212-generic-formal-types) |
+| A mode written before the access definition of an access parameter. | "an access parameter has no mode". | [6.2](#62-formal-parameter-modes) |
+| An access parameter of an entry. | "an entry may not have an access parameter". | [9.5](#95-entries-entry-calls-and-accept-statements) |
+| A return statement of a function with a limited result type whose expression names an existing object. | The result must be an aggregate or a function call. | [6.5](#65-function-subprograms) |
+| A reference to a stream attribute of a limited type where the attribute is not available: the default implementation is used. | "'Write is not available for 'T' here", and a limited extension that must specify its own attribute is told so. | [14](#14-input-output) |
+| A representation pragma for a subprogram that a call, or a reference to a stream attribute it specifies, has already frozen: the call does not freeze it. | The representation "is already forced by an earlier call of it". | [13.11](#1311-freezing-rules) |
+| An uninitialized allocator for a designated access type that states a constraint. | The allocator "takes no constraint". | [4.8](#48-allocators) |
+| A package body for a library package whose declaration does not require one. Also accepted under `-ada83`, whose standard allows it. | The package "does not require a body, so none may be given". | [7.3](#73-package-bodies) |
+| A library unit renaming declaration that renames a package nested in a library unit. | The renamed entity must be a library unit. | [10.1](#101-compilation-units---library-units) |
+| A type derived from a tagged type with no record extension part; `with null record` is understood. | "a type derived from the tagged type ... needs a record extension part". | [3.10.1](#3101-type-extensions) |
+| A type extension declared in the body of a generic unit that descends from a formal type of the unit; the body of each instance is checked for the operations and the limitedness its actual brings. | The type "is declared in the body of a generic unit, so it cannot descend from the formal type". | [3.10.1](#3101-type-extensions) |
+| `X'Tag` where `X` is an object of a specific tagged type; the result is the tag of that type. | The prefix must be a subtype of a tagged type or an object of a class-wide type. | [3.10.6](#3106-the-package-adatags) |
+| A membership test whose tested type is tagged and whose operand is of a specific type that is an ancestor of it; the object is of the ancestor type, so the test yields FALSE. | The operand must be of a type convertible to the tested type. | [4.5.2](#452-relational-operators-and-membership-tests) |
+| A dispatching operation whose profile names a subtype of its tagged type that does not statically match the first subtype. | The subtypes must statically match. | [3.10.3](#3103-dispatching-operations) |
+| An overriding subprogram whose profile is mode conformant, but not subtype conformant, with the subprogram it overrides. | The two must be subtype conformant. | [3.10.3](#3103-dispatching-operations) |
+| A default expression of a controlling parameter that is statically tagged. | The default must be tag indeterminate. | [3.10.3](#3103-dispatching-operations) |
+| An abstract primitive subprogram declared in the private part for a type declared in the visible part. | Rejected: a type derived elsewhere could not override it. | [3.10.4](#3104-abstract-types-and-subprograms) |
+| An assignment whose target is of an abstract type. | Rejected. | [3.10.4](#3104-abstract-types-and-subprograms) |
+| An operation overridden in a private part is inherited, as overridden, by a type derived where the private part is not visible. | The type inherits the operation as its view of the parent has it; if that is abstract, the type must override it. | [3.10.4](#3104-abstract-types-and-subprograms) |
+| A specific precondition or postcondition on an abstract subprogram. | Only a class-wide contract applies to an abstract subprogram. | [6.8](#68-preconditions-and-postconditions) |
+| An unconstrained array type, or a type with discriminants that have no defaults, as the actual for a formal private type without a discriminant part, where the unit uses the formal type only where no constraint is required. Also so under `-ada83`, whose rule this is. | Rejected: the formal type is definite, so its actual is too. | [12.3.2](#1232-matching-rules-for-formal-private-types) |
+| An actual for a formal derived type that is not statically compatible with a constrained ancestor subtype; the instance works on the actual subtype. | Rejected. | [12.3.2](#1232-matching-rules-for-formal-private-types) |
+| A variable of any type of the class of `T` as the actual for a generic formal object of mode in out of the type `T'Class`. | The actual "must be of the type 'T'CLASS' itself". | [12.3.1](#1231-matching-rules-for-formal-objects) |
+| `'Access` of the null procedure a generic formal procedure defaulted to, or of a renaming of it. | `'Access` "may not designate" it: it has the Intrinsic convention. | [12.1.3](#1213-generic-formal-subprograms) |
+| An index subtype, component subtype or designated subtype written with a constraint in a generic formal array or access type, and an actual that matches a formal array type without its constituents matching statically. | Rejected. | [12.1.2](#1212-generic-formal-types), [12.3.4](#1234-matching-rules-for-formal-array-types) |
+| A body in a declarative part does not freeze the entities declared before it. | Every body freezes what precedes it. | [13.11](#1311-freezing-rules) |
+| A pragma Convention naming a convention the compiler does not know, and a pragma Suppress naming a check it does not know, are ignored with a warning. Also so under `-ada83`. | Each is an error. | [13.9](#139-interface-to-other-languages), [11.7](#117-suppressing-checks) |
+| Pragma Attach_Handler or Interrupt_Handler for a protected unit that is not declared at the library level. | Rejected. | [13.5.1](#1351-interrupts) |
+| A view conversion between two array types whose component type has a tagged or a private part, where the two types have the same component subtype. | Rejected: the layout such a part is given is not open to view there. | [4.6](#46-type-conversions) |
+| An equality or inequality of access values where one operand is of an anonymous access type and the designated subtypes, elementary or array subtypes, do not statically match. | Rejected: the operands must designate one subtype. | [4.5.2](#452-relational-operators-and-membership-tests) |
+| The return object of an extended return statement declared with a subtype that is not statically compatible with the result subtype; it is checked against the result subtype when it is returned. | The two subtypes must be statically compatible. | [6.5](#65-function-subprograms) |
+| An object renaming whose renamed name is, or reaches through, a conversion of an untagged type; the conversion names the object it converts. | Rejected: only a conversion between tagged types names an object, so the renamed name delivers a value. | [8.5](#85-renaming-declarations) |
+| A call that dispatches whose controlling parameter or result is of an incomplete view. | The call "dispatches, and the parameter it dispatches on is the incomplete view". | [3.8.1](#381-incomplete-type-declarations) |
+| A statement that is not a null statement in the elaboration of a unit that pragma Pure or Preelaborate applies to, and a variable declaration in a pure one. | The unit's "elaboration runs no statement but a null statement", and a pure unit "declares no variable outside a subprogram or a concurrent unit". | [10.5](#105-elaboration-of-library-units) |
+| A call to a function that is not static, a name of an object that is neither a constant nor a static expression, an object whose default initialization is not preelaborable and an extension aggregate whose ancestor's is not, in the elaboration of a unit that pragma Pure or Preelaborate applies to, and a named access type with storage in a pure one. | The unit's elaboration "calls no function but a static one", "reads no object that a static expression does not name", "initializes no object by default whose type has no preelaborable initialization" and "takes no ancestor whose type has no preelaborable initialization"; a pure unit "declares no named access type with storage outside a subprogram or a concurrent unit". | [10.5](#105-elaboration-of-library-units) |
+| Pragma Pure, Preelaborate or Elaborate_Body after another declaration of its library unit, in that unit's private part or body, or in a generic formal part, and pragma Inline in a generic formal part. | The pragma "applies to a library unit, so it stands before every other declaration of that unit, or after the unit and names it"; in a formal part it "applies to a program unit, and a generic formal part declares none". | [10.5](#105-elaboration-of-library-units) |
+| Pragma Pure, Preelaborate or Elaborate_Body written after one library item and naming another unit of the same compilation. | The pragma "stands after the library item of" that unit, "so it applies to that unit and names no other". | [10.5](#105-elaboration-of-library-units) |
+| A subprogram declared in the private part of a package with a parameter or result of an incomplete type declared there and completed in the package body. | The type "has no full declaration in this private part". | [3.8.1](#381-incomplete-type-declarations) |
+| Two declarations with the same parameter and result type profile in the visible part of an instance, where one actual stands for two formal types; a call that could mean either is ambiguous. | The name "is declared twice with the same parameter and result type profile". | [8.3](#83-visibility) |
+| A subunit whose context clause names a child of its parent where the parent's body declares that name as well; the body's declaration is the one the subunit sees. | The name "is declared in the body of" the parent, "so this subunit cannot also see the child unit a WITH clause names here". | [10.2](#102-subunits-of-compilation-units) |
+| A formal parameter of a type that is passed by reference is an aliased view, so `X'Access` of it is allowed. | Only a formal parameter of a tagged type is an aliased view. | [3.8](#38-access-types) |
+| Within the body of a protected function, the name of a protected procedure or entry of the same unit where no call is written: as the prefix of `'Access`, as a renamed name or as a generic actual. | "a protected function may not name the protected procedure ... of the same object; the function holds only a read lock". | [9.5](#95-entries-entry-calls-and-accept-statements) |
+| An entry or protected operation that implements an inherited subprogram whose prefixed view profile is mode conformant, but not subtype conformant, with it. | The two must be subtype conformant. | [9.13](#913-synchronized-interfaces) |
+| A primitive subprogram of a tagged task or protected type that is type conformant with the prefixed view of one of that type's own operations. | Rejected: the type already has that operation. | [9.13](#913-synchronized-interfaces) |
+| The current instance of a limited type, and a discriminant of it, lie in the region of the type's own declaration. | They lie deeper than every master, so a named access type declared outside the type cannot hold them. | [3.8.3](#383-accessibility-checks) |
+| The value of a discriminant that governs a variant part of a record aggregate, where it is not static but its nominal subtype admits only one variant of the part. | Rejected: the value must be given by a static expression. | [4.3.1](#431-record-aggregates) |
+| A static string expression -- a catenation or a qualified expression -- whose length does not fit the subtype it is written for, so that evaluating it raises CONSTRAINT_ERROR. | Rejected: a static expression must deliver a value. | [4.9](#49-static-expressions-and-static-subtypes) |
+| A class-wide contract of a primitive of `T` that calls an operation naming `T` that is not a primitive of it, or that gives a primitive of `T` a value of `T` or `T'Class` that is not a parameter of the subprogram the contract is written on. | Rejected: a descendant would have nothing to take their place. | [6.8](#68-preconditions-and-postconditions) |
+| A return object of an extended return statement declared ALIASED where its type is not immutably limited. | Rejected: the word ALIASED stands there only on an immutably limited type. | [6.5](#65-function-subprograms) |
+| A subtype indication `null or T`, the optional subtype of `T`: an object of it holds a value of `T` or is null, inline. Off under `-ada83` as well. | "an optional subtype is not allowed in strict mode". | [3.3.2](#332-subtype-declarations) |
+| A program that declares and uses PARALLEL as an identifier. The word opens a parallel construct only where a statement may begin and `for`, `do` or a parenthesised chunk specification follows it, so the two readings never meet. | The same: the word is not reserved, in any mode. | [5.5](#55-loop-statements) |
+
+The type `Root_Stream_Type` is the one predefined declaration that differs
+between the two modes: it is limited under `-ada22`, as the standard declares
+it, and nonlimited in the default mode (see [14](#14-input-output)).
+
+### 1.2 Structure of the Standard
 
 This reference manual contains fourteen chapters, three annexes, three
 appendices, and an index.
@@ -288,11 +466,15 @@ standard definition of the Ada programming language:
 
 - Section [1.4](#14-language-summary) Language summary
 
+- Each paragraph headed **Extension**, which describes a construct of a later
+  standard as this implementation provides it, and Appendix
+  [F](#f-implementation-dependent-characteristics)
+
 - The examples, notes, and references given at the end of each section
 
 - Each section whose title starts with the word "Example" or "Examples"
 
-### 1.2 Design Goals and Sources
+### 1.3 Design Goals and Sources
 
 Ada was designed with three overriding concerns: program reliability and
 maintenance, programming as a human activity, and efficiency.
@@ -357,6 +539,187 @@ the language reviews that took place at different stages of this project, and
 the thousands of comments received from fifteen different countries during the
 preliminary stages of the Ada design and during the ANSI canvass, all had a
 significant impact on the standard definition of the language.
+
+### 1.4 Language Summary
+
+An Ada program is composed of one or more program units, which can be compiled
+separately. Program units are subprograms, which define executable algorithms;
+packages, which define collections of entities; task units and protected units,
+which define parallel computations and the data they share; and generic units,
+which define parameterized forms of packages and subprograms. Each unit
+normally consists of a specification, containing what must be visible to other
+units, and a body, containing the implementation, which need not be visible.
+
+A package is the basic unit for defining a collection of logically related
+entities. Portions of a package can be hidden from the user, allowing access
+only to the logical properties expressed by the package specification. Packages
+form a hierarchy: a child unit extends its parent without modifying it, and a
+private child is visible only within that hierarchy.
+
+Every object of the language has a type, which characterizes a set of values
+and a set of applicable operations. The scalar types are the enumeration types
+and the numeric types: integer types, including the modular types, and the
+floating point and fixed point types. Composite types are arrays, whose
+components are all of one type, and records, whose components are named and
+may be of different types. Access types allow the construction of linked
+structures and designate objects, declared or allocated, and subprograms.
+Private types hide the structure of their values outside the package that
+defines them.
+
+A type may be derived from another and inherits its operations. A tagged
+record type may in addition be extended with components when a type is derived
+from it, and each object of such a type carries a tag that identifies its
+type. A value of any type derived from a tagged type T, at any remove, can be
+handled as a value of the class-wide type T'Class, and a call of a primitive
+operation with a class-wide operand runs the operation of the operand's own
+type: the call dispatches. An abstract type has operations without bodies that
+its descendants must supply; an interface type has nothing else, and a type
+may descend from several interfaces. A controlled type gives the program the
+initialization, the copying and the finalization of its objects.
+
+The body of a program unit contains declarations and a sequence of statements.
+Assignment, procedure call, the if, case and loop statements, blocks, the
+return, exit and goto statements have the meaning usual in procedural
+languages; the conditional, case, quantified and declare expressions give
+several of them a form within an expression. Exceptional situations are
+signaled by raising an exception, which a handler at the end of a block or
+body may treat.
+
+A task unit defines a sequence of actions that executes in parallel with
+other tasks. Tasks communicate by rendezvous, when one task calls an entry
+that another accepts, and through protected objects, whose operations have
+exclusive access to the data they protect and whose entries make a caller wait
+until a condition holds. A select statement lets a task wait for one of
+several events, bound a wait by a delay, or abandon a computation when an
+event occurs.
+
+A generic unit is a template for a package or a subprogram, parameterized by
+objects, types, subprograms and packages. An instance is obtained by
+supplying an actual parameter for each formal one.
+
+The properties a program relies on can be stated where they belong.
+Constraints, null exclusions and subtype predicates restrict the values of a
+subtype; preconditions and postconditions state what a subprogram requires
+and ensures; a type invariant states what holds of every value of a private
+type seen from outside its package. Each is checked during execution unless
+the program asks otherwise. Representation clauses and aspects specify the
+mapping between types and the features of an underlying machine, and
+input-output is defined by predefined library packages.
+
+### 1.5 Method of Description and Syntax Notation
+
+The form of each construct is described by syntax rules in a variant of
+Backus-Naur Form, and its meaning by the narrative rules that follow them.
+
+In a syntax rule:
+
+- lower case words, some containing embedded underlines, denote syntactic
+  categories, for example `adding_operator`; whenever such a category is named
+  in the text, the underlines are replaced by spaces;
+
+- words that are reserved words of the language stand for themselves, as do
+  delimiters such as `:=` and `;`;
+
+- square brackets enclose an optional item, so that `return [expression];`
+  describes both `return;` and `return expression;`;
+
+- braces enclose an item that may appear zero or more times, so that
+  `term {adding_operator term}` describes one term, or several separated by
+  adding operators;
+
+- a vertical bar separates alternative items, unless it stands immediately
+  after an opening brace, where it denotes the character itself;
+
+- a category whose name begins with a part naming a kind of entity, as in
+  `type_name` or `task_name`, is the category without that part, here `name`;
+  the part conveys a requirement stated by the narrative rules.
+
+A syntax rule that an **Extension** paragraph gives replaces or adds to the
+rule of the same name in the surrounding section, and applies in the modes
+that admit the extension. Appendix [E](#e-syntax-summary) collects the rules.
+
+The narrative uses the terms *must*, *is not allowed* and *illegal* for the
+rules a compiler enforces, and *is raised* for a check made during
+execution. Each section may end with examples and notes, which are
+informative.
+
+**Example of a syntax rule, and of a construct it describes:**
+
+```ebnf
+if_statement ::=
+    if condition then
+      sequence_of_statements
+   {elsif condition then
+      sequence_of_statements}
+   [else
+      sequence_of_statements]
+    end if;
+```
+
+```ada
+if Count = 0 then
+  Count := 1;
+elsif Count < Limit then
+  Count := Count * 2;
+else
+  Count := Limit;
+end if;
+```
+
+### 1.6 Classification of Errors
+
+The language definition classifies errors into several different categories.
+
+**(a) Errors that must be detected at compilation time by every compiler.**
+These correspond to any violation of a rule given in this manual, other than
+the violations of the next three categories. A rule of this kind is stated
+with the terms *must*, *allowed*, *legal* or *illegal*. A program that
+violates one is illegal, and the compiler reports a diagnostic and produces no
+executable program. Which rules apply depends on the language mode (see
+[1.1.1](#111-language-modes)).
+
+**(b) Errors that must be detected at run time by the execution of the
+program.** The corresponding situations are associated with the names of the
+predefined exceptions. Every check the language requires is made, and the
+exception is raised when it fails, unless the check has been suppressed (see
+[11.7](#117-suppressing-checks)). Where the compiler can tell that an
+exception will certainly be raised, it still compiles the program and gives a
+warning.
+
+**(c) Erroneous execution.** The language rules specify certain rules to be
+obeyed by programs, although there is no requirement on a compiler to detect
+their violation, during compilation or execution. The effect of executing a
+program that violates one is unpredictable. The rules of this kind are stated
+with the word *erroneous*.
+
+**(d) Incorrect order dependences.** Whenever the manual specifies that
+different parts of a construct are evaluated *in some order that is not
+defined by the language*, a program whose effect depends on the order chosen
+is incorrect, and a compiler is not required to detect it.
+
+The later standard adds a fifth category, the *bounded error*: a violation
+that need not be detected, but whose possible effects the language limits to
+a stated set, usually the raising of PROGRAM_ERROR or the continuation of
+execution with a stated result. An **Extension** paragraph that concerns such
+a situation says which of the possible effects this implementation has.
+
+A compilation reads a file one compilation unit at a time. A unit whose
+text cannot be read to its end stops the reading: that unit and every unit
+below it in the file are not compiled, and nothing is written. The units
+read before it are whole, so they are given their meaning and their errors
+of category (a) are reported as usual: a malformed unit does not silence
+the diagnosis of a unit above it.
+
+**Example of an error of category (b) that is reported in advance:**
+
+```ada
+procedure Classify is
+  subtype Digit is Integer range 0 .. 9;
+  D : Digit := 10;      --  legal: CONSTRAINT_ERROR is raised here, and a
+begin                   --  warning says so when the unit is compiled
+  D := D - 1;
+end Classify;
+```
 
 ---
 
@@ -551,6 +914,56 @@ Snobol_4 X1 PageCount Store_Next_Item
 
 > [!NOTE]
 > No space is allowed within an identifier since a space is a separator.
+
+**Letters outside the ISO 646 set**
+
+Outside `-ada83`, an identifier is written over the whole character set and not
+only over the letters and digits of ISO 646, under the general categories
+Unicode 15.1 gives each character, the version
+`Ada.Wide_Characters.Handling` is written over too ([F.7](#f7-the-legacy-library)):
+
+```ebnf
+identifier ::= identifier_start {identifier_start | identifier_extend}
+
+identifier_start ::=
+     letter_uppercase | letter_lowercase | letter_titlecase
+   | letter_modifier | letter_other | number_letter
+
+identifier_extend ::=
+     mark_non_spacing | mark_spacing_combining
+   | number_decimal | punctuation_connector
+```
+
+An identifier holds no two adjacent characters of category
+punctuation_connector and does not end with one; the underline is the
+punctuation_connector of the ISO 646 set, so the older rule that an underline
+separates two letters or digits is this rule read over that set. An identifier
+holds only characters that can stand in normalization form KC, which leaves out
+the compatibility forms — the fullwidth letters, the ordinal indicators, the
+ligatures and the long s among them.
+
+Two identifiers are the same when they hold the same characters after the
+simple case folding of that same version, which folds past ISO 646 as it does
+within it: `Ärger` and
+`ÄRGER` are one identifier, and so are the Cherokee `Ꭰross` and `ꭰross`, whose
+folding runs towards the upper case letter. Folding reaches the name a unit
+carries in its `.ali` file and the name the linker is given, so a unit named by
+such an identifier is named the same way from every compilation that mentions
+it, whatever case each spells it in.
+
+A source file is read as UTF-8 when its characters decode as UTF-8 or it opens
+with a byte order mark, and as Latin-1 otherwise; either way an identifier
+names the same characters, and a character literal and a string literal hold
+the characters, not the bytes.
+
+```ada
+Πλάτων      -- a letter of the Greek script
+Чайковский  -- a letter of the Cyrillic script
+Count٣      -- an Arabic-Indic digit extends the identifier
+```
+
+Under `-ada83` an identifier holds only characters of the ISO 646 set; a
+character outside it is refused where it stands.
 
 ### 2.4 Numeric Literals
 
@@ -1342,6 +1755,169 @@ subtype Male is Person (Sex => M); -- See 3.8
 > [!NOTE]
 > A subtype declaration does not define a new type.
 
+> **Extension — subtype predicates (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A subtype declaration, and a type declaration, may give the subtype a
+> *predicate* by the aspect `Predicate`: a condition in which the name of
+> the subtype stands for the value considered. The values of the subtype
+> are then those values that satisfy its constraint, if any, and for which
+> the condition is TRUE. Whenever a value is converted to the subtype — by
+> an initialization, an assignment, the passing of a parameter, the return
+> of a result, a type conversion or a qualified expression — the predicate
+> is checked, and ASSERTION_ERROR is raised if it does not hold, unless the
+> aspect `Predicate_Failure` names another exception. A membership test in
+> the subtype evaluates the predicate. The full rules, those for static
+> predicates and the spellings `Static_Predicate` and `Dynamic_Predicate`
+> included, are given with the aspect in
+> [13.1](#131-representation-clauses) (ISO/IEC 8652:2023 3.2.4).
+>
+> ```ada
+> package Calendar_Types is
+>   subtype Even is Integer
+>     with Predicate => Even mod 2 = 0;
+>
+>   type Month is range 1 .. 12;
+>   subtype Long_Month is Month
+>     with Predicate => Long_Month in 1 | 3 | 5 | 7 | 8 | 10 | 12;   --  static
+>
+>   function Days (M : Month) return Positive is
+>     (case M is
+>        when Long_Month => 31,       --  a subtype with a static predicate
+>        when 2          => 28,       --  is a choice
+>        when others     => 30);
+>
+>   Half : constant Even := 42;      --  checked: 42 mod 2 = 0
+> end Calendar_Types;
+> ```
+
+> **Extension — optional subtypes (off under `-ada83` and under `-ada22`).**
+>
+> This paragraph describes an extension of the default mode. It belongs to
+> no edition of the standard: it follows the intent of a proposal for a
+> future revision (AI22-0152-1, "Optional objects"), in its non-recursive
+> form only, and both restricting options refuse it with "an optional
+> subtype is not allowed in strict mode".
+>
+> ```ebnf
+> subtype_indication ::= [null or] type_mark [constraint]
+> ```
+>
+> The words `null or` before a type mark `T` denote the *optional subtype*
+> of `T`. They may be written wherever a null exclusion may be: in an object
+> declaration, a component declaration, the component subtype of an array
+> type, a subtype declaration, a parameter of any mode, a function result, a
+> generic formal object and the designated subtype of an access type. Both
+> words are reserved, so no program of the standard changes its meaning. A
+> constraint is not written after `null or T`; a constrained subtype is
+> declared first and named.
+>
+> A value of `null or T` is either a value of `T`, and the optional is then
+> *present*, or *null*. All the optionals of one subtype are of one type,
+> which has the following operations and no others of its own.
+>
+> - *Default initialization.* An object declared without an initial value is
+>   null, and so is a component given no default expression.
+> - *Null.* The literal `null` is a value of every optional subtype.
+> - *A value is an optional.* An expression of the type of `T` is accepted
+>   wherever `null or T` is expected: in an assignment, an initialization, an
+>   actual parameter, a return statement, a component of an aggregate, a
+>   dependent expression of a conditional expression. It is converted to `T`
+>   as an assignment would convert it, so CONSTRAINT_ERROR is raised if it is
+>   outside `T`, and the optional is present.
+> - *Assignment* between optionals copies presence and value. An optional of
+>   one subtype of a type is accepted where an optional of another subtype
+>   of the same type is expected: null stays null, and a value is checked
+>   against the target subtype. The operand is evaluated once.
+> - *Equality.* `X = null` and `X /= null` test presence. The predefined
+>   `=` and `/=` of the optional type hold between two optionals, and between
+>   an optional and a value of `T` on either side: two optionals are equal
+>   when both are null, or both are present with equal values. A null
+>   optional equals no value. The equality of the values is that which a
+>   component of type `T` would have in a record.
+> - *An optional is read as its value* where a value of `T` is required and
+>   an optional is given: as an operand of any other predefined operator, as
+>   the prefix of a selected component, an indexed component or a slice, as
+>   the prefix of an attribute that an access prefix would be dereferenced
+>   for, as an actual parameter for a formal of type `T`, as the operand of a
+>   conversion, as the expression of a case statement or case expression, as
+>   the tested expression of a membership test whose choices are not
+>   optional, and wherever the context expects `T`. The read is checked:
+>   CONSTRAINT_ERROR is raised if the optional is null. The check is an
+>   access check, so `pragma Suppress (Access_Check)` suppresses it (see
+>   [11.7](#117-suppressing-checks)), and reading a null optional is then
+>   erroneous. The check tests presence exactly as `/= null` does, so it is
+>   removed where a test or an assignment of a value, visible in the same
+>   subprogram, already settles it. The value read is a variable when the
+>   optional is: its components may be assigned, and it may be passed to a
+>   formal of mode `in out`.
+> - *Streams.* `'Write` and `'Output` write presence, as a BOOLEAN, and then
+>   the value if there is one; `'Read` and `'Input` read the same.
+> - *Image.* `X'Image`, and `S'Image (X)` for an optional subtype `S`, is
+>   `"null"` for a null optional and the image of the value otherwise; it is
+>   available where the value subtype has `'Image`.
+>
+> An optional object is never constrained to be present or to be null:
+> every variable of the subtype, whether declared, allocated or a
+> component, may be assigned either. A call that could take an optional
+> formal and a formal of type `T` for the same actual is ambiguous, except
+> that `null` selects the optional.
+>
+> *Representation.* The value is held inline, in the object itself; nothing
+> is allocated and no hidden controlled object is involved. An optional of a
+> controlled type holds no object while it is null, adjusts the value it is
+> given and finalizes it when it becomes null.
+>
+> | Value subtype `T` | Presence is held in | `(null or T)'Size` |
+> |---|---|---|
+> | an access subtype that excludes null | the null value of the access type; `null or T` is that access type | `T'Size` |
+> | a discrete subtype whose `'Size` is less than its storage (BOOLEAN, an enumeration type, NATURAL, a range narrower than its type) | a bit that storage does not use | `T'Size + 1`, in no more storage than an object of `T` |
+> | any other subtype | a storage unit ahead of the value | the size of `T`, one storage unit, and what the alignment of `T` requires between them |
+>
+> For example BOOLEAN gives 2 bits, an enumeration type of three literals 3,
+> NATURAL 32, `Integer range 0 .. 150` 16, CHARACTER 16, INTEGER and FLOAT
+> 64, and a record of two INTEGER components 96.
+>
+> *What is not provided.* `null or T` is illegal, in every mode, where `T`
+> is a type that is not yet completely defined — so that no type contains an
+> optional of itself; the recursive, owning form of the proposal is not
+> implemented — a limited, task or protected type, a class-wide type, an
+> interface type, an indefinite subtype (an unconstrained array type, a type
+> whose discriminants have no defaults), a subtype whose size is not known
+> until the program runs, an access subtype that already includes null, and
+> a subtype that is itself optional: optional subtypes do not nest, in an
+> instance as elsewhere. An optional subtype is not the subtype of a
+> discriminant. The attributes `'Move` and `'Swap` of the proposal, and its
+> storage pools for objects, are not implemented.
+>
+> ```ada
+> procedure Census is
+>   subtype Age is Integer range 0 .. 150;
+>   type Person is record
+>     Name  : String (1 .. 8);
+>     Years : null or Age;                    --  null until it is known
+>   end record;
+>
+>   function Next_Year (Years : null or Age) return null or Age is
+>     (if Years = null then null else Years + 1);   --  Years + 1 reads the value
+>
+>   Somebody : Person := (Name => "Somebody", Years => null);
+>   Total    : Integer := 0;
+> begin
+>   Somebody.Years := 41;                     --  a value is an optional
+>   Somebody.Years := Next_Year (Somebody.Years);
+>   if Somebody.Years /= null then
+>     Total := Total + Somebody.Years;        --  no check remains here
+>   end if;
+>   Somebody.Years := null;
+>   Total := Total + Somebody.Years;          --  raises CONSTRAINT_ERROR
+> end Census;
+> ```
+
 #### 3.3.3 Classification of Operations
 
 The set of operations of a type includes the explicitly declared subprograms
@@ -1590,167 +2166,54 @@ type Special_Key is new Key_Manager.Key; -- See 7.4.2
 > derived type declared in the same visible part.
 
 > [!IMPORTANT]
-> **Extension — controlled types (off under `-ada83`).**
+> **Extension — record extensions (off under `-ada83`).**
 >
 > This paragraph describes a language extension. It is admitted by
 > default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
 > compiler is invoked with `-ada83`; a program that relies on it is not a
 > legal Ada 83 program.
 >
-> By default two predefined record types, `CONTROLLED` and
-> `LIMITED_CONTROLLED`, are declared in package STANDARD. They are empty
-> records, neither is a keyword, and a program that declares its own entity
-> called `CONTROLLED` hides the predefined one as it would hide any other
-> predefined name. A derived type definition whose parent is one of them, or
-> is itself controlled, may carry a record extension part:
+> A derived type definition whose parent type is a tagged type may add
+> components to those of the parent, and may name interfaces the derived
+> type implements:
 >
 > ```ebnf
-> derived_type_definition ::= new subtype_indication [record_extension_part]
-> record_extension_part   ::= with record_definition
+> derived_type_definition ::=
+>    [abstract] [limited] new subtype_indication
+>       [[and interface_list] record_extension_part]
+>
+> record_extension_part ::= with record_definition
 > ```
 >
-> The result is an ordinary record type whose components are those of the
-> parent followed by those of the extension; there is no tag, no dispatching,
-> no class-wide type, and `'CLASS` and `'TAG` remain undefined attributes. A
-> record extension part is legal only on a controlled parent, the parent must
-> not have a variant part, and a type declared with a record extension part
-> may declare discriminants of its own only when the parent has no
-> components. A type is *controlled* when it is derived, directly or through
-> intermediate derivations, from `CONTROLLED` or `LIMITED_CONTROLLED`; it
-> *needs finalization* when it is controlled or has a component (or array
-> element, at any depth) whose type does. A type derived from
-> `LIMITED_CONTROLLED` is limited.
+> The rules of this section apply to such a derived type with the changes
+> that section [3.10](#310-tagged-types-and-type-extensions) states: the
+> derived type has the components of its parent followed by its own, it
+> inherits the primitive operations of its parent as derived subprograms,
+> and a call of one of them may be bound during execution by the tag of an
+> operand. The types derived from the predefined types `Controlled` and
+> `Limited_Controlled`, whose objects are initialized, adjusted and
+> finalized by operations the program declares, are described in section
+> [7.7](#77-controlled-types).
 >
-> An aggregate of a type declared with a record extension part may be
-> written as an extension aggregate:
+> ```ada
+> package Accounts is
+>   type Account is tagged record
+>     Balance : Integer := 0;
+>   end record;
+>   procedure Deposit (A : in out Account; Amount : Positive);
 >
-> ```ebnf
-> extension_aggregate ::= (ancestor_part with record_component_association_list)
-> ancestor_part       ::= expression | subtype_mark
+>   type Savings is new Account with record      --  Balance, then Rate
+>     Rate : Natural := 2;
+>   end record;                                  --  Deposit is inherited
+> end Accounts;
+>
+> package body Accounts is
+>   procedure Deposit (A : in out Account; Amount : Positive) is
+>   begin
+>     A.Balance := A.Balance + Amount;
+>   end Deposit;
+> end Accounts;
 > ```
->
-> The ancestor part names a type the aggregate's type is derived from,
-> directly or through intermediate derivations, or is an expression of such
-> a type; the type itself is not its own ancestor. The association list
-> gives the remaining components — those of the aggregate's type that are
-> not components of the ancestor type — under the rules of a record
-> aggregate: each once, positionally or by name, `others` for whatever is
-> left; naming a component of the ancestor type there is an error, as is
-> leaving an extension component without a value. When the ancestor part
-> is a subtype mark, the ancestor's components are initialized as a
-> declared object of that type would be: their default values, then the
-> ancestor type's `INITIALIZE`, parent part first; a type whose
-> discriminants have no defaults cannot be named there. When the ancestor
-> part is an expression, its value is copied into the ancestor part and
-> adjusted as a copy, or, when it is a function call or an aggregate,
-> adopted without adjustment as such a value always is. Under `-ada83` an
-> extension aggregate is refused: "an extension aggregate is not allowed in
-> strict mode".
->
-> The operations of a controlled type are the procedures `INITIALIZE`,
-> `ADJUST` and `FINALIZE`, each with exactly one parameter of mode **in out**
-> of the type, declared in the same declarative region as the type. None is
-> declared implicitly: a type that declares no `FINALIZE` inherits its
-> parent's, and a type derived from `CONTROLLED` alone has no operations at
-> all, so naming one is an error like naming any undeclared subprogram. A
-> subprogram with one of these three names and any parameter or result of a
-> controlled type must have that profile, and a limited controlled type may
-> not declare an `ADJUST`. Binding is static: the procedure called for an
-> object is decided at compile time from the object's type.
->
-> The three operations are called at the points ISO/IEC 8652:1995 clauses
-> 7.6 and 7.6.1 give them, with these orders. When an object is declared
-> without an initial value, its controlled components are initialized first
-> (in declaration order, each after its own default initialization) and then
-> `INITIALIZE` is called on the object; through a derivation chain the parent
-> part is initialized before the extension components and before the type's
-> own `INITIALIZE`. `ADJUST` follows the same order after a copy. `FINALIZE`
-> is called on the object first, then on its parent part, then on its
-> extension components in reverse declaration order. A level of a derivation
-> chain that declares no operation contributes nothing, so an inherited
-> operation runs once. Only the components of the active variant are touched.
->
-> An object declared with an initial value is adjusted after the copy when the
-> value is a name, and is not adjusted when the value is an aggregate or a
-> function call: the aggregate or result is built in place and becomes the
-> object, so no anonymous object exists to be finalized. The same rule holds
-> within an aggregate, component by component and element by element: a
-> component or element whose value is a name is a copy, adjusted once for each
-> element the choice covers, while one written as an aggregate of its own is
-> built in place and is not adjusted at all. A function call or aggregate of a
-> controlled type used anywhere else creates an anonymous object whose master
-> is the enclosing statement or declaration: it is finalized once the
-> statement completes, or immediately after the condition of an if, while or
-> exit, or the selector of a case, has been evaluated, and also when an
-> exception leaves the statement. The object an allocator creates for an
-> access parameter has the same master (see [4.8](#48-allocators)). In a return statement the value of an
-> expression that names a local object of the function is moved into the
-> result without adjustment, and that local is then not finalized by the
-> function; any other value is adjusted as it is copied into the result.
->
-> An assignment statement whose target needs finalization finalizes the old
-> value of the target, copies, and adjusts the new value. Assigning an object
-> to itself does nothing. An assignment to a slice assigns the elements the
-> slice covers: those are finalized, copied and adjusted, and no other element
-> of the array is touched. When the source is a name that may overlap the
-> target — a dereference, a component reached through an access value, a
-> renaming, or a parameter — the value is first copied into an anonymous
-> object which is adjusted, then finalized after the copy, as in 7.6(17). When
-> the source is a function call or an aggregate, its anonymous object is
-> finalized at the end of the statement. An exception propagated by `FINALIZE`
-> or `ADJUST` during an assignment statement, or by `FINALIZE` during an
-> instance of `UNCHECKED_DEALLOCATION`, is replaced by Program_Error at that
-> point.
->
-> The objects of a master — a block, a subprogram body, a task body, or the
-> program at library level — are finalized when the master completes, after
-> its dependent tasks have been awaited, in reverse order of their
-> declaration, whether the master is left normally, by a return, exit or
-> goto, or by an exception. Only objects whose initialization completed are
-> finalized, so an exception raised by the third of five initializers
-> finalizes the first two and no more. If one `FINALIZE` of a master
-> propagates an exception, the remaining finalizations are still performed
-> and Program_Error is raised once the master has been left; on the exception
-> path the original exception continues to propagate unless a `FINALIZE`
-> raised, in which case Program_Error replaces it. The objects declared in
-> library packages are finalized after the main subprogram has returned and
-> all tasks have terminated, unit by unit in the reverse of the elaboration
-> order.
->
-> Every nonderived access type whose designated type needs finalization has
-> a collection: the objects created by its allocators, and by allocators of
-> access types derived from it. Allocation initializes or adjusts the new
-> object as a declaration would; `UNCHECKED_DEALLOCATION` finalizes the
-> object and removes it from the collection before reclaiming its storage;
-> whatever is never deallocated is finalized when the master in which the
-> access type is declared completes. Each such allocation carries two extra
-> words in front of the object. Under a `STORAGE_SIZE` clause the collection
-> takes its storage from the heap rather than from the pooled blocks.
->
-> A generic body declaring objects of a formal private type finalizes them
-> in an instance whose actual needs finalization and does nothing in one
-> whose actual does not, because each instance is expanded separately.
-> Nothing is recorded in a library file for this: a client learns that a
-> type is controlled from the specification it compiles.
->
-> The implicit calls are subprogram calls, so each makes the elaboration check
-> of 3.9 and raises Program_Error when the body it names has not been
-> elaborated. Because 3.9 places every body after the basic declarations of
-> its declarative part, a locally declared controlled type cannot have objects
-> in the same declarative part as its own operations; the operations belong in
-> an inner package, whose body is elaborated before any object of the type is
-> created. A local named by a return statement is treated as the function's
-> result object and is not finalized by that function even if the function is
-> abandoned by an exception. The result of a function returning an
-> unconstrained array whose elements need finalization is not treated as an
-> anonymous object. Refused by name: class-wide types and dispatching,
-> `'CLASS` and `'TAG`, abstract types, a controlled actual for a generic
-> formal tagged type (there are none), abort-deferred finalization (there
-> is no abort), a per-object
-> expression that names a discriminant as anything but a name by itself, and
-> `UNCHECKED_DEALLOCATION` of an object
-> whose collection has already been finalized, which is erroneous and is not
-> detected.
 
 ### 3.5 Scalar Types
 
@@ -2499,6 +2962,59 @@ operations are redefined in terms of the subtype.
 > certain number of digits is specified in the declaration of a type or subtype T,
 > the attribute T'Digits yields this number.
 
+> [!IMPORTANT]
+> **Extension — the attributes of floating point types (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> For a floating point subtype `T`, the following attributes are also
+> defined. Every value is binary: a floating point type is IEEE binary32 when
+> it has at most 6 digits and IEEE binary64 otherwise.
+>
+> - **`T'Denorm`**, **`T'Signed_Zeros`** — TRUE: denormalized numbers and
+>   both signed zeros are machine numbers of `T`.
+> - **`T'Model_Mantissa`**, **`T'Model_Emin`**, **`T'Model_Epsilon`**,
+>   **`T'Model_Small`** — the model numbers of the numerics annex (G.2.2),
+>   which are the machine's: `T'Model_Mantissa` is `T'Machine_Mantissa`,
+>   `T'Model_Emin` is `T'Machine_Emin`,
+>   `T'Model_Epsilon = 2.0**(1 - T'Model_Mantissa)` and
+>   `T'Model_Small = 2.0**(T'Model_Emin - 1)`. The model of `T'Mantissa`,
+>   `T'Emax`, `T'Epsilon` and `T'Small` above, which the requested decimal
+>   precision decides, is unchanged.
+> - **`T'Safe_First`**, **`T'Safe_Last`** — the most negative and the most
+>   positive finite machine number of the base type, of the type
+>   *universal_real*.
+> - **`T'Machine (X)`** — `X`, a machine number of `T`.
+> - **`T'Model (X)`** — `X` rounded to `T'Model_Mantissa` binary digits.
+> - **`T'Exponent (X)`** — the exponent *e* for which `X = f * 2.0**e` with
+>   `0.5 <= abs f < 1.0`, and 0 for a zero `X`; of the type
+>   *universal_integer*.
+> - **`T'Fraction (X)`** — that *f*, with the sign of `X`.
+> - **`T'Compose (F, E)`** — `T'Fraction (F) * 2.0**E`.
+> - **`T'Scaling (X, A)`** — `X * 2.0**A`.
+> - **`T'Leading_Part (X, D)`** — `X` truncated to its first `D` binary digits;
+>   CONSTRAINT_ERROR is raised when `D` is less than one.
+> - **`T'Remainder (X, Y)`** — `X - N * Y`, where `N` is the integer nearest to
+>   `X / Y` (the even one of two that are equally near), computed exactly;
+>   CONSTRAINT_ERROR is raised when `Y` is zero.
+> - **`T'Adjacent (X, Towards)`** — the machine number next to `X` in the
+>   direction of `Towards`, or `X` when the two are equal; `T'Succ (X)` and
+>   `T'Pred (X)` are the machine numbers next to `X` above and below it.
+> - **`T'Copy_Sign (Value, Sign)`** — the magnitude of `Value` with the sign
+>   of `Sign`.
+> - **`T'Floor (X)`**, **`T'Ceiling (X)`**, **`T'Rounding (X)`** (halves away
+>   from zero), **`T'Unbiased_Rounding (X)`** (halves to even),
+>   **`T'Machine_Rounding (X)`** and **`T'Truncation (X)`** — `X` made whole.
+>
+> The operands of type `T` are of its base type; `E`, `A` and `D` are of the
+> type *universal_integer*. Each function is static when `T` is a static
+> subtype and its operands are static. `T'Succ` and `T'Pred` of a fixed point
+> subtype add and subtract `T'Small`, and `T'Machine_Radix` is defined for a
+> fixed point subtype too.
+
 #### 3.5.9 Fixed Point Types
 
 For fixed point types, the error bound is specified as an absolute value, called
@@ -2695,6 +3211,17 @@ The operations of a subtype are the corresponding operations of the type except
 for the following: assignment, membership tests, qualification, explicit
 conversion, and the attributes of the first group; the effects of these
 operations are redefined in terms of the subtype.
+
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> For a decimal fixed point subtype `T`, **`T'Round (X)`** is `X` rounded to
+> the nearest multiple of `T'Small`, away from zero when it lies halfway, of
+> the base type of `T`. `X` is a real literal, a named number, or a product
+> or quotient of fixed point values, which `T'Round` converts exactly, where
+> a conversion would truncate it.
 
 > [!NOTE]
 > The value of the attribute T'Fore depends only on the range of the subtype T.
@@ -3213,6 +3740,33 @@ subtype definition depends on a discriminant of the variable.
 
 The elaboration of a discriminant part has no other effect.
 
+> **Extension — a discriminant part on a derived type (off under
+> `-ada83`).** A derived type that is not a type extension may be declared
+> with a discriminant part when its parent subtype is constrained: each
+> discriminant of the parent is given a value or one of the new
+> discriminants, and each new discriminant is given to at least one
+> discriminant of the parent. One new discriminant may be given to
+> several. The derived type has the new discriminants alone, in the order
+> written. It is stored as its parent is, so a conversion between the two
+> is a view of the same object; a conversion to the derived type raises
+> CONSTRAINT_ERROR when the operand's discriminants are not ones the
+> derived type gives its parent (two given by one new discriminant are
+> equal, and one given a value has that value). A new discriminant given
+> to no discriminant of the parent is refused in every mode, since
+> nothing in the parent's storage holds it: "the discriminant 'X' of a
+> derived type that is not an extension must be given to a discriminant
+> of the parent type". For a type extension see
+> [3.10.1](#3101-type-extensions).
+>
+> ```ada
+> type Run (First, Last : Index; Shared : Boolean) is record
+>   Text : String (First .. Last);
+> end record;
+>
+> type Point (At_Index : Index) is
+>   new Run (First => At_Index, Last => At_Index, Shared => False);
+> ```
+
 **Examples:**
 
 ```ada
@@ -3438,6 +3992,20 @@ set of choices of the variant part, and no other value is allowed. Otherwise,
 each value of the (base) type of the discriminant must be represented once and
 only once in the set of choices.
 
+> **Extension — a choice that is a relation (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A choice, wherever one is written -- a variant part, a case statement or
+> a case expression, an array aggregate, a membership test -- may be a
+> relation, or several relations joined by `and`, `or`, `xor`, `and then`
+> or `or else`, without parentheses, as ISO/IEC 8652:2023 4.4 writes a
+> *choice_expression*. Under `-ada83` a choice is a simple expression, and
+> a relational or a logical operator in one must be parenthesized.
+
 The simple expressions and discrete ranges given as choices in a variant part
 must be static. A choice defined by a discrete range stands for all values in
 the corresponding range (none if a null range). The choice others is only
@@ -3625,9 +4193,13 @@ type Buffer_Name is access Buffer; -- See 3.7.1
 > are; the object designated by any access value, so `A.all` and every
 > component or element selected through `A` are aliased; a renaming of an
 > aliased view; a generic formal object of mode `in out` (a renaming of its
-> actual); and a formal parameter of a type that is passed by reference — a
-> task type, a protected type, or a limited record or array type containing
-> one — the counterpart here of the tagged-type rule of later Ada. A slice
+> actual); a generic formal object of a tagged type, of either mode; the
+> current instance of a type declared `limited`, and of a task or protected
+> type; and a formal parameter of a type that is passed by reference — a
+> tagged type, a task type, a protected type, or a limited record or array
+> type containing a task or protected object. Under `-ada22` only a formal
+> parameter of a tagged type is an aliased view, and the current instance of
+> a type that is not declared `limited` is none in any mode. A slice
 > is never aliased, and neither is a type conversion, a function result or
 > a generic formal object of mode `in`, which are values.
 >
@@ -3695,7 +4267,9 @@ type Buffer_Name is access Buffer; -- See 3.7.1
 > a type with discriminants. Every value of a general access type is one
 > word, as a pool-specific value is, and `'SIZE` and `'STORAGE_SIZE` say
 > the same of both. A generic formal access type written with `all` or
-> `constant` requires an actual of the same kind.
+> `constant` requires an actual of the same kind, and one written
+> `not null access` an actual subtype that excludes null: an actual
+> excludes null exactly when its formal does (RM 12.5.4).
 >
 > **Examples:**
 >
@@ -3735,9 +4309,15 @@ type Buffer_Name is access Buffer; -- See 3.7.1
 >                      | function [formal_part] return subtype_mark
 > ```
 >
-> A default expression is not allowed in a designated profile: a call through
-> an access value is bound to the profile, and the profile declares no formal
-> a default could belong to.
+> A parameter of a designated profile may have a default expression, as in a
+> subprogram specification. A call through an access value is bound to the
+> designated profile of the type of that value: it names the formals of the
+> profile, and where it gives no actual for a formal, the default expression
+> of the profile is evaluated at the call, whatever defaults the designated
+> subprogram declares for itself. Defaults take no part in the conformance of
+> profiles. In an instance, a call through a value of a generic formal
+> access-to-subprogram type takes the defaults of the formal type's profile,
+> not those of the actual type.
 >
 > The attribute `P'ACCESS`, where `P` denotes a subprogram, yields a value of
 > an access-to-subprogram type designating that subprogram. The prefix is a
@@ -3806,10 +4386,14 @@ type Buffer_Name is access Buffer; -- See 3.7.1
 > frame.
 >
 > An access-to-subprogram value may designate a subprogram declared by a
-> generic instantiation. It may not designate an entry, nor an operation the
-> language declares implicitly — a predefined operator, an operation
-> inherited by a derived type, the equality of a limited private type —
-> since none of those has a body whose address could be taken.
+> generic instantiation, and an operation a derived type inherits from a
+> written subprogram, which has that subprogram's body. It may not designate
+> an entry, nor an operation the language declares implicitly — a predefined
+> operator, an operation inherited from one, the equality of a limited
+> private type — since none of those has a body whose address could be
+> taken, nor a renaming of one: a renaming takes the renamed subprogram's
+> convention. An operator symbol stands as the prefix, `"<"'Access`, where
+> the operator it names is one a program declares.
 >
 > The only operations of an access-to-subprogram type are the call described
 > above, assignment, the predefined equality and inequality operators, and
@@ -3819,6 +4403,90 @@ type Buffer_Name is access Buffer; -- See 3.7.1
 > deeper than the target's.
 > Two values are equal when both are null, or when they designate the same
 > subprogram *and* the same activation of it.
+
+> **Extension — null exclusions (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A subtype of an access type may *exclude null*: the value **null** is
+> then not a value of the subtype.
+>
+> ```ebnf
+> null_exclusion ::= not null
+>
+> subtype_indication ::= [null_exclusion] subtype_mark [constraint]
+>
+> access_type_definition ::=
+>    [null_exclusion] access [all | constant] subtype_indication
+>
+> access_definition ::=
+>    [null_exclusion] access [constant] subtype_mark
+> ```
+>
+> A null exclusion may be written in the subtype indication of a subtype
+> declaration, an object declaration, a component declaration, a
+> discriminant, a formal parameter and a function result; in an access
+> type definition, where it applies to the first subtype; and in an
+> access definition (ISO/IEC 8652:2023 3.10). The subtype mark it applies
+> to must denote an access subtype that does not already exclude null:
+> "a null exclusion requires an access subtype", and a second exclusion
+> "already excludes null". The subtype indication of an allocator cannot
+> have one. An object renaming that excludes null must rename an object
+> whose subtype excludes null, and the actual for a generic formal object
+> or formal access type that excludes null must exclude null as well.
+>
+> Whenever a value is converted to a subtype that excludes null, a check
+> is made that the value is not null, and CONSTRAINT_ERROR is raised if it
+> is. This is an access check, and `Access_Check` suppresses it (see
+> [11.7](#117-suppressing-checks)). An object of such a subtype declared
+> without an initial value would start as null, so its declaration raises
+> CONSTRAINT_ERROR; the compiler warns that the declaration "always raises
+> CONSTRAINT_ERROR". The same holds for each component or array element
+> that is left to its default. A dereference of a value whose subtype
+> excludes null needs no check.
+>
+> ```ada
+> package Lists is
+>   type Cell;
+>   type Link is access Cell;
+>   subtype Sure_Link is not null Link;
+>
+>   type Cell is record
+>     Value : Integer := 0;
+>     Next  : Link;                         --  may be null: the end of a list
+>   end record;
+>
+>   procedure Push (Head : in out Link; Value : Integer);
+>   function  First (Head : Sure_Link) return Integer;     --  never given null
+>   function  Length (Head : access constant Cell) return Natural;
+>   procedure Clear (Item : not null access Cell);
+> end Lists;
+>
+> package body Lists is
+>   procedure Push (Head : in out Link; Value : Integer) is
+>   begin
+>     Head := new Cell'(Value => Value, Next => Head);
+>   end Push;
+>
+>   function First (Head : Sure_Link) return Integer is
+>   begin
+>     return Head.Value;                    --  no check that Head is not null
+>   end First;
+>
+>   function Length (Head : access constant Cell) return Natural is
+>   begin
+>     return (if Head = null then 0 else 1 + Length (Head.Next));
+>   end Length;
+>
+>   procedure Clear (Item : not null access Cell) is
+>   begin
+>     Item.Value := 0;
+>   end Clear;
+> end Lists;
+> ```
 
 #### 3.8.1 Incomplete Type Declarations
 
@@ -3902,6 +4570,43 @@ type Person (Sex : Gender) is record
 My_Car, Your_Car, Next_Car : Car_Name; -- Implicitly initialized with null value
 ```
 
+> **Extension — an incomplete type in a profile (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clause 3.10.1.
+>
+> Before its full declaration, a name of an incomplete type may also stand
+> as the type mark of a parameter or of the result in the profile of a
+> declaration: a subprogram declaration, a generic formal subprogram or an
+> entry declaration.
+> The subprogram is not called, and no body is given for it, until the
+> type is complete; where the full declaration is deferred to a package
+> body, the bodies follow it there. `T'Class` of an incomplete type that
+> is declared tagged (`type T is tagged;`) stands wherever T may.
+>
+> A body is another matter, since it must know how its parameters are
+> passed. A parameter of a body may be of an incomplete type that is
+> declared tagged, which is passed by reference whatever its full
+> declaration. For any other incomplete type the body is refused in every
+> mode: the type "is an incomplete type that is not tagged, so a body
+> cannot have a parameter of it". No body returns a result of an
+> incomplete type. Before the full declaration no function that "returns
+> the incomplete type" is called, and "an actual parameter cannot be of
+> the incomplete type" unless the type is declared tagged.
+>
+> Two further rules of ISO/IEC 8652:2023 hold under `-ada22` and are
+> relaxed by default. A call that dispatches reads the tag of an object
+> whose layout the incomplete view does not give, so neither the
+> controlling parameter nor the controlling result of such a call may be of
+> an incomplete view; by default the call is compiled, and reaches a body
+> that is not yet elaborated. And where an incomplete type is declared in
+> the private part of a package and completed in the package body, a
+> subprogram declared in that private part with a parameter or result of
+> the type would be a primitive operation of it, whose parameters cannot be
+> passed before the full declaration; by default it is accepted.
+
 #### 3.8.2 Operations of Access Types
 
 The basic operations of an access type include the operations involved in
@@ -3934,6 +4639,109 @@ T; the attributes A'Size and A'Address are defined for an access object A (see
 
 Besides the basic operations, the operations of an access type include the
 predefined comparison for equality and inequality.
+
+#### 3.8.3 Accessibility Checks
+
+> **Extension — accessibility checks (off under `-ada83`).**
+>
+> This section describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> An access value must not outlive the object or the subprogram it
+> designates, and a value of a class-wide type must not outlive the type
+> its tag identifies. The rules that guarantee this are the
+> *accessibility rules* (ISO/IEC 8652:2023 3.10.2). This implementation
+> states them as one constraint between two *regions*, defined with the
+> general access types above: the region of what is designated must be no
+> deeper than the region of the type through which it will be reached.
+>
+> The constraint arises in these places:
+>
+> - `X'Access` and `P'Access`, for an object and for a subprogram;
+>
+> - a conversion from one access type to another, and from an anonymous
+>   access type to a named one;
+>
+> - the assignment of a value of an anonymous access type to an object
+>   declared in a shallower region, and its return from a function;
+>
+> - the return of a class-wide value from a function, and an allocator
+>   for an access-to-class-wide type (see
+>   [3.10.2](#3102-class-wide-types));
+>
+> - the return of a value with an access discriminant from a function.
+>   The object of an extended return statement lies where the call wants
+>   its result, so it is weighed by what its declaration gave the
+>   discriminant: its initial value, its discriminant constraint, or the
+>   default expression of the discriminant. An allocator there is a
+>   coextension of the result and satisfies the constraint.
+>
+> Where both regions are known when the unit is compiled, the constraint
+> is decided there. A violation is an error in every mode; the message
+> names the object that would hold the value and says that what is
+> designated "does not live long enough". A constraint that holds costs
+> nothing during execution.
+>
+> Where a region is not known until execution, a check is made and
+> PROGRAM_ERROR is raised if the constraint does not hold. This is the
+> case:
+>
+> - for an access parameter, which carries the region of the actual it
+>   was given, so that converting the parameter to a named access type is
+>   checked against the region of that type;
+>
+> - within the body of a generic unit, whose regions depend on the
+>   instance;
+>
+> - for the tag of a class-wide value, whose type may have been declared
+>   in any region.
+>
+> Two regions are fixed rather than found. The object an allocator creates
+> lives as long as the allocator's access type does, and an access
+> discriminant of it lives exactly that long, so the value given such a
+> discriminant in the allocator's constraint is weighed against the region
+> of the access type, in every mode. And the current instance of a type
+> declared `limited`, and a discriminant of it named within the type's own
+> declaration, stand for an object that may be declared in any region at
+> all: under `-ada22` they lie deeper than every master, so a named access
+> type declared outside the type cannot hold them. By default the region of
+> the declaration is taken instead, and a region that is not known until
+> execution is checked there.
+>
+> The attribute `X'Unchecked_Access` yields the value of `X'Access` and
+> waives the constraint; the program is then responsible for not using
+> the value once `X` has ceased to exist. The checks made during
+> execution are accessibility checks, and `Accessibility_Check` suppresses
+> them (see [11.7](#117-suppressing-checks)).
+>
+> ```ada
+> procedure Regions is
+>   type Cell is record
+>     Value : Integer := 0;
+>   end record;
+>   type Cell_Ref is access all Cell;
+>
+>   Global : aliased Cell;
+>   Kept   : Cell_Ref := Global'Access;       --  one region: legal
+>
+>   procedure Keep (C : access Cell) is
+>   begin
+>     Kept := Cell_Ref (C);                   --  checked against the actual:
+>   end Keep;                                 --  PROGRAM_ERROR if it is deeper
+>
+>   procedure Visit is
+>     Local : aliased Cell;
+>   begin
+>     Keep (Global'Access);                   --  the check succeeds
+>     Kept := Local'Unchecked_Access;         --  accepted; Kept must not be
+>     Kept := Global'Access;                  --  used after Visit returns
+>   end Visit;
+> begin
+>   Visit;
+> end Regions;
+> ```
 
 ### 3.9 Declarative Parts
 
@@ -4012,6 +4820,896 @@ body (if there is one) of the program unit declared by the declarative item must
 itself be a declarative item of this declarative part (and must appear later).
 If the body is a body stub, then a separately compiled subunit containing the
 corresponding proper body is required for the program unit (see [10.2](#102-subunits-of-compilation-units)).
+
+### 3.10 Tagged Types and Type Extensions
+
+> **Extension — tagged types and type extensions (off under `-ada83`).**
+>
+> This section describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clause 3.9.
+>
+> A record type or a private type may be declared *tagged*. A type derived
+> from a tagged type may add components to those it inherits, and each
+> object of a tagged type carries a *tag* that identifies the type it was
+> created with.
+>
+> ```ebnf
+> record_type_definition ::= [[abstract] tagged] [limited] record_definition
+>
+> record_definition ::=
+>      record
+>         component_list
+>      end record
+>    | null record
+>
+> derived_type_definition ::=
+>    [abstract] [limited] new subtype_indication
+>       [[and interface_list] record_extension_part]
+>
+> record_extension_part ::= with record_definition
+>
+> private_type_declaration ::=
+>    type identifier [discriminant_part] is
+>       [[abstract] tagged] [limited] private;
+> ```
+>
+> The words `tagged`, `abstract`, `interface`, `overriding` and
+> `synchronized` are reserved in the modes that admit tagged types; under
+> `-ada83` they are identifiers, and a type definition that begins with one
+> is refused: "a tagged type is not allowed in strict mode".
+>
+> A type declared by a record type definition with the word `tagged`, or by
+> a private type declaration with it, is a tagged type and the root of a
+> *derivation class*: the set of that type and of every type derived from
+> it, directly or through other derived types. A type derived from a tagged
+> type is tagged. The record definition `null record` declares a record
+> with no components. A tagged type that has a component of a limited type
+> must be declared limited, and a type derived from a limited tagged type
+> is limited.
+>
+> The *primitive operations* of a tagged type are the subprograms declared
+> with it, immediately within the same package specification, that have a
+> parameter or a result of the type, or an access parameter designating it;
+> the subprograms it inherits; and its predefined operators. A tagged
+> type declared elsewhere, in a declarative part for instance, has the
+> primitive operations it inherits and no others: a subprogram declared
+> there for the type overrides an inherited operation if it is a homograph
+> of one, and is otherwise an ordinary subprogram. A subprogram is a
+> primitive operation of at most one tagged type: a declaration that would
+> be primitive for two is illegal.
+>
+> A tagged type is passed by reference, and a formal parameter of a tagged
+> type is an aliased view of its actual. The size of an object of a tagged
+> type includes its tag (see
+> [3.10.7](#3107-representation-of-tagged-types)).
+
+#### 3.10.1 Type Extensions
+
+> A derived type definition whose parent type is tagged declares a *type
+> extension*. Its record extension part gives the components the type adds;
+> the components of the derived type are those of the parent, in the same
+> order, followed by the added ones. An added component must not have the
+> identifier of an inherited component. A record extension part is allowed
+> only when the parent type is tagged: "a record extension requires a
+> tagged parent type".
+>
+> The derived type inherits the primitive operations of its parent as
+> [3.4](#34-derived-types) describes for any derived type. A subprogram
+> declared for the derived type that is a homograph of an inherited one
+> *overrides* it: the declaration takes the place of the inherited
+> operation for the derived type and for the types derived from it in turn
+> (see [3.10.3](#3103-dispatching-operations) and, for overriding
+> indicators, [6.1](#61-subprogram-declarations)). An inherited function
+> whose result is of the parent type would return a value that lacks the
+> added components; unless the extension is a null extension, such a
+> function must be overridden, and the diagnostic says that the type "must
+> override" a function "whose result would lack the components this
+> extension adds".
+>
+> In the default mode the record extension part may be omitted, and `with
+> null record` is understood. Under `-ada22` a type derived from a tagged
+> type "needs a record extension part". Where a generic unit derives a
+> type from a formal private type and the actual is tagged, the rule is
+> enforced in the visible part of the instance alone, and reported at the
+> instantiation; in the private part and the body of the instance `with
+> null record` is understood. A type so derived in the private part to
+> complete a private type is tagged within the instance only; outside it
+> the private type is not tagged.
+>
+> A type extension may have a discriminant part of its own. The parent
+> subtype must then be constrained, if the parent type has discriminants,
+> and each of its discriminants is given by a value or by one of the new
+> discriminants; the discriminants of the derived type are the new ones
+> alone, and they precede the inherited components in an aggregate. The
+> record extension part may depend on the new discriminants, and may have a
+> variant part governed by one of them. Without a discriminant part the
+> derived type has the discriminants of its parent.
+>
+> A record extension part may have a variant part where the parent type
+> has one already: the derived type then has both, each governed by its
+> own discriminant, and a component of either is present as its own
+> variant part says. A discriminant that governs a variant part of the
+> parent may be given a value in the parent's constraint: the derived type
+> then has the components of the variant that value selects, and the name
+> of a component of another variant raises CONSTRAINT_ERROR.
+>
+> If the parent type is not limited, no component of the record extension
+> part is of a limited type. The rule is checked again in an instance, in
+> its visible and private parts: where the parent is a formal type
+> declared limited and the actual is not limited, the instantiation is
+> refused, "the extension component ... is of a limited type, and the
+> parent type ... is not limited". Whether a component's type is limited
+> is judged where the declaration or the instantiation stands: in the
+> private part of a child unit, a type of the parent whose full
+> declaration is not limited is not limited.
+>
+> In the default mode a type extension may be declared in the body of a
+> generic unit although it descends from a formal type of the unit. The
+> body of each instance is then checked for what the actual brings, and
+> the instantiation is refused where the extension "must override" an
+> abstract operation of the actual, or a function of the actual whose
+> result would lack the added components, or where it adds a limited
+> component to an actual that is not limited. Under `-ada22` such a type
+> "is declared in the body of a generic unit, so it cannot descend from the
+> formal type", and the body is not checked again for each actual.
+>
+> An extension is declared no deeper than is safe for its values, not for
+> its declaration: a type may be extended in a subprogram or a block more
+> deeply nested than its parent, and the checks of
+> [3.10.2](#3102-class-wide-types) keep a value of the extension from
+> outliving the type.
+>
+> The full declaration of a private type declared `tagged private` must be
+> a tagged record type or a type extension, and that of a private
+> extension (see
+> [7.4](#74-private-type-and-deferred-constant-declarations)) a type
+> extension of the same ancestor.
+>
+> **Examples of tagged types and type extensions:**
+>
+> ```ada
+> package Geometry is
+>   type Shape is tagged record
+>     X, Y : Integer := 0;
+>   end record;
+>   function  Area (S : Shape) return Integer;
+>   procedure Move (S : in out Shape; DX, DY : Integer);
+>
+>   type Circle is new Shape with record
+>     Radius : Natural := 1;
+>   end record;
+>   overriding function Area (S : Circle) return Integer;   --  Move is inherited
+>
+>   type Marker is new Shape with null record;              --  adds nothing
+> end Geometry;
+>
+> package body Geometry is
+>   function Area (S : Shape) return Integer is
+>   begin
+>     return 0 * S.X;
+>   end Area;
+>
+>   procedure Move (S : in out Shape; DX, DY : Integer) is
+>   begin
+>     S.X := S.X + DX;
+>     S.Y := S.Y + DY;
+>   end Move;
+>
+>   function Area (S : Circle) return Integer is
+>   begin
+>     return 3 * S.Radius * S.Radius;
+>   end Area;
+> end Geometry;
+> ```
+>
+> **Example of an extension with a discriminant part of its own:**
+>
+> ```ada
+> type Widget is tagged record
+>   Width  : Integer := 3;
+>   Height : Integer := 4;
+> end record;
+>
+> type Label (Length : Natural) is new Widget with record
+>   Text  : String (1 .. Length);
+>   Count : Integer := 7;
+> end record;
+>
+> subtype Size is Natural range 0 .. 40;
+> type Root (D1 : Size) is tagged record
+>   S1 : String (1 .. D1) := (others => 'r');
+> end record;
+>
+> type Renamed (N : Size) is new Root (D1 => N) with record   --  N stands for D1
+>   S2 : String (1 .. N) := (others => 'n');
+> end record;
+>
+> type Fixed (K : Size) is new Root (D1 => 5) with record     --  D1 is 5
+>   S2 : String (1 .. K) := (others => 'k');
+> end record;
+>
+> M : Label := (Width => 1, Height => 2, Length => 3, Text => "abc", Count => 4);
+> ```
+
+#### 3.10.2 Class-Wide Types
+
+> For every tagged type T there is a *class-wide type*, denoted by the
+> attribute `T'Class`, whose values are the values of T and of every type
+> derived from T. T itself is then called a *specific* type. `T'Class` is
+> a subtype mark wherever one is allowed. A class-wide type has no
+> components and no primitive operations of its own; a value of it is a
+> value of some specific type of the class, known by its tag.
+>
+> A class-wide type is indefinite: an object of it must be declared with an
+> initial value, which fixes its tag and its size for its lifetime, and a
+> component cannot be of a class-wide type. A formal parameter, a function
+> result and the designated type of an access type may be class-wide, and
+> such a formal accepts an actual of any type of the class without
+> conversion.
+>
+> Where S is a constrained subtype of T, `S'Class` holds only the values
+> of the class whose discriminants satisfy the constraint of S. An access
+> value converted to an access type that designates `S'Class`, and
+> `X'Access` taken for such a type, check the discriminants of the
+> designated object and raise CONSTRAINT_ERROR if they do not.
+>
+> A value of a specific type of the class is implicitly converted where
+> `T'Class` is expected. In the other direction a type conversion is
+> written; a conversion of a class-wide operand to a specific type checks
+> that the tag of the operand identifies that type or one derived from it
+> (see [4.6](#46-type-conversions)). A membership test `X in T'Class`
+> yields TRUE if the type identified by the tag of `X` is T or is derived
+> from T; `X in T`, for a class-wide `X` and a specific T, yields TRUE only
+> if the tag of `X` is that of T itself (see
+> [4.5.2](#452-relational-operators-and-membership-tests)).
+>
+> An assignment to a class-wide variable does not change its tag. The
+> tags of the target and of the value are compared, and CONSTRAINT_ERROR is
+> raised if they differ. Equality of two class-wide operands is FALSE when
+> their tags differ, and is otherwise the equality of their specific type.
+>
+> A subprogram with a formal of a class-wide type is not a primitive
+> operation; it is a *class-wide operation*, written once for the whole
+> class, and is not inherited or overridden.
+>
+> A class-wide value must not outlive the type its tag identifies. A
+> function that returns a class-wide result, and an allocator for an
+> access-to-class-wide type, check that the type identified by the tag is
+> not declared more deeply than the function or the access type, and
+> PROGRAM_ERROR is raised otherwise (ISO/IEC 8652:2023 6.5(8), 4.8(10.1)).
+> The check is omitted where the tag is known when the unit is compiled
+> (see also [3.8.3](#383-accessibility-checks)).
+>
+> **Examples of class-wide types:**
+>
+> ```ada
+> with Geometry; use Geometry;
+> package Drawing is
+>   type Shape_Ref is access all Shape'Class;
+>
+>   function Total_Area (Left, Right : Shape'Class) return Integer;
+>   function Is_Round (S : Shape'Class) return Boolean;
+>   function Copy (S : Shape'Class) return Shape_Ref;
+> end Drawing;
+>
+> package body Drawing is
+>   function Total_Area (Left, Right : Shape'Class) return Integer is
+>   begin
+>     return Area (Left) + Area (Right);      --  each call dispatches
+>   end Total_Area;
+>
+>   function Is_Round (S : Shape'Class) return Boolean is
+>   begin
+>     return S in Circle'Class;               --  a test of the tag
+>   end Is_Round;
+>
+>   function Copy (S : Shape'Class) return Shape_Ref is
+>     Held : constant Shape'Class := S;       --  the tag and size of S
+>   begin
+>     return new Shape'Class'(Held);
+>   end Copy;
+> end Drawing;
+> ```
+
+#### 3.10.3 Dispatching Operations
+
+> The primitive subprograms of a tagged type are its *dispatching
+> operations*. In the profile of one, a formal parameter of the type is a
+> *controlling formal parameter*, an access parameter designating the type
+> is one as well, and a result of the type, or of an anonymous access type
+> designating it, is a *controlling result*. In a call, the actual for a
+> controlling formal is a *controlling operand*.
+>
+> A name or expression of a tagged type is either *statically tagged*,
+> *dynamically tagged* or *tag indeterminate*:
+>
+> - it is dynamically tagged if it is of a class-wide type, or is a call
+>   with a controlling result that has a dynamically tagged controlling
+>   operand;
+>
+> - it is tag indeterminate if it is a call with a controlling result none
+>   of whose controlling operands is statically or dynamically tagged, in
+>   particular a call of a function with a controlling result and no
+>   controlling parameter;
+>
+> - otherwise it is statically tagged: its tag is that of its specific
+>   type.
+>
+> The same applies to an access value by way of the object it designates.
+>
+> A call of a dispatching operation is bound as follows.
+>
+> - If every controlling operand is statically tagged, the call is bound
+>   when the unit is compiled, to the operation of the specific type, as
+>   any subprogram call is.
+>
+> - If a controlling operand is dynamically tagged, the call *dispatches*:
+>   the body executed is the one that the type identified by the tag of
+>   that operand has for the operation, whether declared for that type or
+>   inherited by it. If there are several dynamically tagged controlling
+>   operands, a check is made that their tags are equal, and
+>   CONSTRAINT_ERROR is raised otherwise; this is the *tag check*,
+>   suppressed with `Tag_Check`. A tag-indeterminate operand of such a
+>   call takes the same tag.
+>
+> - If every controlling operand is tag indeterminate, the call takes its
+>   tag from its context: if the call is itself a controlling operand of
+>   an enclosing call, from that call; if it is the expression of an
+>   assignment to a class-wide target, from the target; otherwise it is
+>   bound to the operation of the specific type.
+>
+> The controlling operands of one call must be all statically tagged or all
+> dynamically tagged, apart from tag-indeterminate ones: a call that has
+> "both statically and dynamically tagged controlling operands" is illegal
+> in every mode.
+>
+> A dynamically tagged value is expected only as a controlling operand of a
+> dispatching call. Where a specific tagged type is expected otherwise, a
+> class-wide value must be converted to the specific type. The same holds
+> of an access value that designates a class-wide object, such as
+> `X'Access` for a class-wide `X`, where an access to the specific type is
+> expected; this second case is accepted in the default mode and rejected
+> under `-ada22`.
+>
+> The actual for a controlling access parameter must not be null:
+> CONSTRAINT_ERROR is raised by the call if it is, since there would be no
+> tag to dispatch on. Such a parameter is treated as if its subtype
+> excluded null (ISO/IEC 8652:2023 3.10(13.1)).
+>
+> A function with a controlling result that a type extension inherits
+> returns a value of the derived type. Where a default expression of an
+> inherited operation is a tag-indeterminate call, the call made for the
+> derived type runs the function of the derived type.
+>
+> Three rules on the declaration of a dispatching operation are enforced
+> under `-ada22` and relaxed in the default mode:
+>
+> - wherever the profile names a subtype of the tagged type, the subtype
+>   statically matches the first subtype of the type;
+>
+> - an overriding subprogram is subtype conformant with the operation it
+>   overrides (in the default mode it need only be mode conformant; a
+>   difference of modes is an error in every mode);
+>
+> - the default expression of a controlling formal parameter is tag
+>   indeterminate.
+>
+> A dispatching call may be written in prefixed form, `Object.Operation
+> (...)` (see [4.1.3](#413-selected-components)). A prefixed call whose
+> prefix is of a specific type is statically bound; one whose prefix is
+> class-wide dispatches.
+>
+> **Examples of static binding and dispatching:**
+>
+> ```ada
+> with Geometry; use Geometry;
+> procedure Bind is
+>   C     : Circle;
+>   Any   : Shape'Class := C;            --  the tag of Circle, for good
+>   Total : Integer := 0;
+> begin
+>   Total := Total + Area (C);           --  statically bound: Area of Circle
+>   Total := Total + Area (Any);         --  dispatches on the tag of Any
+>   Total := Total + Any.Area;           --  the same call, in prefixed form
+>   Total := Total + Area (Shape (Any)); --  statically bound: Area of Shape
+>   Any.Move (1, 1);                     --  dispatches to the inherited Move
+>   if Total /= 9 then
+>     raise Program_Error;
+>   end if;
+> end Bind;
+> ```
+>
+> **Example of tag-indeterminate calls:**
+>
+> ```ada
+> package Sets is
+>   type Set is tagged record
+>     Count : Natural := 0;
+>   end record;
+>   function Empty return Set;                         --  a controlling result
+>   function Union (Left, Right : Set) return Set;
+>
+>   type Sorted_Set is new Set with null record;
+>   overriding function Empty return Sorted_Set;
+>
+>   procedure Clear (S : in out Set'Class);
+>   function  Same_As_Empty (S : Set'Class) return Boolean;
+> end Sets;
+>
+> package body Sets is
+>   function Empty return Set is
+>   begin
+>     return (Count => 0);
+>   end Empty;
+>
+>   function Union (Left, Right : Set) return Set is
+>   begin
+>     return (Count => Left.Count + Right.Count);
+>   end Union;
+>
+>   function Empty return Sorted_Set is
+>   begin
+>     return (Count => 0);
+>   end Empty;
+>
+>   procedure Clear (S : in out Set'Class) is
+>   begin
+>     S := Empty;                    --  the Empty of the type of S
+>   end Clear;
+>
+>   function Same_As_Empty (S : Set'Class) return Boolean is
+>   begin
+>     return Union (S, Empty) = S;   --  Empty takes the tag of S
+>   end Same_As_Empty;
+> end Sets;
+> ```
+
+#### 3.10.4 Abstract Types and Subprograms
+
+> ```ebnf
+> abstract_subprogram_declaration ::=
+>    [overriding_indicator]
+>    subprogram_specification is abstract [aspect_specification];
+> ```
+>
+> A tagged type declared with the word `abstract` is an *abstract type*: it
+> serves as the parent of other types and has no objects of its own. A
+> subprogram declared `is abstract` has no body; a call of it must be a
+> dispatching call, and executes the body that a type of the class
+> supplies.
+>
+> The following rules are enforced in every mode, since each guards
+> against an object that could not exist or a call that would have nothing
+> to execute:
+>
+> - an object, a component, an allocator and an aggregate cannot be of an
+>   abstract type, and neither can a generic formal object of mode **in**;
+>
+> - a function whose result type is abstract must itself be abstract;
+>
+> - only an abstract type has abstract primitive operations;
+>
+> - a type that is not abstract must override every abstract subprogram it
+>   inherits: "'Bad' is not abstract, so it must override 'Op'";
+>
+> - a call of an abstract subprogram must dispatch: it must have a
+>   dynamically tagged controlling operand, or take its tag from its
+>   context.
+>
+> An abstract subprogram that is not a dispatching operation — one whose
+> profile names no tagged type declared in its own declarative region — is
+> not considered when a name is resolved, in every mode (ISO/IEC
+> 8652:2023 6.4(8)). Declaring one is therefore how a predefined operator
+> is taken out of use: the abstract declaration hides the predefined
+> operator it is a homograph of, and is itself passed over, so the only
+> reading left for the operands is the one the program declares.
+>
+> An abstract type may have components, concrete primitive operations and
+> an extension that is itself abstract. If the partial view of a private
+> type is not abstract, its full declaration cannot be; a partial view may
+> be abstract while the full view is not.
+>
+> Three rules are enforced under `-ada22` and relaxed in the default mode.
+> The target of an assignment cannot be of an abstract type. An abstract
+> primitive operation of a type declared in the visible part of a package
+> cannot be declared in the private part, where a type derived elsewhere
+> could never override it. And whether an inherited operation is abstract
+> is decided for each view of the parent type: an abstract operation that
+> is overridden in the private part of the parent's package is still
+> abstract for a type derived where that private part is not visible, so a
+> type derived there that is not abstract must override it (ISO/IEC
+> 8652:2023 3.9.3(4-6)). In the default mode the derived type inherits the
+> operation its parent actually executes, overriding included.
+>
+> **Example of an abstract type and of types derived from it:**
+>
+> ```ada
+> package Alerts is
+>   type Alert is abstract tagged record
+>     Raised_At : Duration := 0.0;
+>   end record;
+>   procedure Handle (A : in out Alert) is abstract;
+>   function  Urgent (A : Alert) return Boolean;          --  not abstract
+>
+>   type Low_Alert is new Alert with null record;
+>   overriding procedure Handle (A : in out Low_Alert);
+>
+>   type Timed_Alert is abstract new Alert with record    --  still abstract:
+>     Deadline : Duration := 1.0;                         --  Handle is inherited
+>   end record;                                           --  as abstract
+>
+>   procedure Process (A : in out Alert'Class);
+> end Alerts;
+>
+> package body Alerts is
+>   function Urgent (A : Alert) return Boolean is
+>   begin
+>     return A.Raised_At > 60.0;
+>   end Urgent;
+>
+>   procedure Handle (A : in out Low_Alert) is
+>   begin
+>     A.Raised_At := 0.0;
+>   end Handle;
+>
+>   procedure Process (A : in out Alert'Class) is
+>   begin
+>     if not Urgent (A) then
+>       Handle (A);                  --  dispatches: Handle has a body for
+>     end if;                        --  every type an object can have
+>   end Process;
+> end Alerts;
+> ```
+
+#### 3.10.5 Interface Types
+
+> ```ebnf
+> interface_type_definition ::=
+>    [limited | task | protected | synchronized] interface
+>       [and interface_list]
+>
+> interface_list ::= subtype_mark {and subtype_mark}
+> ```
+>
+> An *interface type* is an abstract tagged type with no components. Its
+> primitive subprograms must each be abstract or a null procedure (see
+> [6.1](#61-subprogram-declarations)). A type may be derived from one
+> parent type and, in addition, from any number of interfaces, its
+> *progenitors*, named after the word `and`; an interface may itself have
+> progenitors, and a type may be derived from an interface as its parent.
+> Every type named in an interface list must be an interface.
+>
+> A type derived from an interface inherits its primitive operations and
+> *implements* the interface: it must override each abstract one, unless it
+> is itself abstract, and it inherits each null procedure as a procedure
+> that does nothing. Where a type inherits homographs from its parent and
+> from a progenitor, or from two progenitors, one operation of the type
+> serves them all.
+>
+> `I'Class`, for an interface I, covers every type that has I as an
+> ancestor. A value of such a type is converted to `I'Class` implicitly
+> where that type is expected. A value of `I'Class` may be converted to
+> another interface's class-wide type, or to the class-wide type of a
+> tagged type; the conversion checks that the type identified by the tag
+> has the target as an ancestor, and CONSTRAINT_ERROR is raised otherwise.
+> Membership tests apply as for any class-wide type.
+>
+> An interface declared without a word before `interface` is nonlimited,
+> and so is every type derived from it. A limited interface may be the
+> progenitor of limited and of nonlimited types. A task interface, a
+> protected interface and a synchronized interface are limited, and are
+> implemented by task types and protected types (see
+> [9.13](#913-synchronized-interfaces)); a type derived from one must be,
+> respectively, a task interface, a task type or a private extension; a
+> protected interface, a protected type or a private extension; or any of
+> these.
+>
+> **Example of interfaces and of a type with two progenitors:**
+>
+> ```ada
+> package Things is
+>   type Printable is interface;
+>   function Image (P : Printable) return String is abstract;
+>   procedure Reset (P : in out Printable) is null;
+>
+>   type Sized is limited interface;
+>   function Size (S : Sized) return Natural is abstract;
+>
+>   type Point is tagged record
+>     X : Integer := 0;
+>   end record;
+>
+>   type Square is new Point and Printable and Sized with record
+>     Side : Natural := 1;
+>   end record;
+>   overriding function Image (S : Square) return String;
+>   overriding function Size (S : Square) return Natural;
+>
+>   function Show (P : Printable'Class) return String;
+>   function Bigger (Left, Right : Sized'Class) return Boolean;
+> end Things;
+>
+> package body Things is
+>   function Image (S : Square) return String is
+>   begin
+>     return "square" & Natural'Image (S.Side);
+>   end Image;
+>
+>   function Size (S : Square) return Natural is
+>   begin
+>     return S.Side * S.Side;
+>   end Size;
+>
+>   function Show (P : Printable'Class) return String is
+>   begin
+>     if P in Sized'Class then                  --  does its type implement Sized?
+>       return Image (P) & Natural'Image (Size (Sized'Class (P)));
+>     end if;
+>     return Image (P);
+>   end Show;
+>
+>   function Bigger (Left, Right : Sized'Class) return Boolean is
+>   begin
+>     return Size (Left) > Size (Right);
+>   end Bigger;
+> end Things;
+> ```
+
+#### 3.10.6 The Package Ada.Tags
+
+> For a prefix S that denotes a subtype of a specific tagged type, `S'Tag`
+> yields the tag of that type. For a prefix X that is an object of a
+> class-wide type, `X'Tag` yields the tag of the object. In the default
+> mode X may also be an object of a specific tagged type, and the result is
+> the tag of that type; under `-ada22` such a prefix is rejected. The
+> value is of the type `Tag`, which the package STANDARD declares (see
+> [8.6](#86-the-package-standard)) and the library package `Ada.Tags`
+> makes available as a subtype:
+>
+> ```ada
+> package Ada.Tags is
+>   pragma Preelaborate;
+>   subtype Tag is Standard.Tag;
+>   No_Tag : constant Tag := null;
+>   Tag_Error : exception;
+>
+>   function Expanded_Name           (T : Tag) return String;
+>   function Wide_Expanded_Name      (T : Tag) return Wide_String;
+>   function Wide_Wide_Expanded_Name (T : Tag) return Wide_Wide_String;
+>   function External_Tag (T : Tag) return String;
+>   function Internal_Tag (External : String) return Tag;
+>   function Descendant_Tag (External : String; Ancestor : Tag) return Tag;
+>   function Is_Descendant_At_Same_Level
+>     (Descendant, Ancestor : Tag) return Boolean;
+>   function Parent_Tag (T : Tag) return Tag;
+>   type Tag_Array is array (Positive range <>) of Tag;
+>   function Interface_Ancestor_Tags (T : Tag) return Tag_Array;
+>   function Is_Abstract (T : Tag) return Boolean;
+> end Ada.Tags;
+> ```
+>
+> `Expanded_Name` returns the full expanded name of the first subtype of
+> the type, in upper case, starting with the library unit that encloses it.
+> `External_Tag` returns the same string, unless the external tag of the
+> type is specified: by the aspect `External_Tag` on its declaration, or
+> by the attribute definition clause `for T'External_Tag use ...;`, with
+> a static string that is not empty. The attribute `T'External_Tag`
+> yields the external tag of a tagged type `T`; `T` may be a tagged
+> private type or a private extension, and the clause may be given for
+> one before its full declaration. Two types cannot be given the same
+> external tag: the second clause is refused when the program is
+> compiled. `Internal_Tag` returns the
+> tag whose external tag is the given string; the comparison is exact,
+> upper case included. It finds the types declared at the library level,
+> and raises `Tag_Error` for any other string, the external tag of a type
+> declared within a subprogram included. `Descendant_Tag` does the same
+> and also raises `Tag_Error` if the type found is not derived from the
+> type of `Ancestor`. `Parent_Tag` returns `No_Tag` for a type that has no
+> parent. Each function but `Internal_Tag` and `Descendant_Tag` raises
+> `Tag_Error` when given `No_Tag`.
+>
+> The generic function `Ada.Tags.Generic_Dispatching_Constructor` creates a
+> value of the type a tag identifies:
+>
+> ```ada
+> generic
+>   type T (<>) is abstract tagged limited private;
+>   type Parameters (<>) is limited private;
+>   with function Constructor (Params : not null access Parameters)
+>     return T is abstract;
+> function Ada.Tags.Generic_Dispatching_Constructor
+>   (The_Tag : Tag; Params : not null access Parameters) return T'Class;
+> ```
+>
+> An instance calls the `Constructor` of the type identified by `The_Tag`,
+> with `Params`, and returns its result. `Tag_Error` is raised if
+> `The_Tag` is `No_Tag`, identifies an abstract type, identifies a type
+> that is not in the class of the actual for T, or identifies a type
+> declared more deeply than the instance.
+>
+> **Example of tags and of a dispatching constructor:**
+>
+> ```ada
+> with Ada.Tags.Generic_Dispatching_Constructor;
+> package Makers is
+>   type Thing is abstract tagged record
+>     Seed : Integer := 0;
+>   end record;
+>   function Make (Params : not null access Integer) return Thing is abstract;
+>
+>   type Small is new Thing with null record;
+>   overriding function Make (Params : not null access Integer) return Small;
+>
+>   type Large is new Thing with record
+>     Extra : Integer := 0;
+>   end record;
+>   overriding function Make (Params : not null access Integer) return Large;
+>
+>   function Build is
+>     new Ada.Tags.Generic_Dispatching_Constructor (Thing, Integer, Make);
+> end Makers;
+>
+> package body Makers is
+>   function Make (Params : not null access Integer) return Small is
+>   begin
+>     return (Seed => Params.all);
+>   end Make;
+>
+>   function Make (Params : not null access Integer) return Large is
+>   begin
+>     return (Seed => Params.all, Extra => 2 * Params.all);
+>   end Make;
+> end Makers;
+>
+> with Ada.Tags; use Ada.Tags;
+> with Makers;   use Makers;
+> with Text_IO;
+> procedure Construct is
+>   Seed : aliased Integer := 21;
+>   A : constant Thing'Class := Build (Small'Tag, Seed'Access);
+>   B : constant Thing'Class := Build (Internal_Tag ("MAKERS.LARGE"), Seed'Access);
+> begin
+>   Text_IO.Put_Line (Expanded_Name (A'Tag));              --  MAKERS.SMALL
+>   Text_IO.Put_Line (Expanded_Name (Parent_Tag (B'Tag))); --  MAKERS.THING
+>   Text_IO.Put_Line (Integer'Image (Large (B).Extra));    --   42
+> end Construct;
+> ```
+
+#### 3.10.7 Representation of Tagged Types
+
+> An object of a tagged type that carries its tag is laid out as follows:
+> the tag, which occupies one word (the size of an address) at offset 0;
+> then the components of the root type of its class; then the components
+> each extension adds, in the order of derivation. An extension is thus a
+> prefix-compatible continuation of its parent, and a view conversion to an
+> ancestor needs no adjustment of the address. On a target whose addresses
+> are 64 bits, a tagged record with one component of type INTEGER has a
+> size of 128 bits, is aligned on 8 storage units, and holds the component
+> at position 8.
+>
+> The tag is the address of a descriptor of the type, which holds the
+> address of the body of each primitive operation. A dispatching call
+> reads the tag from the object, reads the address of the operation at a
+> position fixed for the class, and calls it. A value of `T'Class`, for a
+> tagged type T, is referred to by one address, since the object holds its
+> tag. A value of `I'Class`, for an interface I, is referred to by two
+> words: the address of the object, and the address of the table of the
+> operations of I for the type of the object. An object has one tag
+> however many interfaces its type implements.
+>
+> Everything a descriptor holds beyond the operations exists only in a
+> program that asks for it:
+>
+> | The descriptor holds | When the program |
+> |---|---|
+> | the ancestors of the type | tests membership in a class, or converts a class-wide value to a type or class |
+> | the size of the type, and how to copy and compare its values | declares, assigns, compares or allocates a class-wide object |
+> | how to finalize and adjust its objects | has a controlled part anywhere in the class |
+> | the expanded name and the external tag | calls `Expanded_Name` or `External_Tag` |
+> | an entry in the table of external tags | calls `Internal_Tag`, uses `T'Class'Input` or instantiates the dispatching constructor |
+> | its stream operations | uses `T'Class'Read`, `'Write` or `'Output` |
+> | a table of operations for each interface | converts a value to the class-wide type of an interface |
+> | what a C++ class requires | gives the type the convention `CPP` (see [13.9](#139-interface-to-other-languages)) |
+>
+> *A tag that is never read is not stored.* A tagged type and the types
+> derived from it form a tree that keeps its tag or leaves it out as a
+> whole. Where nothing in the program can read the tag of any type of the
+> tree, no object of those types has a tag word: each is laid out as its
+> components alone, like an untagged record, and no descriptor is produced.
+> Its primitive operations, the operations of a controlled type included
+> (see [7.7](#77-controlled-types)), are then all statically bound. The
+> predefined roots `Controlled` and `Limited_Controlled` have no components
+> of their own, so a type derived from one of them and never viewed as a
+> class is exactly the size of what it declares: a controlled record with
+> one component of type INTEGER has a size of 32 bits, an alignment of 4
+> and its component at position 0, where the same record with its tag kept
+> has a size of 128 bits, an alignment of 8 and its component at position 8.
+>
+> The tag of a tree is kept when any of the following occurs in the
+> program:
+>
+> - a class-wide type of the tree is named: `T'Class` as the type of an
+>   object, a formal parameter, a result or a designated type, in a
+>   conversion or in a membership test;
+>
+> - the attribute `'Tag` is applied to a type or an object of the tree;
+>
+> - a call of a primitive operation dispatches, or is tag indeterminate;
+>
+> - a type of the tree is an interface or has a progenitor;
+>
+> - a type of the tree has the convention `CPP`, or is named in an Import
+>   or Export;
+>
+> - the program calls `Ada.Tags.Internal_Tag`, uses a `'Class'Input`
+>   attribute or instantiates `Generic_Dispatching_Constructor`: every
+>   tagged type of the program then keeps its tag, since any of them can be
+>   reached by its tag alone;
+>
+> - under separate compilation (see Appendix
+>   [F](#f-implementation-dependent-characteristics)), the type is
+>   declared where other compilation units can see it. A unit compiled on
+>   its own cannot know what its clients do, so such a type keeps its tag;
+>   a type declared in a body is still decided by that body alone. When a
+>   program is compiled from its sources by one command, the compiler sees
+>   every use and decides for the whole program. The library file of a
+>   unit records the layout it used for each such type, and the binding
+>   step refuses to combine units that "were compiled with different
+>   layouts of the type".
+>
+> The attributes `'Size`, `'Alignment` and `'Position`, and the size of an
+> object, report the layout the type has in the program at hand.
+>
+> Representation clauses for a tagged type are obeyed as written. A record
+> representation clause may place a component at offset 0 of a type that
+> carries no tag, and a size clause may give such a type the size of its
+> components. For a type that keeps its tag, a clause that places the
+> components after the first word is obeyed with the tag in place. A
+> clause that leaves no room for a tag the program reads is an error
+> reported at the clause, with a note at the construct that reads the tag:
+> "the storage place of 'N' leaves no room for the tag that every object
+> of 'Laid_Out' carries".
+>
+> **Example of the two layouts:**
+>
+> ```ada
+> with Ada.Finalization;
+> package Kinds is
+>   type Bare is new Ada.Finalization.Controlled with record
+>     N : Integer := 0;
+>   end record;       --  Bare'Size = 32, Bare'Alignment = 4, N'Position = 0
+>
+>   type Viewed is new Ada.Finalization.Controlled with record
+>     N : Integer := 0;
+>   end record;       --  Viewed'Size = 128, Viewed'Alignment = 8, N'Position = 8
+>
+>   function Seen (V : Viewed'Class) return Integer;   --  names the class of
+> end Kinds;                                           --  Viewed, not of Bare
+> ```
+>
+> **Example of representation clauses for tagged types:**
+>
+> ```ada
+> type Laid_Out is new Ada.Finalization.Controlled with record
+>   N : Integer   := 5;
+>   C : Character := 'c';
+> end record;
+> for Laid_Out use record       --  legal while nothing reads the tag
+>   C at 0 range 0 .. 7;
+>   N at 4 range 0 .. 31;
+> end record;
+>
+> type Viewed is tagged record
+>   N : Integer   := 7;
+>   C : Character := 'v';
+> end record;
+> for Viewed use record         --  leaves the first words to the tag
+>   C at 16 range 0 .. 7;
+>   N at 20 range 0 .. 31;
+> end record;
+> ```
 
 ---
 
@@ -4281,7 +5979,7 @@ Standard.Boolean -- The name of a predefined type (see 8.6 and C)
 > (Next_Car.Owner.Month is not allowed).
 
 > [!IMPORTANT]
-> **Extension — dot notation for a subprogram call (off under `-ada83`).**
+> **Extension — dot notation for a subprogram call (off under `-ada83`; on a prefix that is not of a tagged type, off under `-ada22` as well).**
 >
 > This paragraph describes a language extension. It is admitted by
 > default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
@@ -4342,9 +6040,7 @@ Standard.Boolean -- The name of a predefined type (see 8.6 and C)
 > exactly as for the written-out call; the prefixed call is ambiguous if
 > they do not. Written without an actual parameter part, a prefixed call
 > that is a statement calls a procedure, and one anywhere else calls a
-> function. The subprogram is determined at compile time from the type of
-> the prefix; no
-> dispatching takes place. Within a generic unit, a prefixed call whose
+> function. Within a generic unit, a prefixed call whose
 > prefix is of a formal type is resolved in each instance against the actual
 > type, as every call within an instance is.
 >
@@ -4367,9 +6063,117 @@ Standard.Boolean -- The name of a predefined type (see 8.6 and C)
 > end Main;
 > ```
 >
+> In the default mode the prefix may be of any type. This is a
+> relaxation (see [1.1.2](#112-relaxations-of-the-default-mode)): under
+> `-ada22` the prefix must be of a tagged type, or of an access type
+> designating one, as ISO/IEC 8652:2023 4.1.3(9.1) requires. What counts
+> there is the view of the type in force where the call is written, not
+> the type's completion: a private type whose full type is tagged is
+> untagged outside the package that declares it, so a prefixed call on it
+> is a prefixed call on a prefix that is not of a tagged type, and the
+> same call written inside that package is not. When the
+> prefix is of a specific type, the
+> subprogram is determined at compile time from the type of the prefix,
+> and no dispatching takes place, even where the subprogram is a
+> primitive operation of a tagged type. When the prefix is of a
+> class-wide type `T'Class`, the subprograms considered are the
+> primitive operations of T, whose first formal is of type T or is an
+> access parameter designating T, and the subprograms whose first formal
+> is of a class-wide type that covers T; a call of a primitive operation
+> then dispatches on the tag of the prefix (see
+> [3.10.3](#3103-dispatching-operations)). An operation that a type
+> overrides hides the inherited one, so a prefixed call names the
+> overriding operation.
+>
+> ```ada
+> package Queues is
+>   type Queue is tagged record
+>     Length : Natural := 0;
+>   end record;
+>   procedure Put (Q : in out Queue; Item : Integer);
+>   function  Is_Empty (Q : Queue) return Boolean;
+>   procedure Drain (Q : in out Queue'Class);          --  class-wide
+> end Queues;
+>
+> package body Queues is
+>   procedure Put (Q : in out Queue; Item : Integer) is
+>   begin
+>     Q.Length := Q.Length + (if Item >= 0 then 1 else 0);
+>   end Put;
+>
+>   function Is_Empty (Q : Queue) return Boolean is
+>   begin
+>     return Q.Length = 0;
+>   end Is_Empty;
+>
+>   procedure Drain (Q : in out Queue'Class) is
+>   begin
+>     if not Q.Is_Empty then           --  dispatches: Q is class-wide
+>       Q.Length := 0;
+>     end if;
+>   end Drain;
+> end Queues;
+>
+> with Queues;
+> procedure Serve is
+>   Q : Queues.Queue;
+> begin
+>   Q.Put (7);                         --  statically bound: Queues.Put (Q, 7)
+>   Q.Drain;                           --  the class-wide Queues.Drain (Q)
+> end Serve;
+> ```
+>
 > Under `-ada83`, a selected component that would be a prefixed call is
 > rejected as the language extension it is; a selector that names no such
 > subprogram draws the same message with or without `-ada83`.
+>
+> A prefixed view may be renamed. The renaming declares a subprogram whose
+> profile is the operation's without its first formal, and whose body calls
+> the operation with the prefix. The prefix is evaluated once, where the
+> renaming stands, so a prefix that is a function call is not called again
+> at each use of the name:
+>
+> ```ada
+> Counter   : aliased Gauge;
+> function  Read return Integer renames Counter.Value;
+> procedure Write (To : Integer) renames Counter.Set;
+>
+> function  Chosen return access Gauge;        --  called once, below
+> function  Read_Chosen return Integer renames Chosen.Value;
+> ```
+>
+> The prefix is renamed as an object, and so it must be a name that could
+> itself be renamed as one: a subcomponent that depends on the
+> discriminants of a variable whose nominal subtype is unconstrained is
+> refused, in every mode, because the variant the component lies in, or
+> the bounds it was given, can change while the renaming still names it.
+>
+> A prefix that has more than one reading is left to resolution instead,
+> and is evaluated at each use: which subprogram the view names is settled
+> only once the selector has chosen among those readings.
+>
+> A prefixed view may also be the actual for a generic formal subprogram,
+> and is matched against the formal by that same profile. Each actual
+> evaluates its own prefix once, where the instantiation stands:
+>
+> ```ada
+> generic
+>   with function  Read  return Integer;
+>   with procedure Write (Value : in Integer);
+> procedure Check (Message : in String);
+>
+> procedure Check_Counter is new Check (Counter.Value, Counter.Set);
+> ```
+>
+> A prefixed view is *intrinsic*, and so is a renaming of one (ISO/IEC
+> 8652:2023 6.3.1(10.1)). `'Access` of either is refused in every mode:
+> there is no subprogram for the access value to designate, only an
+> operation and an object bound together.
+>
+> A predefined operator is intrinsic too (ISO/IEC 8652:2023 6.3.1(17/3)),
+> and a renaming of one carries that convention with it. `'Access` and
+> `'Address` of either are refused in every mode, for the same reason: the
+> language declares the operator and gives it no body to point at.
 
 #### 4.1.4 Attributes
 
@@ -4419,6 +6223,65 @@ and 3.6.2) Pool (K)'Terminated -- True if task Pool (K) is terminated (see [9.2]
 and 9.9) Date'Size -- number of bits for records of type Date (see [3.7](#37-record-types) and
 13.7.2) Message'Address -- address of the record variable Message (see [3.7.2](#372-discriminant-constraints) and
 13.7.2)
+
+> **Extension — the 'Has_Same_Storage and 'Overlaps_Storage attributes (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 13.3(73.1) to
+> (73.10).
+>
+> For a prefix X that denotes an object, and an operand Y that is a name
+> denoting an object:
+>
+> - `X'Has_Same_Storage (Y)` yields TRUE if X and Y occupy exactly the
+>   same storage and that storage is not empty;
+>
+> - `X'Overlaps_Storage (Y)` yields TRUE if X and Y have at least one
+>   storage element in common.
+>
+> The result is of the type BOOLEAN. The prefix and the operand may be of
+> any types, and may be components, slices, dereferences and formal
+> parameters as well as declared objects; each must be the name of an
+> object, not a value and not a type. Each name is evaluated once. The
+> comparison is made in storage elements, as `'Address` reports them, so
+> two components packed into one storage element are not told apart. An
+> object of size zero overlaps nothing and has the same storage as nothing.
+>
+> ```ada
+> procedure Copy (Source : String; Target : in out String) is
+> begin
+>   if Source'Has_Same_Storage (Target) then
+>     return;                                  --  nothing to do
+>   elsif Source'Overlaps_Storage (Target) then
+>     for I in reverse Source'Range loop       --  copy from the far end
+>       Target (Target'First + (I - Source'First)) := Source (I);
+>     end loop;
+>   else
+>     Target := Source;
+>   end if;
+> end Copy;
+> ```
+
+> **Extension — the 'Partition_ID attribute (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 E.1(9).
+>
+> For a prefix E that denotes a library-level declaration, `E'Partition_ID`
+> yields a value of the type *universal_integer* that names the partition
+> in which E was elaborated. The prefix must denote a declaration of the
+> library level, and not one of or within a declared-pure library unit,
+> of which every partition elaborates its own copy. The partitions of a
+> program are numbered 1, 2 and so on in the order the options that build
+> it name them ([10.5](#105-elaboration-of-library-units)), and a program
+> built with no such option is the one partition 0; these are the values
+> of `System.RPC.Partition_ID` by which the communication subsystem knows
+> a partition. [F.12](#f12-the-specialized-needs-annexes) says what of
+> the distribution annex is provided.
 
 ### 4.2 Literals
 
@@ -4591,6 +6454,44 @@ determines the required type for each of its components.
 > expression enclosed by parentheses: this is a consequence of the fact that named
 > notation is required for an aggregate with a single component.
 
+> **Extension — a static aggregate is constant data (admitted under `-ada83` as well).**
+>
+> This paragraph describes a characteristic of the implementation. It
+> changes the meaning of no program and applies in every mode.
+>
+> An aggregate each of whose components is given by a static scalar
+> expression, by **null**, by a static string, or by another such
+> aggregate is not built during execution. It is emitted as constant
+> data, with its bounds if it has any. A constant or a variable declared
+> at the library level and initialized by such an aggregate needs no
+> elaboration code: its initial value is part of the program image. A
+> library-level constant so initialized is placed in read-only storage.
+> Within a subprogram, an object initialized by such an aggregate is one
+> copy from a constant. A catenation of string and character literals is
+> likewise the one literal it spells.
+>
+> An aggregate that looks static keeps its checks and is built during
+> execution when a constant could not state it: when a component value
+> fails a constraint or a predicate that must raise an exception, when the
+> type has a packed, biased or otherwise specified representation that the
+> component values do not have as written, when the type is tagged or
+> controlled, or when a component needs a call.
+>
+> ```ada
+> package Static_Tables is
+>   type Run is record
+>     First, Last : Natural;
+>   end record;
+>   type Run_List is array (Positive range <>) of Run;
+>   type Triple is array (1 .. 3) of Integer;
+>
+>   Runs   : constant Run_List := ((4101, 4102), (4103, 4104));   --  read-only data
+>   Named  : constant Triple   := (3 => 4303, 1 => 4301, 2 => 4302);
+>   Joined : constant String   := "left-" & "right";              --  one literal
+>   Counts : Triple := (4601, 4602, 4603);       --  initialized in the image
+> end Static_Tables;
+> ```
+
 #### 4.3.1 Record Aggregates
 
 If the type of an aggregate is a record type, the component names given as
@@ -4598,12 +6499,24 @@ choices must denote components (including discriminants) of the record type. If
 the choice others is given as a choice of a record aggregate, it must represent
 at least one component. A component association with the choice others or with
 more than one choice is only allowed if the represented components are all of
-the same type. The expression of a component association must have the type of
-the associated record components.
+the same type; two components of anonymous access types are of one type here
+when their subtypes statically match. The expression of a component association
+must have the type of the associated record components, and is judged against
+every component it gives a value to: where it is `X'Access` it must live as long
+as each of them, and where it is an allocator each of their types must have
+storage to take the object from.
 
 The value specified for a discriminant that governs a variant part must be given
 by a static expression (note that this value determines which dependent
-components must appear in the record value).
+components must appear in the record value). The discriminant is the one that
+governs the part wherever its value comes from: where the aggregate is of a type
+derived from one with a variant part, and the derivation gives the governing
+discriminant its value, that value must be static as well. A variant part nested
+within a variant the aggregate does not select is governed by no value of the
+aggregate, so the discriminant that governs it may be given by any expression.
+By default a value that is not static is taken where its nominal subtype admits
+only one variant of the part, since no other could be chosen (see
+[1.1.2](#112-relaxations-of-the-default-mode)).
 
 For the evaluation of a record aggregate, the expressions given in the component
 associations are evaluated in some order that is not defined by the language.
@@ -4949,6 +6862,117 @@ F : String (1..1) := (1 => 'F'); -- A one component aggregate: same as "F"
 > Aggregate aspect is not allowed in strict mode") and so is the aggregate
 > itself ("an aggregate in square brackets is not allowed in strict mode").
 
+#### 4.3.3 Extension Aggregates
+
+> **Extension — extension aggregates (off under `-ada83`).**
+>
+> This section describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`: "an extension aggregate is not
+> allowed in strict mode". It follows ISO/IEC 8652:2023 clause 4.3.2.
+>
+> A value of a type extension (see [3.10.1](#3101-type-extensions)) may be
+> written as a record aggregate that gives every component, those
+> inherited from its ancestors first, or as an *extension aggregate*, which
+> gives a value for an ancestor and then the components added since:
+>
+> ```ebnf
+> extension_aggregate ::=
+>    (ancestor_part with record_component_association_list)
+>
+> ancestor_part ::= expression | subtype_mark
+>
+> record_component_association_list ::=
+>      record_component_association {, record_component_association}
+>    | null record
+> ```
+>
+> The type of the aggregate is determined by the context and must be a
+> type extension. The ancestor part names a type the aggregate's type is
+> derived from, directly or through other extensions, or is an expression
+> of such a type; the type of the aggregate is not its own ancestor. Every
+> type between the ancestor and the type of the aggregate must be a record
+> extension whose components are visible at the place of the aggregate: an
+> extension aggregate "reaches its ancestor part through record extensions
+> only", and does not cross a private extension. The ancestor itself may
+> be a private type or an abstract type.
+>
+> Where the ancestor part is a subtype mark, the parent part it stands for
+> is default initialized, so the subtype it names must not have unknown
+> discriminants: a formal tagged private type declared `(<>)`, and any
+> type whose discriminants are unknown at the place of the aggregate,
+> must be given as an expression instead. The question is asked of the
+> view the aggregate's type is descended from, not only of the ancestor
+> as it stands here: a type that extends a partial view whose
+> discriminants are unknown keeps them unknown wherever it is itself
+> visible, so an aggregate of it names no ancestor by subtype mark, even
+> where the full view of the ancestor is in sight.
+>
+> The ancestor part is resolved on its own: neither the type of the
+> aggregate nor the values its associations give may be used to choose
+> among the readings of an overloaded name, so a name with more than one
+> reading that delivers a specific tagged type is ambiguous there.
+>
+> The association list gives the components that the type of the aggregate
+> has and the ancestor type has not, under the rules of a record aggregate
+> (see [4.3.1](#431-record-aggregates)): each exactly once, positionally or
+> by name, with `others` for the rest and `<>` for a component that is to
+> be initialized by default. Naming a component of the ancestor there is
+> an error, and so is leaving an added component without a value. The
+> list is `null record` when no component is added.
+>
+> When the ancestor part is a subtype mark, the ancestor's components are
+> initialized as those of a declared object of that subtype would be: by
+> their default expressions, and, for a controlled ancestor, by a call of
+> `Initialize` (see [7.7](#77-controlled-types)). A type whose
+> discriminants have no defaults cannot be named in this way unless the
+> subtype mark constrains them; the aggregate then has the discriminants
+> of that subtype. When the ancestor part is an expression, its value is
+> copied into the ancestor part of the aggregate; it is evaluated before
+> the associations. An ancestor part of a limited type is an aggregate or
+> a function call, and is built in the ancestor part of the aggregate
+> rather than copied there (see [7.4.4](#744-limited-types)).
+>
+> Where the type of the aggregate has a discriminant part of its own, the
+> new discriminants are given in the association list, and a check is made
+> that the discriminants of the ancestor part have the values that the
+> derived type definition prescribes for them; CONSTRAINT_ERROR is raised
+> otherwise.
+>
+> A component that the list gives as `<>` is initialized as a stand-alone
+> object of its subtype is: it takes its default value, and `Initialize`
+> is then called for it if it is controlled and for its controlled parts.
+>
+> **Examples of extension aggregates:**
+>
+> ```ada
+> with Geometry; use Geometry;
+> package Samples is
+>   Origin : constant Shape  := (X => 0, Y => 0);
+>   Unit   : constant Circle := (Origin with Radius => 1);    --  a value
+>   Wide   : constant Circle := (Shape with Radius => 10);    --  defaults
+>   Plain  : constant Circle := (X => 3, Y => 4, Radius => 5);
+>   Mark   : constant Marker := (Shape'(1, 2) with null record);
+> end Samples;
+> ```
+>
+> **Examples for an extension with a discriminant part:**
+>
+> ```ada
+> subtype Length is Natural range 0 .. 40;
+> type Root (D1 : Length) is tagged record
+>   S1  : String (1 .. D1) := (others => 'r');
+>   Acc : Natural := 356;
+> end record;
+> type Renamed (N : Length) is new Root (D1 => N) with record
+>   S2 : String (1 .. N) := (others => 'n');
+> end record;
+>
+> R1 : Renamed := (N => 3, S1 => "abc", Acc => 1, S2 => "xyz");
+> E1 : Renamed := (Root with N => 3, S2 => "nnn");
+> E2 : Renamed := (Root'(D1 => 3, S1 => "abc", Acc => 7) with N => 3, S2 => "xyz");
+> ```
+
 ### 4.4 Expressions
 
 An expression is a formula that defines the computation of a value.
@@ -5089,7 +7113,8 @@ A**(B**C) -- Expression (parentheses are required)
 > declaration. The choices of a case expression are never statically
 > unevaluated: they are what decides which alternative is chosen, so a choice
 > that cannot be evaluated is illegal even in an alternative that is not
-> selected.
+> selected, and even where the case expression itself stands in a dependent
+> expression that is statically unevaluated.
 >
 > By default, a name whose nominal subtype is static and constrained determines
 > the values a case statement's or case expression's choices must cover even
@@ -5383,7 +7408,13 @@ Equality for the discrete types is equality of the values. For real operands
 whose values are nearly equal, the results of the predefined relational
 operators are given in section [4.5.7](#457-accuracy-of-operations-with-real-operands). Two access values are equal either if they
 designate the same object, or if both are equal to the null value of the access
-type.
+type. Where one of the operands is of an anonymous access type, the operator is
+the equality of universal access, which is declared in package `Standard`, so an
+expanded name whose prefix denotes `Standard` denotes it; under `-ada22` the two
+operands must then designate one subtype, so the designated subtypes must
+statically match where they are elementary or array subtypes. The default mode compares the values
+whatever subtypes they designate (see
+[1.1.2](#112-relaxations-of-the-default-mode)).
 
 For two array values or two record values of the same type, the left operand is
 equal to the right operand if and only if for each component of the left operand
@@ -5455,6 +7486,110 @@ Archive in Disk_Unit -- Subtype membership test (see 3.7.3)
 > type have matching components if and only if their discriminants are equal. Two
 > nonnull arrays have matching components if and only if the value of the
 > attribute Length(N) for each index position N is the same for both.
+
+> **Extension — equality and membership for tagged types (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> The equality operator of a tagged type is a primitive operation of the
+> type. A function `"="` that the program declares for the type, with two
+> parameters of the type and the result BOOLEAN, overrides the predefined
+> one for every use of equality on the type, including uses at places
+> where the declaration is not visible, such as a client of a private type
+> whose `"="` is declared in the private part (ISO/IEC 8652:2023
+> 3.9.2(20), 4.5.2(15)).
+>
+> The predefined equality of a type extension is *composed*: two values
+> are equal if their parent parts are equal by the equality of the parent
+> type, whether predefined or declared by the program, and each component
+> the extension adds is equal to its counterpart, by the equality of the
+> component's type (ISO/IEC 8652:2023 4.5.2(14)). An extension that
+> declares no `"="` of its own therefore never loses an equality its
+> parent declared. The same composition applies to an untagged record
+> type with a component of a tagged type.
+>
+> For two operands of a class-wide type, equality dispatches: the result
+> is FALSE if the tags of the operands differ, and is otherwise given by
+> the equality of the type the tag identifies.
+>
+> A membership test may test the tag of a value of a tagged type. If the
+> subtype mark denotes a class-wide type `T'Class`, the test yields TRUE
+> if the tag of the value identifies T or a type derived from T. If it
+> denotes a specific tagged type and the tested value is class-wide, the
+> test yields TRUE only if the tag identifies exactly that type and the
+> value satisfies the constraint and the predicates of the subtype. For
+> an interface I, `X in I'Class` tests whether the type of X implements I.
+>
+> ```ada
+> package Versions is
+>   type Stamp is tagged record
+>     Major, Minor : Natural := 0;
+>     Note         : Character := ' ';
+>   end record;
+>   function "=" (Left, Right : Stamp) return Boolean;    --  ignores Note
+>
+>   type Build is new Stamp with record
+>     Number : Natural := 0;
+>   end record;       --  "=" is composed: Stamp's "=", then Number
+>
+>   function Same (Left, Right : Stamp'Class) return Boolean;
+> end Versions;
+>
+> package body Versions is
+>   function "=" (Left, Right : Stamp) return Boolean is
+>   begin
+>     return Left.Major = Right.Major and Left.Minor = Right.Minor;
+>   end "=";
+>
+>   function Same (Left, Right : Stamp'Class) return Boolean is
+>   begin
+>     return Left in Build'Class         --  a test of the tag
+>       and then Left = Right;           --  dispatches; FALSE if the tags differ
+>   end Same;
+> end Versions;
+> ```
+
+> **Extension — a membership test of an anonymous access value (off under
+> `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A membership test whose tested type is an access type admits an operand
+> of an anonymous access type, and a tested type that is anonymous admits
+> an operand of a named access type, when one of the two designated types
+> covers the other (ISO/IEC 8652:2023 4.5.2(3.1)). This is the rule the
+> equality of universal access follows, and it is what lets an access
+> parameter be tested against the named access type a program stores its
+> values in:
+>
+> ```ada
+> type Any_Shape is access all Shape'Class;
+>
+> procedure Keep (Item : access Shape) with
+>   Pre => Item in Any_Shape;
+> ```
+>
+> Where neither designated type covers the other the test is still
+> refused, in every mode: it could never be anything but FALSE.
+>
+> A test whose tested type is an access type asks whether the value could
+> be converted to the tested subtype and would then belong to it: the
+> operand's type must convert to the tested type; what the value
+> designates must live at least as long as the tested type does; the tag
+> of the object it designates must belong to the class of the designated
+> subtype; and a tested subtype that excludes null admits no null value.
+> A null value meets all but the last of these. A region known where the
+> unit is compiled decides the second there; a region carried by an access
+> parameter is weighed during execution. The test yields FALSE where a
+> condition fails and raises nothing, where the conversion itself would
+> raise PROGRAM_ERROR or CONSTRAINT_ERROR (ISO/IEC 8652:2023
+> 4.5.2(30.2/4)).
 
 #### 4.5.3 Binary Adding Operators
 
@@ -5569,6 +7704,23 @@ multiplication must always be explicitly converted to some numeric type. This
 ensures explicit control of the accuracy of the computation. The same
 considerations apply to division of a fixed point value by another fixed point
 value. No other operators are defined for the type universal_fixed.
+
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> Either operand of these two operators may also be a real literal or
+> another expression of the type *universal_real*, and the result converts
+> implicitly to the fixed point type its context names: `F := F * G;` and
+> `F := F * 0.5;` need no conversion. A universal_fixed result may also be
+> multiplied or divided by an integer, and that product takes the fixed
+> point type its own context names, so the inner product is converted to
+> that type and not to universal_fixed: `F := F * G * 2;` and
+> `F := F * G / 2;` need no conversion either, while `F := F * G * 0.5;`
+> still does, because its inner product would have to deliver
+> universal_fixed. The result is exact before it is
+> rounded toward zero to a multiple of the target's small.
 
 The exception Numeric_Error is raised by integer division, rem, and mod if the
 right operand is zero.
@@ -5897,6 +8049,82 @@ C : constant := 3 + 2; -- No implicit conversion: the type is universal_integer
 X = 3 and 1 = 2 -- Implicit conversion of 3, but not of 1 and 2
 ```
 
+> **Extension — conversions of tagged types (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clause 4.6.
+>
+> A value of a tagged type may be converted to an ancestor of its type, to
+> the class-wide type of an ancestor, and, when it is class-wide, to any
+> type of its class.
+>
+> - A conversion of an operand of a specific type to an ancestor type is
+>   always allowed and needs no check. The result has the components of
+>   the ancestor; when the operand is a variable the conversion is a *view
+>   conversion* and denotes the ancestor part of the same object, which
+>   may be assigned to and passed as an actual parameter of mode **in
+>   out** or **out**. The tag of the object is not changed by such an
+>   assignment.
+>
+> - A conversion to a class-wide type whose root is the type of the
+>   operand or an ancestor of it needs no check and is implicit where the
+>   class-wide type is expected.
+>
+> - A conversion of a class-wide operand to a specific type T, or to a
+>   class-wide type `T'Class`, checks that the tag of the operand
+>   identifies T or a type derived from T; CONSTRAINT_ERROR is raised
+>   otherwise. This is the *tag check* of
+>   [3.10.3](#3103-dispatching-operations), and `Tag_Check` suppresses it
+>   (see [11.7](#117-suppressing-checks)). No check is made where the
+>   type of the operand is already covered by the target.
+>
+> - A conversion of a specific type to a type derived from it is not
+>   allowed: the added components would have no value. An extension
+>   aggregate serves (see [4.3.3](#433-extension-aggregates)).
+>
+> - A conversion between the class-wide types of two interfaces, or from
+>   one to the class-wide type of a tagged type, makes the same check on
+>   the tag.
+>
+> A conversion to a subtype of a tagged type also checks the constraint
+> and the predicate of the subtype, as a conversion of any other type
+> does. A view conversion that is only written, as the target of an
+> assignment or an actual parameter of mode **out**, is not checked
+> first.
+>
+> A conversion between access types whose designated types are tagged
+> follows the same rules by way of the designated objects: converting an
+> access-to-class-wide value to an access to a specific type checks the tag
+> of the designated object, unless the value is null.
+> 
+> A view conversion between two array types denotes the same components
+> under another name, so the two types must agree on whether their
+> components are aliased: a view whose components were aliased would let
+> `'Access` name a component the object never made aliased. Under
+> `-ada22` such a view conversion is refused as well when a part of the
+> component type is tagged or private, because the layout such a part is
+> given is not open to view at the conversion; the default mode allows it
+> (see [1.1.2](#112-relaxations-of-the-default-mode)).
+>
+> ```ada
+> with Geometry; use Geometry;
+> procedure Convert (Any : in out Shape'Class) is
+>   C : Circle;
+>   S : Shape;
+> begin
+>   S := Shape (C);                 --  to an ancestor: no check
+>   Shape (C) := S;                 --  a view conversion as a variable:
+>                                   --  X and Y of C are assigned
+>   Move (Shape (Any), 1, 1);       --  statically bound to Move of Shape
+>   if Any in Circle'Class then
+>     C := Circle (Any);            --  checks the tag of Any
+>     Circle (Any).Radius := 2;     --  a view of Any as a Circle
+>   end if;
+> end Convert;
+> ```
+
 ### 4.7 Qualified Expressions
 
 A qualified expression is used to state explicitly the type, and possibly the
@@ -6073,6 +8301,44 @@ new Buffer' (Size => 80, Pos => 0, Value => (1..80 => 'A'))
 > procedure Show (C : access Cell);
 >
 > Show (new Cell' (0, null, null));  -- the cell is reclaimed once Show returns
+> ```
+
+> **Extension — an allocator that names a subpool (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> An allocator may name the subpool its object is to be taken from:
+>
+> ```ebnf
+> allocator ::=
+>    new [( subpool_handle_name )] subtype_indication
+>  | new [( subpool_handle_name )] qualified_expression
+> ```
+>
+> The name is a name, not an expression, and its type is
+> `System.Storage_Pools.Subpools.Subpool_Handle`. The access type must be
+> a pool-specific access type whose storage pool is a variable of a type
+> descended from `Root_Storage_Pool_With_Subpools`
+> (13.11.4, `System.Storage_Pools.Subpools`); otherwise the allocator is
+> rejected. The allocator calls the pool type's `Allocate_From_Subpool`
+> with the handle in place of its `Allocate`. An allocator of such an
+> access type that names no subpool calls the pool type's
+> `Default_Subpool_For_Pool` first and allocates from the handle that
+> returns; the inherited `Default_Subpool_For_Pool` raises Program_Error,
+> so a pool that offers no default serves only allocators that name one.
+>
+> An object allocated from a subpool is finalized when its subpool is
+> deallocated by `Ada.Unchecked_Deallocate_Subpool`, or when the
+> collection of its access type is finalized, whichever comes first; an
+> instance of `Unchecked_Deallocation` finalizes it there and then, and
+> none of the three finalizes it twice.
+>
+> ```ada
+> Room : Subpool_Handle := Create_Subpool (The_Pool);
+> Cell : Cell_Ref := new (Room) Cell' (0, null, null);
 > ```
 
 > **Extension — ownership of the objects allocated for anonymous access objects and components (off under `-ada83`).**
@@ -6310,6 +8576,17 @@ new Buffer' (Size => 80, Pos => 0, Value => (1..80 => 'A'))
 > component as a discriminant of an unconstrained type, which holds a
 > value, not an owner ([3.7.1](#371-discriminants)).
 
+
+> [!NOTE]
+> **Extension**
+>
+> *Allocators of a class-wide type.* An object an allocator creates lives as
+> long as the access type the allocator belongs to. Where that type
+> designates a class-wide type the allocator may name any specific type of
+> the class, so the type it names must not be declared deeper than the
+> access type is: a type declared in an inner subprogram or block cannot be
+> allocated through an access type declared outside it.
+
 ### 4.9 Static Expressions and Static Subtypes
 
 Certain expressions of a scalar type are said to be static. Similarly, certain
@@ -6362,6 +8639,14 @@ subtype of each discriminant is static, and in which each expression is static.
 >
 > Array attributes are not static: in particular, the Range attribute is not
 > static.
+>
+> Under `-ada22` an expression of a string type is static on the same terms,
+> and must likewise deliver a value: a catenation longer than the index subtype
+> of its type, and a qualified expression whose length is not the length its
+> subtype states, each raise CONSTRAINT_ERROR when evaluated and are illegal
+> where a static expression is required or where one is written as a membership
+> choice that the test has not already decided. The default mode takes such an
+> expression as written (see [1.1.2](#112-relaxations-of-the-default-mode)).
 
 ### 4.10 Universal Expressions
 
@@ -6572,6 +8857,56 @@ J := K; -- Will raise the exception Constraint_Error if K > 10
 > call, and similarly, as a component or slice of such a variable (see section [8.7](#87-the-context-of-overload-resolution)
 > for the context of overload resolution).
 
+> **Extension — the target name `@` (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`: "the target name @ is not allowed in
+> strict mode". It follows ISO/IEC 8652:2023 clause 5.2.1.
+>
+> ```ebnf
+> target_name ::= @
+> ```
+>
+> Within the expression of an assignment statement, the symbol `@` denotes
+> the variable being assigned, as a constant view of its value before the
+> assignment. The variable name is evaluated once, before the expression,
+> so that an index or a function call in it is not repeated however many
+> times `@` appears. The type of `@` is that of the variable. The target
+> name may appear only in the expression of an assignment statement; it is
+> not allowed in the variable name itself, in a declaration, or in any
+> other statement.
+>
+> ```ada
+> procedure Count_Up is
+>   type Table is array (1 .. 8) of Natural;
+>   Hits  : Table := (others => 0);
+>   Total : Natural := 0;
+>   function Slot return Positive is (1 + Total mod 8);
+> begin
+>   Total := @ + 1;                          --  Total := Total + 1;
+>   Hits (Slot) := @ + 1;                    --  Slot is called once
+>   Hits (1) := (if @ > 100 then 0 else @);  --  @ may appear more than once
+> end Count_Up;
+> ```
+
+> **Extension — assignment to class-wide and tagged variables (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> An assignment never changes the tag of its target. When the target is
+> of a class-wide type, a check is made that the tag of the value is the
+> tag of the target, and CONSTRAINT_ERROR is raised otherwise; this is a
+> tag check (see [3.10.3](#3103-dispatching-operations)). When the
+> expression is a tag-indeterminate call, the call takes the tag of the
+> target. When the type of the target is controlled or has controlled
+> parts, the assignment finalizes the target, copies the value and adjusts
+> the target (see [7.7](#77-controlled-types)). Under `-ada22` the target
+> cannot be of an abstract type.
+
 #### 5.2.1 Array Assignments
 
 If the variable of an assignment statement is an array variable (including a
@@ -6746,7 +9081,7 @@ end case;
 > literal), since this is the only way to cover all values of the type
 > universal_integer.
 
-> **Extension — the generalized case statement (off under `-ada83`).**
+> **Extension — the generalized case statement (off under `-ada83` and under `-ada22`).**
 >
 > This paragraph describes a language extension. It is admitted by
 > default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
@@ -6913,6 +9248,14 @@ end case;
 >      when [1 => 9, others => <>] => "nine first",
 >      when others                 => "other");
 > ```
+>
+> Selecting on a value that is not of a discrete type, or on a list of
+> expressions, goes beyond ISO/IEC 8652:2023 and is a relaxation of the
+> default mode (see [1.1.2](#112-relaxations-of-the-default-mode)). Under
+> `-ada22` such a case statement or case expression is refused: "a case
+> statement over a value that is not discrete is not allowed in strict
+> mode", "a case statement over a list of expressions is not allowed in
+> strict mode".
 
 ### 5.5 Loop Statements
 
@@ -7154,6 +9497,104 @@ end loop Summation;
 > not allowed in strict mode"), and the aspects with every aspect
 > specification.
 
+> [!IMPORTANT]
+> **Extension — parallel loops (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A loop may ask that its iterations run concurrently.
+>
+> ```ebnf
+> iteration_scheme ::= while condition
+>    | for loop_parameter_specification
+>    | for iterator_specification
+>    | parallel [(chunk_specification)] for loop_parameter_specification
+>
+> chunk_specification ::=
+>      integer_simple_expression
+>    | identifier in discrete_subtype_definition
+> ```
+>
+> **The word.** `parallel` is not a reserved word here; it is read as the
+> opening of a parallel construct only where a statement may begin and
+> where `for` or `do` follows it, with nothing between them or a
+> parenthesised chunk specification. A program that declares `Parallel`
+> as a type, an object or a subprogram keeps working, in every mode, and
+> no legal program changes meaning: no statement that begins with a name
+> can be followed by `for` or by `do`.
+>
+> **Chunks.** The iterations of a parallel loop are divided into chunks.
+> Each chunk is a separate logical thread of control with its own copy of
+> the loop parameter, and each covers one subrange of the range; the
+> subranges cover the whole range and do not overlap, the values within
+> a chunk are taken in increasing order, and the chunks take the
+> subranges in increasing order. An iteration scheme that begins with
+> `parallel` may not carry `reverse`, and runs over a discrete range: the
+> `of` and generalized-iterator forms above are refused.
+>
+> **How many.** A chunk specification states the greatest number of
+> chunks the loop may use, and is elaborated before the loop parameter
+> specification. In the first form the integer expression is evaluated;
+> in the second the discrete subtype definition is elaborated and the
+> number of values of the subtype is the number asked for. If that number
+> is less than one, PROGRAM_ERROR is raised. With no chunk specification
+> the loop asks for as many chunks as the program has processors. The
+> number of iterations is an upper bound in every case, so a loop over
+> four values never runs more than four chunks, and a loop over a null
+> range runs none and completes at once.
+>
+> **The chunk parameter.** The second form declares a chunk parameter,
+> which is a constant of the subtype the discrete subtype definition
+> gives, visible in the sequence of statements, and holding a distinct
+> value of that subtype in each chunk; the values increase with the
+> subranges. Where the discrete subtype definition is written as a bare
+> range, the chunk parameter is of that range's base type.
+>
+> ```ada
+> declare
+>   subtype Chunk_Number is Natural range 1 .. 8;
+>   Partial : array (Chunk_Number) of Natural := (others => 0);
+> begin
+>   parallel (Chunk in Chunk_Number)
+>   for I in Grid'Range (1) loop
+>     Partial (Chunk) := Partial (Chunk) + Row_Total (I);
+>   end loop;
+>   Put_Line (Natural'Image (Partial'Reduce ("+", 0)));
+> end;
+> ```
+>
+> **What a chunk is.** Each chunk is run by a task of the ordinary
+> runtime, created when the loop starts and awaited before the loop is
+> complete, with the base priority of the task that reached the loop; the
+> scheduler, the dispatching policies and the priority rules of
+> [9](#9-tasks-and-synchronization) and [D](#d-real-time-systems) apply to
+> it unchanged. A chunk may therefore do anything a task may do, an entry
+> call and a delay among them. The loop parameter's nominal subtype is
+> the first subtype of the range's type rather than the subtype the
+> discrete range names.
+>
+> **Leaving the construct.** An exception raised in a chunk and not
+> handled there leaves the parallel loop: the other chunks are asked to
+> stop, the loop waits for every chunk to complete, and then the loop
+> propagates that exception. A chunk that is asked to stop does so before
+> its next iteration, so a chunk already inside one may finish it. Where
+> two chunks raise at the same time one exception is propagated and the
+> other is lost. An exit statement that leaves the parallel loop works
+> the same way: the other chunks are asked to stop, the loop waits for
+> them, and execution carries on after the loop.
+>
+> A return statement may not stand in a parallel construct, and a
+> statement inside one may not name a loop around it: the compiler
+> refuses both, as it refuses a goto whose label lies outside. The
+> variables a chunk shares with the other chunks are the program's own
+> business; no check is made for conflicting uses.
+>
+> Under `-ada83` the construct is refused ("a parallel loop is not
+> allowed in strict mode").
+
 ### 5.6 Block Statements
 
 A block statement encloses a sequence of statements optionally preceded by a
@@ -7202,6 +9643,58 @@ Swap:
 >
 > Within a block statement, the block name can be used in expanded names denoting
 > local entities such as Swap.Temp in the above example (see [4.1.3](#413-selected-components) (f)).
+
+> [!IMPORTANT]
+> **Extension — parallel block statements (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A parallel block statement states two or more sequences of statements
+> that are to proceed concurrently.
+>
+> ```ebnf
+> parallel_block_statement ::=
+>     parallel [(chunk_specification)] do
+>        sequence_of_statements
+>     and
+>        sequence_of_statements
+>    {and
+>        sequence_of_statements}
+>     end do;
+> ```
+>
+> A chunk specification of a parallel block is an integer expression, and
+> is elaborated first; PROGRAM_ERROR is raised if its value is less than
+> one. The sequences are then grouped into chunks, no more of them than
+> the chunk specification asks for and no more than there are sequences,
+> and each chunk runs the sequences it was given one after another. With
+> no chunk specification each sequence is a chunk of its own. The block
+> statement is complete once every chunk is.
+>
+> ```ada
+> parallel do
+>   Traverse (Node.Left);
+> and
+>   Traverse (Node.Right);
+> and
+>   Put_Line ("walking " & Image (Node));
+> end do;
+> ```
+>
+> A chunk of a parallel block is a task of the ordinary runtime, as a
+> chunk of a parallel loop is, and a parallel block leaves the construct
+> on an exception by the rules the parallel loop extension of
+> [5.5](#55-loop-statements) states. A parallel block statement is not
+> given a simple name, a return statement may not stand in one, and a
+> sequence of statements of one is left by reaching its end: an exit
+> statement that is not inside a loop written in that sequence is
+> refused.
+>
+> Under `-ada83` the construct is refused ("a parallel block statement is
+> not allowed in strict mode").
 
 ### 5.7 Exit Statements
 
@@ -7536,6 +10029,64 @@ procedure Print_Header (Pages : in Natural;
 > default `with procedure P is null;` of a generic formal subprogram (see
 > [12.1.3](#1213-generic-formal-subprograms)) declares the same construct on
 > the formal side.
+
+> **Extension — overriding indicators (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`, where `overriding` is an identifier.
+> It follows ISO/IEC 8652:2023 clause 8.3.1.
+>
+> A subprogram declaration may state whether it overrides an inherited
+> subprogram:
+>
+> ```ebnf
+> overriding_indicator ::= [not] overriding
+>
+> subprogram_declaration ::=
+>    [overriding_indicator] subprogram_specification [aspect_specification];
+> ```
+>
+> An overriding indicator may precede a subprogram declaration, an
+> abstract subprogram declaration, a null procedure declaration, an
+> expression function, a subprogram body, a body stub, a subprogram
+> renaming declaration and the instantiation of a generic subprogram. It
+> may also precede an entry declaration and a protected operation (see
+> [9.13](#913-synchronized-interfaces)).
+>
+> With `overriding`, the declaration must override a subprogram that its
+> type inherits, or a predefined operator of its type: otherwise the
+> subprogram "is declared overriding, and it overrides no inherited
+> subprogram". With `not overriding`, it must not: otherwise it "is
+> declared not overriding, and it overrides an inherited subprogram". A
+> declaration without an indicator may do either. The indicator is
+> checked for every derived type, tagged or not, and is judged as the type
+> is seen where the declaration stands: a private type has equality
+> there, a limited one has not, and an operator of a type declared
+> elsewhere overrides nothing. An indicator on a body must agree with
+> what its declaration does.
+>
+> ```ada
+> package Labels is
+>   type Label is tagged record
+>     Width : Natural := 0;
+>   end record;
+>   procedure Draw (L : Label);
+>   function "=" (Left, Right : Label) return Boolean;    --  overrides the
+>                                                         --  predefined "="
+>   type Title is new Label with null record;
+>   overriding     procedure Draw (L : Title);
+>   not overriding procedure Underline (L : Title);
+> end Labels;
+>
+> package body Labels is
+>   procedure Draw (L : Label) is null;
+>   function "=" (Left, Right : Label) return Boolean is
+>     (Left.Width = Right.Width);
+>   overriding procedure Draw (L : Title) is null;
+>   procedure Underline (L : Title) is null;
+> end Labels;
+> ```
 
 ### 6.2 Formal Parameter Modes
 
@@ -7912,6 +10463,26 @@ either of these checks fails.
 > discriminants, since the formal parameter is then constrained exactly as the
 > corresponding actual parameter (see [3.7.1](#371-discriminants)).
 
+> **Extension — the actual for an explicitly aliased parameter (off under
+> `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by default
+> and under `-ada22`, but it is not part of ANSI/MIL-STD-1815A, and is
+> rejected when the compiler is invoked with `-ada83`; a program that
+> relies on it is not a legal Ada 83 program. It follows ISO/IEC 8652:2023
+> clause 6.4.1.
+>
+> A formal parameter whose specification says `aliased` takes an actual
+> that is an aliased view of an object; a value, and a view that is not
+> aliased, are refused, unless the type is tagged. When the type is
+> untagged and the nominal subtype of the actual does not statically match
+> the formal's, the formal's subtype must be unconstrained, its type must
+> have discriminants, and no partial view of that type may be
+> constrained — otherwise an access value taken of the formal would
+> designate an object of another subtype. A generic formal type is refused
+> there as a type with a constrained partial view is: its actual may have
+> one.
+
 #### 6.4.2 Default Parameters
 
 If a parameter specification includes a default expression for a parameter of
@@ -8078,9 +10649,27 @@ function Dot_Product (Left, Right : Vector) return Real is
 > accept statement, or within another extended return statement. The
 > return object must be of the result type of the function; when that type
 > is a scalar or an access type, the subtype of the object must statically
-> match the result subtype. The object is checked against the result
-> subtype as the value of a return statement is (see
+> match the result subtype. Under `-ada22` the subtype of the object must
+> also be statically compatible with the result subtype, so that a
+> constrained result subtype is met by a subtype that states the same
+> constraint; by default a subtype that states another, or none at all, is
+> accepted and the object is checked when it is returned (see
+> [1.1.2](#112-relaxations-of-the-default-mode)). The object is checked
+> against the result subtype as the value of a return statement is (see
 > [5.8](#58-return-statements)) when it is returned.
+>
+> Under `-ada22` the reserved word `aliased` stands on a return object
+> only where the object's type is *immutably limited*
+> (ISO/IEC 8652:2023 7.5(8.1)): a type whose every view is limited, so
+> that what a name of the object designates stays the object the call
+> delivers. Those are an explicitly limited record type, a task type, a
+> protected type, a synchronized interface, a limited private type that
+> is tagged or has an access discriminant with a default, and any type
+> derived from one of them -- each judged by the view in force where the
+> return object is declared, so a limited private type whose full type is
+> immutably limited is not one outside its own package. By default
+> `aliased` stands on any return object (see
+> [1.1.2](#112-relaxations-of-the-default-mode)).
 >
 > No assignment that the program can observe carries the object to the
 > caller: a controlled return object is neither adjusted nor finalized by
@@ -8109,6 +10698,16 @@ function Dot_Product (Left, Right : Vector) return Real is
 >   end return;
 > end Squares;
 > ```
+
+
+> [!NOTE]
+> **Extension**
+>
+> *A class-wide result.* The result of a function whose result subtype is
+> class-wide lives as long as the function itself, so the type of the value
+> returned, the subtype of the return object of an extended return
+> statement, and the type of the value that object starts with, may none of
+> them be declared deeper than the function is.
 
 ### 6.6 Parameter and Result Type Profile - Overloading of Subprograms
 
@@ -8199,9 +10798,37 @@ predefined type Boolean; it also implicitly overloads the inequality operator
 "/=" so that this still gives the complementary result to the equality operator.
 Explicit overloading of the inequality operator is not allowed.
 
+> **Extension — an explicit inequality operator (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clause 6.6.
+>
+> A function whose designator is the inequality operator "/=" may be
+> declared explicitly, by a subprogram specification, a renaming
+> declaration, a generic instantiation or a generic formal subprogram, so
+> long as its result is not of the predefined type Boolean: that one is
+> the operator an overloading of "=" declares, and it cannot be replaced.
+> An overloading of "=" whose result is of another type declares no "/="
+> with it.
+
 A renaming declaration whose designator is the equality operator is only allowed
 to rename another equality operator. (For example, such a renaming declaration
 can be used when equality is visible by selection but not directly visible.)
+
+> **Extension — a renaming of equality names any function (off under
+> `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default and under `-ada22`, but it is not part of ANSI/MIL-STD-1815A,
+> and the rule it lifts is restored when the compiler is invoked with
+> `-ada83`; a program that relies on it is not a legal Ada 83 program. It
+> follows ISO/IEC 8652:2023 clause 8.5.4, which states no such rule.
+>
+> A renaming declaration whose designator is the equality operator may
+> rename any function with a matching profile, not only another equality
+> operator.
 
 > [!NOTE]
 > Overloading of relational operators does not affect basic comparisons such as
@@ -8221,6 +10848,249 @@ A := B + C;
 A := "+"(B, C);
 A := "+"(Left => B, Right => C);
 ```
+
+### 6.8 Preconditions and Postconditions
+
+> **Extension — preconditions and postconditions (off under `-ada83`).**
+>
+> This section describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`, as every aspect specification is. It
+> follows ISO/IEC 8652:2023 clauses 6.1.1 and 11.4.2.
+>
+> The declaration of a subprogram may state a condition that every call
+> must satisfy, its *precondition*, and a condition that holds when a call
+> returns, its *postcondition*. They are given by the aspects `Pre` and
+> `Post` of an aspect specification (see
+> [13.1](#131-representation-clauses)), each with an expression of a
+> boolean type:
+>
+> ```ebnf
+> aspect_mark ::= aspect_identifier ['Class]
+> ```
+>
+> The aspects `Pre` and `Post` may be given on a subprogram declaration, a
+> generic subprogram declaration, an entry declaration, a protected
+> operation, and on a subprogram body that has no separate declaration. A
+> contract "may not be given on the body of" a subprogram that completes a
+> declaration: it belongs where a caller reads it. The expression is
+> resolved at the end of the declaration list in which the declaration
+> stands; for a declaration in the visible part of a package this is the
+> end of the visible part, so the expression cannot name an entity of the
+> private part, and may name one declared later in the visible part.
+>
+> **Preconditions.** When a subprogram with a precondition is called, the
+> actual parameters are evaluated, then the precondition, with the formal
+> parameters denoting the actuals. If it is FALSE, the exception
+> `Assertion_Error` is raised at the place of the call, and the body is
+> not executed, so that no handler of the body applies. For an entry, the
+> precondition is checked before the call is queued.
+>
+> **Postconditions.** When the body of a subprogram with a postcondition
+> completes normally, the postcondition is evaluated, whichever return
+> statement was executed, and `Assertion_Error` is raised if it is FALSE.
+> It is not evaluated when the body propagates an exception. For an
+> entry, it is evaluated where the accept statement or entry body
+> completes, and its failure raises the exception in the caller.
+>
+> Within a postcondition two attributes are available.
+>
+> - `X'Old` denotes the value that the name `X` had when the call began.
+>   The prefix is evaluated once, on entry, however often `X'Old` is
+>   written, and a copy is kept; the prefix may therefore not be of a
+>   limited type, and may not itself contain `'Old` or `'Result`. `'Old`
+>   "may appear only in a postcondition". If it stands in a part of the
+>   postcondition that is not always evaluated, such as the right operand
+>   of `and then` or a dependent expression of an if expression, the
+>   prefix must statically name an object: `T (I)'Old` is rejected there
+>   when `I` is not static, and `T'Old (I)` is to be written instead. An
+>   attribute of the bounds or of the discriminants of `X'Old` copies only
+>   those.
+>
+> - `F'Result`, where F is the function the postcondition belongs to,
+>   denotes the value being returned. It may be indexed and selected from
+>   like any name. It is not allowed in a precondition or in the
+>   postcondition of a procedure.
+>
+> **Class-wide contracts.** The aspects `Pre'Class` and `Post'Class` may
+> be given only on a primitive subprogram of a tagged type, not on an
+> entry or a protected operation. A class-wide contract belongs to the
+> operation and to every operation that overrides it, in every type
+> derived from the type (ISO/IEC 8652:2023 6.1.1(7), (10), (38)):
+>
+> - the class-wide precondition of a subprogram is the disjunction of the
+>   `Pre'Class` it is given and of those of the operations it overrides
+>   or inherits, so that an overriding may weaken what a call must
+>   satisfy, never strengthen it; for a dispatching call the precondition
+>   checked is that of the operation the call names, not that of the
+>   operation whose body the call reaches. An overriding is given
+>   `Pre'Class` only where an operation it overrides has one: where none
+>   has, the precondition it inherits is True, nothing could weaken it,
+>   and the aspect is an error in every mode;
+>
+> - the class-wide postcondition of a subprogram is the conjunction of
+>   the `Post'Class` it is given and of those it inherits, so that an
+>   overriding may only promise more;
+>
+> - within a class-wide contract, a formal parameter of the tagged type
+>   stands for a parameter of whichever descendant the contract is being
+>   applied to, and a call of a primitive operation on it is the call of
+>   that descendant's operation. The descendant is the type whose
+>   operation the call names when the call is statically bound, also for
+>   an operation the type inherits and does not override, and the type
+>   the controlling tag identifies when the call is dispatching: a call
+>   bound to a parent's operation on an object converted to the parent
+>   type checks the contract with the parent's operations.
+>
+> Under `-ada22` a class-wide contract of a primitive of `T` must say
+> something a descendant can take over, so it may not call an operation
+> that names `T` itself and is not a primitive of `T` -- a descendant
+> would have no operation to put in its place -- and it may not give a
+> primitive of `T` a value of `T` or of `T'Class` that is not a parameter
+> of the subprogram the contract is written on, such as a global object
+> or the result of a function the descendant does not inherit
+> (ISO/IEC 8652:2023 6.1.1(18.2)). A call of an operation that takes
+> `T'Class` is free, since every descendant's value fits it. The default
+> mode admits the contract as written and reinterprets what it can (see
+> [1.1.2](#112-relaxations-of-the-default-mode)).
+>
+> The class-wide precondition is evaluated where the call is made, and
+> the class-wide postcondition where the operation returns to its caller.
+> A call through an access-to-subprogram value checks the contracts of
+> the subprogram the access value designates, as a statically bound call
+> of it does.
+>
+> A body is never run under a class-wide precondition weaker than the
+> one it was written for, and two rules of 6.1.1(10) to (17) see to it in
+> every mode. Where a type inherits an operation with a body from its
+> parent and a homograph of it from a progenitor, the parent's class-wide
+> precondition is not True, and a class-wide precondition of the
+> progenitor's operation conforms to none of the parent's, the inherited
+> operation requires overriding: "'T' is not abstract, so it must override
+> 'P', which it inherits with its parent's body and with a class-wide
+> precondition of a progenitor that conforms to none of the parent's";
+> for an abstract type the inherited operation is abstract, and a
+> statically bound call of it is refused. Where a renaming overrides an
+> inherited operation, each class-wide precondition of the renamed
+> subprogram must conform to one of the inherited operation's and each
+> of the inherited operation's to one of the renamed subprogram's; an
+> operation with no `Pre'Class` at all has the precondition True, which
+> conforms only to True. The rule is checked again in an instance, for
+> the declarations of its visible part.
+>
+> The contracts of a tagged type's primitive operations are resolved no
+> later than the first derivation from the type, which freezes it: a type
+> derived in a nested package, before the declaration list of its parent
+> has ended, inherits them as any other does.
+>
+> Under `-ada22` an abstract subprogram, which has no body of its own,
+> takes only the class-wide forms; in the default mode it may also be
+> given `Pre` and `Post`.
+>
+> **Assertions and the assertion policy.** A check may also be written
+> where it applies, by the pragma
+>
+> ```ebnf
+> pragma Assert (boolean_expression [, string_expression]);
+> ```
+>
+> which is allowed among declarations and among statements and raises
+> `Assertion_Error`, with the string as its message if one is given. The
+> procedure `Ada.Assertions.Assert` does the same. `Assertion_Error` is
+> declared in the package STANDARD and renamed by `Ada.Assertions`. The
+> message of a failed contract names its kind and the place it was
+> written: "failed precondition from stack.ada:16".
+>
+> The pragma `Assertion_Policy` states whether assertions are checked:
+>
+> ```ebnf
+> pragma Assertion_Policy (policy_identifier);
+> pragma Assertion_Policy
+>    (assertion_kind => policy_identifier {, assertion_kind => policy_identifier});
+> ```
+>
+> The policy is `Check` or `Ignore`; `Disable` is accepted and means
+> `Ignore`. The assertion kinds are `Assert`, `Pre`, `Post`, `Predicate`
+> (also written `Static_Predicate` or `Dynamic_Predicate`) and
+> `Type_Invariant`. The pragma applies from its place to the end of the
+> declarative region it stands in, or, as a configuration pragma, to the
+> compilation. An assertion is governed by the policy in force where it
+> is written, not where it is checked. The default policy is `Check`;
+> the option `--ignore-assertions` starts every unit with `Ignore`.
+> Under the policy `Ignore` nothing is evaluated: neither the condition,
+> nor the prefix of an `'Old`, nor the message of an assertion.
+>
+> The pragmas `Precondition` and `Postcondition`, written in the
+> declarative part of a subprogram body, state the contract of that
+> subprogram in the same way and are checked by the same mechanism.
+>
+> **Example of a package with contracts:**
+>
+> ```ada
+> package Stacks is
+>   Capacity : constant := 100;
+>   type Stack is private;
+>
+>   function Depth (S : Stack) return Natural;
+>   function Top   (S : Stack) return Integer
+>     with Pre => Depth (S) > 0;
+>
+>   procedure Push (S : in out Stack; Item : Integer)
+>     with Pre  => Depth (S) < Capacity,
+>          Post => Depth (S) = Depth (S)'Old + 1 and then Top (S) = Item;
+>
+>   function Pop (S : in out Stack) return Integer
+>     with Pre  => Depth (S) > 0,
+>          Post => Pop'Result = Top (S'Old) and Depth (S) = Depth (S'Old) - 1;
+> private
+>   type Item_List is array (1 .. Capacity) of Integer;
+>   type Stack is record
+>     Count : Natural := 0;
+>     Items : Item_List := (others => 0);
+>   end record;
+> end Stacks;
+>
+> package body Stacks is
+>   function Depth (S : Stack) return Natural is (S.Count);
+>   function Top   (S : Stack) return Integer is (S.Items (S.Count));
+>
+>   procedure Push (S : in out Stack; Item : Integer) is
+>   begin
+>     S.Count := S.Count + 1;
+>     S.Items (S.Count) := Item;
+>   end Push;
+>
+>   function Pop (S : in out Stack) return Integer is
+>   begin
+>     S.Count := S.Count - 1;
+>     return S.Items (S.Count + 1);
+>   end Pop;
+> end Stacks;
+> ```
+>
+> **Example of class-wide contracts and of an assertion policy:**
+>
+> ```ada
+> pragma Assertion_Policy (Pre => Check, Post => Check, Assert => Ignore);
+> package Meters is
+>   type Meter is tagged record
+>     Level : Natural := 0;
+>   end record;
+>   procedure Fill (M : in out Meter; By : Positive)
+>     with Pre'Class  => By <= 1_000,
+>          Post'Class => M.Level = M.Level'Old + By;
+>
+>   type Gauge is new Meter with null record;     --  inherits Fill and its
+> end Meters;                                     --  class-wide contracts
+>
+> package body Meters is
+>   procedure Fill (M : in out Meter; By : Positive) is
+>   begin
+>     pragma Assert (By > 0, "nothing to add");   --  ignored by the policy
+>     M.Level := M.Level + By;
+>   end Fill;
+> end Meters;
+> ```
 
 ---
 
@@ -8439,28 +11309,110 @@ deferred_constant_declaration ::=
    identifier_list : constant type_mark;
 ```
 
-> **Extension — private extensions (off under `-ada83`).**
+> **Extension — tagged private types and private extensions (off under `-ada83`).**
 >
 > This paragraph describes a language extension. It is admitted by
 > default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
 > compiler is invoked with `-ada83`; a program that relies on it is not a
-> legal Ada 83 program.
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clause 7.3.
 >
-> A private type declaration may say what the type extends:
+> A private type may be declared tagged, and a private type declaration
+> may say what the type extends:
 >
 > ```ebnf
+> private_type_declaration ::=
+>    type identifier [discriminant_part] is
+>       [[abstract] tagged] [limited] private [aspect_specification];
+>
 > private_extension_declaration ::=
->    type identifier [discriminant_part] is new subtype_mark with private;
+>    type identifier [discriminant_part] is
+>       [abstract] [limited | synchronized] new subtype_indication
+>       [and interface_list] with private [aspect_specification];
 > ```
 >
-> The partial view is a private type, as `is private` gives; the full
-> declaration in the private part must be a record extension of the same
-> parent, which the compiler checks. The parent must be a record type, and
-> a record extension part is itself allowed only on a controlled parent (see
-> [3.4](#34-derived-types)). Where the full type is visible, an aggregate of
-> it may be an extension aggregate whose ancestor part is the parent type or
-> a value of the parent type (see [3.4](#34-derived-types)); a client, which
-> sees only the partial view, writes no aggregate of the type at all.
+> The partial view of a *tagged private type* is a tagged type whose
+> components are hidden: outside the package it may be extended, viewed as
+> its class, and passed to its primitive operations. Its full declaration
+> must declare a tagged type, by a record type definition or by a type
+> extension: "the partial view ... is tagged, so its full declaration must
+> declare a tagged type". A private type that is not declared tagged may
+> still be completed by a tagged type; clients then see an untagged type.
+> Where the full declaration is not visible, such a type has no `'Tag` and
+> no `'Class`, is the parent of no type extension, and its values are not
+> of a type that a class-wide type covers: the type "is not tagged here,
+> where its full declaration is not visible". This holds in every mode.
+>
+> A type derived from the partial view of a private type takes that view's
+> characteristics, and keeps them wherever the partial view is the one in
+> force. A type derived from an untagged partial view is untagged outside
+> the region its own declaration opens, even where the full view of its
+> parent is in sight: it has no `'Class` there, a conversion to it
+> delivers a value rather than naming the object it converts, and a
+> discriminant of it may take a default. A type derived from a partial
+> view whose discriminants are unknown has unknown discriminants there in
+> the same way, so its subtype is indefinite and an object of it must be
+> given an initial value. Within the region the derived type's own
+> declaration opens, the characteristics of the full view apply.
+>
+> A *private extension* is a tagged type known to be derived from the
+> ancestor it names, and from the interfaces it lists, with hidden
+> components. A client may convert it to the ancestor, call the
+> operations it inherits, and extend it further. The full declaration
+> must be a type extension descended from the same ancestor, directly or
+> through other types, and must implement every interface the private
+> extension lists: "the full type of the private extension ... must be
+> descended from" the ancestor. The full declaration may have progenitors
+> that the partial view does not show. If the partial view is tagged and
+> limited, the full view must be limited.
+>
+> A private extension inherits the discriminants of its ancestor unless
+> it declares a discriminant part or an unknown discriminant part of its
+> own; an ancestor with unknown discriminants gives it unknown
+> discriminants as well.
+>
+> Where the full declaration is visible, an aggregate of the type is
+> written as a record aggregate or an extension aggregate (see
+> [4.3.3](#433-extension-aggregates)). A client, which sees only the
+> partial view of a private extension, writes no aggregate that gives
+> its hidden components; it obtains values from the functions the package
+> provides.
+>
+> ```ada
+> package Documents is
+>   type Document is tagged private;                 --  a tagged private type
+>   procedure Open  (D : in out Document);
+>   function  Pages (D : Document) return Natural;
+>
+>   type Report is new Document with private;        --  a private extension
+>   overriding procedure Open (R : in out Report);
+>   function Signed (R : Report) return Boolean;
+> private
+>   type Document is tagged record
+>     Page_Count : Natural := 0;
+>   end record;
+>
+>   type Report is new Document with record
+>     Signature : Boolean := False;
+>   end record;
+> end Documents;
+>
+> package body Documents is
+>   procedure Open (D : in out Document) is
+>   begin
+>     D.Page_Count := 1;
+>   end Open;
+>
+>   function Pages (D : Document) return Natural is (D.Page_Count);
+>
+>   procedure Open (R : in out Report) is
+>   begin
+>     Open (Document (R));                           --  the parent's Open
+>     R.Signature := True;
+>   end Open;
+>
+>   function Signed (R : Report) return Boolean is (R.Signature);
+> end Documents;
+> ```
 
 A private type declaration is only allowed as a declarative item of the visible
 part of a package, or as the generic parameter declaration for a generic formal
@@ -8519,16 +11471,16 @@ declaration (see [7.4.4](#744-limited-types)).
 > compiler is invoked with `-ada83`; a program that relies on it is not a
 > legal Ada 83 program.
 >
-> Where the full declaration of a private type with a discriminant part must
-> be a record type definition, a record extension of a controlled type (see
-> [3.4](#34-derived-types)) with a conforming discriminant part also serves:
+> Where the full declaration of a private type with a discriminant part
+> must be a record type definition, a type extension with a conforming
+> discriminant part also serves (see [3.10.1](#3101-type-extensions)):
 > the extension is a record type that declares the discriminants, as the
-> rule asks, and the controlled parent has no components of its own to
-> dispute them. A `Holder (Size : Positive)` declared private may thus be
-> completed by `new Controlled with record ... end record`, and its
-> Initialize, Adjust and Finalize are those of any controlled type. Any
-> other type definition — an array, a derived type without an extension
-> part — is still refused, as before.
+> rule asks. A `Holder (Size : Positive)` declared private may thus be
+> completed by `new Ada.Finalization.Controlled with record ... end
+> record`, and its Initialize, Adjust and Finalize are those of any
+> controlled type (see [7.7](#77-controlled-types)). Any other type
+> definition — an array, a derived type without an extension part — is
+> still refused, as before.
 
 Within the specification of the package that declares a private type and before
 the end of the corresponding full type declaration, a restriction applies to the
@@ -8692,6 +11644,18 @@ before the end of the corresponding full declaration, the use of a name that
 denotes the deferred constant is only allowed in the default expression for a
 record component or for a formal parameter (not for a generic formal parameter).
 
+> **Extension — a generic formal object's default names a deferred constant (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clause 7.4.
+>
+> The default expression of a generic formal object may name the deferred
+> constant before its full declaration, as the default expression of a
+> formal parameter may, and may name the private type whose full
+> declaration has not yet been reached.
+
 The elaboration of a deferred constant declaration has no other effect.
 
 The execution of a program is erroneous if it attempts to use the value of a
@@ -8750,6 +11714,85 @@ The following are consequences of the rules for limited types:
 > Aggregates are not available for a limited composite type (see [3.6.2](#362-operations-of-array-types) and 3.7.4).
 > Catenation is not available for a limited array type (see [3.6.2](#362-operations-of-array-types)).
 
+> [!IMPORTANT]
+> **Extension — limited values built in place (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A limited composite type has aggregates, and an expression of a limited
+> type may initialize an object, provided the expression is an aggregate
+> or a function call, such an expression in parentheses or qualified, or
+> a conditional expression each of whose dependent expressions is one. It
+> is allowed as the initial value of an object declaration, as the
+> default expression of a component, as the expression of a component
+> association of an enclosing aggregate, as the ancestor part of an
+> extension aggregate, in the qualified expression of an allocator, as
+> the expression of a return statement, and as the actual or the default
+> for a generic formal object of mode **in**, which may therefore be of a
+> limited type. The name of an existing object is not allowed in any of
+> these places: nothing copies a limited object.
+>
+> The value is built in the object it initializes. No other object holds
+> it first, so nothing is assigned, adjusted or moved. A component given
+> by `<>` is initialized where it stands as a stand-alone object of its
+> subtype is: its default expression is evaluated into it or its default
+> initialization is performed, `Initialize` is called for its controlled
+> parts, and its tasks are created. A component given by an aggregate or
+> a function call is built in the component in the same way. An
+> association `others => <>` of a record aggregate may stand for no
+> component at all.
+>
+> The tasks of a value so built belong to the master of the object: that
+> of the declaration, of the access type of an allocator, or of the
+> caller of the function whose result it is. They are activated when the
+> other tasks of that object are: at the **begin** that follows the
+> declarative part, at the end of the allocator, or after the return.
+> The tasks of an aggregate that initializes no object, such as one
+> passed as an actual parameter, belong to the innermost enclosing master
+> and are activated when the aggregate has been evaluated.
+>
+> If the evaluation of the aggregate propagates an exception, the
+> controlled parts already built are finalized, each once, the tasks
+> already created are never activated, and the components not yet
+> reached are left alone. The elements of an array aggregate are covered
+> in the order of their indices; an element built out of that order
+> before the exception is not finalized.
+>
+> An aggregate that has a task or a protected part is never moved once
+> built. Where the object it initializes is laid out only when the
+> program runs (a record whose size depends on a discriminant that the
+> aggregate itself supplies, or an array held by its bounds that is
+> copied into storage acquired for it), the declaration is refused:
+> "an aggregate with a task or a protected part is built in the object it
+> initializes and is never moved". Giving the object a subtype of static
+> size removes the error.
+>
+> ```ada
+> protected type Lock is
+>    procedure Seize;
+> private
+>    Held : Boolean := False;
+> end Lock;
+> task type Worker is
+>    entry Start;
+> end Worker;
+> type Station is limited record
+>    Number : Positive;
+>    Guard  : Lock;
+>    Crew   : Worker;
+> end record;
+> type Line is array (1 .. 3) of Station;
+>
+> First : Station := (Number => 1, others => <>);
+> Whole : Line    := (1 => (Number => 1, others => <>),
+>                     2 => (2, Guard => <>, Crew => <>),
+>                     3 => (Number => 3, others => <>));
+> Spare : access Station := new Station'(Number => 9, others => <>);
+> ```
+
 **Example:**
 
 ```ada
@@ -8801,7 +11844,7 @@ the type are those given in the package specification.
 > This paragraph describes a language extension. It is admitted by
 > default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
 > compiler is invoked with `-ada83`; a program that relies on it is not a
-> legal Ada 83 program.
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clause 7.4.
 >
 > A deferred constant declaration may name any type, not only a private
 > type declared in the same visible part. The full declaration must still
@@ -8819,6 +11862,104 @@ the type are those given in the package specification.
 > type. The rule of [7.4.3](#743-deferred-constants) that a deferred
 > constant may be named before its full declaration only in a default
 > expression is unchanged.
+>
+> A deferred constant that "has no full declaration in the private part of
+> the package" is reported at its own declaration, with a note at the end
+> of the package specification. Under `-ada83` the error stands at the end
+> of the package specification and the note at the declaration.
+
+#### 7.4.5 Type Invariants
+
+> **Extension — type invariants (off under `-ada83`).**
+>
+> This section describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`, as every aspect specification is. It
+> follows ISO/IEC 8652:2023 clause 7.3.2.
+>
+> The aspect `Type_Invariant` gives a condition that every value of a
+> private type satisfies whenever it is visible outside the package that
+> declares the type. It is given on the private type declaration, where
+> its expression may name only what the visible part declares, or on the
+> full declaration, where it may name the components: "a type invariant
+> is given only on a private type or on its full declaration". Within the
+> expression, the name of the type denotes the value being checked, and on
+> a full record declaration the components may be named directly.
+>
+> The invariant is checked, and `Assertion_Error` raised if it is FALSE,
+> at the points where a value passes from the package to its clients:
+>
+> - after the default initialization of an object of the type declared
+>   without an initial value, and of a component left to its default,
+>   such as one given by `<>` in an aggregate;
+>
+> - on return from a subprogram declared in the visible part of the
+>   package, for the result of a function and for each parameter of mode
+>   **out** or **in out**; and for the object designated by an access
+>   result or an access parameter.
+>
+> The check applies to each part of such a value that is of the type: an
+> array of values with an invariant is checked element by element, and a
+> record with such a component is checked for that component. A
+> subprogram declared in the package body, or in the private part, is not
+> checked: within the package the invariant may be broken temporarily, as
+> long as it is restored before control returns to a client.
+>
+> The check is an assertion of the kind `Type_Invariant` (see
+> [6.8](#68-preconditions-and-postconditions)): it is not made where the
+> assertion policy for that kind is `Ignore`.
+>
+> `Type_Invariant'Class` gives a class-wide invariant, and is specified
+> only on a tagged type. Unlike `Type_Invariant`, which belongs to the
+> type it is given on and to no other, a class-wide invariant is
+> inherited by every descendant of that type and is checked on a value of
+> any of them, at the same points. A type may carry both: its own
+> condition, which its descendants do not take, and the condition of its
+> class, which they do.
+>
+> ```ada
+> package Places is
+>   type Point is tagged private
+>     with Type_Invariant       => Inside (Point),
+>          Type_Invariant'Class => In_The_Quadrant (Point);
+>   ...
+> ```
+>
+> A descendant of `Point` is checked against `In_The_Quadrant` and
+> against whatever `Type_Invariant` it gives itself, but never against
+> `Inside`.
+>
+> ```ada
+> package Ranges is
+>   type Span is private
+>     with Type_Invariant => Valid (Span);
+>   function Valid (Item : Span) return Boolean;
+>   function Make (Low, High : Integer) return Span;     --  checked on return
+>   procedure Widen (Item : in out Span; By : Natural);  --  checked on return
+> private
+>   type Span is record
+>     Low  : Integer := 0;
+>     High : Integer := 0;
+>   end record;
+> end Ranges;
+>
+> package body Ranges is
+>   function Valid (Item : Span) return Boolean is (Item.Low <= Item.High);
+>
+>   procedure Shift (Item : in out Span; By : Integer) is  --  not checked:
+>   begin                                                  --  a helper of
+>     Item.High := Item.High + By;                         --  the body
+>   end Shift;
+>
+>   function Make (Low, High : Integer) return Span is (Low => Low, High => High);
+>
+>   procedure Widen (Item : in out Span; By : Natural) is
+>   begin
+>     Shift (Item, -1_000);          --  the invariant does not hold here
+>     Shift (Item, 1_000 + By);      --  and holds again on return
+>   end Widen;
+> end Ranges;
+> ```
 
 ### 7.5 Example of a Table Management Package
 
@@ -9022,6 +12163,210 @@ function Expand_File_Name (Name : String) return String is
 
   end;
 ```
+
+### 7.7 Controlled Types
+
+> **Extension — controlled types (off under `-ada83`).**
+>
+> This section describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clauses 7.6 and
+> 7.6.1.
+>
+> A *controlled type* lets the program say what is done when an object of
+> the type is created, when it is copied and when it ceases to exist. The
+> library package `Ada.Finalization` provides the two root types:
+>
+> ```ada
+> package Ada.Finalization is
+>   pragma Pure;
+>   type Controlled is abstract tagged private;
+>   procedure Initialize (Object : in out Controlled) is null;
+>   procedure Adjust     (Object : in out Controlled) is null;
+>   procedure Finalize   (Object : in out Controlled) is null;
+>
+>   type Limited_Controlled is abstract tagged limited private;
+>   procedure Initialize (Object : in out Limited_Controlled) is null;
+>   procedure Finalize   (Object : in out Limited_Controlled) is null;
+> end Ada.Finalization;
+> ```
+>
+> The two types are declared in the package STANDARD, which the compiler
+> owns (see [8.6](#86-the-package-standard)), and `Ada.Finalization`
+> makes them available under these names. They are ordinary abstract
+> tagged types with no components, and their operations are ordinary
+> primitive operations, which a derived type inherits and may override. A
+> type is *controlled* if it is derived, directly or through other types,
+> from `Controlled` or `Limited_Controlled`; a type derived from
+> `Limited_Controlled` is limited and has no `Adjust`. A type *needs
+> finalization* if it is controlled, has a component or an array element
+> at any depth whose type does, or is a class-wide type.
+>
+> One operation is called for an object at each point: the `Initialize`,
+> `Adjust` or `Finalize` that the type of the object has, whether it
+> declares it or inherits it. An overriding operation that is to keep the
+> effect of its parent's calls it, by a conversion of the object to the
+> parent type. The controlled components of an object are treated as
+> objects in their own right, before or after the object as stated below.
+>
+> **Initialization.** When an object is created without an initial value —
+> by a declaration, an allocator, or as a component given by `<>` or left
+> out of an extension aggregate's ancestor part — its components are
+> initialized first, in the order of their declaration, each controlled
+> component by its own `Initialize`; then `Initialize` is called for the
+> object. An object created with an initial value is not initialized in
+> this sense.
+>
+> **Assignment and adjustment.** An assignment statement whose target
+> needs finalization finalizes the target, copies the value into it, and
+> adjusts it: `Adjust` is called for each controlled component and then
+> for the object. Assigning an object to itself does nothing. An
+> assignment to a slice finalizes, copies and adjusts the elements of the
+> slice and touches no other. When the source may overlap the target — a
+> dereference, a component reached through an access value, a renaming or
+> a parameter — the value is first copied into an anonymous object, which
+> is adjusted and afterwards finalized (ISO/IEC 8652:2023 7.6(17)).
+>
+> An object declared with an initial value that is a name is a copy, and
+> is adjusted. An initial value that is an aggregate or a function call
+> is *built in place*: it becomes the object, and neither `Adjust` nor a
+> `Finalize` of an intermediate is called. The same holds, component by
+> component, within an aggregate. A function call or an aggregate of a
+> controlled type used anywhere else creates an anonymous object, which is
+> finalized when the enclosing statement or declaration completes, or as
+> soon as the condition of an if, while or exit, or the selector of a
+> case, has been evaluated, and also when an exception leaves the
+> statement.
+>
+> In a return statement whose expression names a local object of the
+> function, the default mode moves the object into the result: it is not
+> adjusted, and the local is not finalized by the function. Under
+> `-ada22` the result is a copy, which is adjusted, and the local is
+> finalized when the function is left. A returned aggregate or function
+> call whose type has a static size is built as the result, and one of an
+> unconstrained array type is moved into it; neither is adjusted, in
+> every mode, and an object the result initializes takes it over without
+> a copy. Any other returned value is adjusted as it is copied into the
+> result.
+>
+> **Finalization.** `Finalize` is called for an object first, and then for
+> its controlled components in the reverse of the order of their
+> declaration. Only the components of the variant in effect are
+> finalized. The objects of a *master* — a block statement, a subprogram
+> body, a task body, or the program at the library level — are finalized
+> when the master completes, after its dependent tasks have terminated,
+> in the reverse of the order of their declarations, whether the master
+> is left normally, by a return, exit or goto statement, or by an
+> exception. Only objects whose initialization completed are finalized.
+> The objects declared in library packages are finalized after the main
+> subprogram has returned and all tasks have terminated, unit by unit in
+> the reverse of the elaboration order.
+>
+> For each access type whose designated type needs finalization there is
+> a *collection* of the objects its allocators create. An allocator
+> initializes or adjusts the new object as a declaration would. An
+> instance of `Unchecked_Deallocation` finalizes the object and removes it
+> from the collection before its storage is reclaimed. Whatever is never
+> deallocated is finalized when the master in which the access type is
+> declared completes.
+>
+> An object of a class-wide type is initialized, adjusted and finalized
+> by the operations of the type its tag identifies; these calls dispatch.
+> A type that needs no dispatching, because nothing views it as a class,
+> has its operations bound when the unit is compiled and carries no tag
+> (see [3.10.7](#3107-representation-of-tagged-types)).
+>
+> **Exceptions.** If `Finalize` or `Adjust` propagates an exception during
+> an assignment statement, or `Adjust` during the initialization of an
+> object by a copy, or `Finalize` during an instance of
+> `Unchecked_Deallocation`, PROGRAM_ERROR is raised at that point. If a
+> `Finalize` called as a master completes propagates an exception, the
+> remaining finalizations of the master are still performed, and
+> PROGRAM_ERROR is raised once the master has been left; an exception that
+> was already being propagated is replaced by it.
+>
+> The implicit calls are subprogram calls and make the elaboration check
+> of [10.5](#105-elaboration-of-library-units): PROGRAM_ERROR is raised if
+> the body of the operation has not yet been elaborated.
+>
+> A generic body that declares objects of a formal private type finalizes
+> them in an instance whose actual needs finalization and does nothing in
+> one whose actual does not. The use of `Unchecked_Deallocation` on an
+> object whose collection has already been finalized is erroneous.
+>
+> **Example of a controlled type:**
+>
+> ```ada
+> with Ada.Finalization;
+> package Handles is
+>   type Handle is new Ada.Finalization.Controlled with private;
+>   function Open (Name : String) return Handle;
+>   function Users (H : Handle) return Natural;
+> private
+>   type Shared is record
+>     Users : Natural := 0;
+>     Name  : String (1 .. 8) := (others => ' ');
+>   end record;
+>   type Shared_Ref is access Shared;
+>
+>   type Handle is new Ada.Finalization.Controlled with record
+>     Target : Shared_Ref;
+>   end record;
+>   overriding procedure Adjust   (H : in out Handle);   --  one more user
+>   overriding procedure Finalize (H : in out Handle);   --  one fewer
+> end Handles;
+>
+> with Unchecked_Deallocation;
+> package body Handles is
+>   procedure Free is new Unchecked_Deallocation (Shared, Shared_Ref);
+>
+>   function Open (Name : String) return Handle is
+>     S : constant Shared_Ref := new Shared;
+>   begin
+>     S.Users := 1;
+>     S.Name (1 .. Name'Length) := Name;
+>     return (Ada.Finalization.Controlled with Target => S);   --  built in place
+>   end Open;
+>
+>   function Users (H : Handle) return Natural is
+>     (if H.Target = null then 0 else H.Target.Users);
+>
+>   procedure Adjust (H : in out Handle) is
+>   begin
+>     if H.Target /= null then
+>       H.Target.Users := H.Target.Users + 1;
+>     end if;
+>   end Adjust;
+>
+>   procedure Finalize (H : in out Handle) is
+>   begin
+>     if H.Target /= null then
+>       H.Target.Users := H.Target.Users - 1;
+>       if H.Target.Users = 0 then
+>         Free (H.Target);
+>       end if;
+>       H.Target := null;
+>     end if;
+>   end Finalize;
+> end Handles;
+>
+> with Handles; use Handles;
+> procedure Share is
+>   First : Handle := Open ("log");      --  no Adjust: one user
+> begin
+>   declare
+>     Second : Handle := First;          --  Adjust: two users
+>   begin
+>     if Users (First) /= 2 then
+>       raise Program_Error;
+>     end if;
+>   end;                                 --  Finalize of Second: one user
+>   if Users (First) /= 1 then
+>     raise Program_Error;
+>   end if;
+> end Share;                             --  Finalize of First frees the record
+> ```
 
 ---
 
@@ -9331,6 +12676,36 @@ procedure Q (X : Real := Q); -- Illegal, even if there is a function named Q
 procedure R (R : Real); -- An inner declaration is legal (although confusing)
 ```
 
+> [!IMPORTANT]
+> **Extension — an outer homograph of an overloadable name (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clause 8.3.
+>
+> Within the declaration of a subprogram, an entry or a generic formal
+> subprogram, the name being declared is hidden from all visibility and so
+> hides nothing: an outer homograph of it stays directly visible there, and
+> the name denotes that homograph. The last two illegal declarations above
+> are therefore legal where an outer `P` or `Q` is visible; with no outer
+> declaration to denote, the name is refused as before. A declaration that
+> is not overloadable hides an outer homograph as before, and the name of
+> an overloadable declaration is still refused where it stands as a
+> selector within its own declaration — a component choice of an aggregate,
+> or the formal of a named actual.
+>
+> ```ada
+> package Marks is
+>   type Mark is range 0 .. 5;
+> end Marks;
+> use Marks;
+>
+> generic
+>   with procedure Mark (Value : Mark);   --  the type, not the formal
+> procedure Drive;
+> ```
+
 ### 8.4 Use Clauses
 
 A use clause achieves direct visibility of declarations that appear in the
@@ -9408,6 +12783,83 @@ The elaboration of a use clause has no other effect.
 >   Both : constant Interfaces.Unsigned_32 :=
 >     COLOR_BUFFER_BIT or DEPTH_BUFFER_BIT;   -- the "or" of Unsigned_32
 > end GL;
+> ```
+
+> [!IMPORTANT]
+> **Extension — use all type clauses (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clause 8.4.
+>
+> ```ebnf
+> use_type_clause ::= use [all] type subtype_mark {, subtype_mark};
+> ```
+>
+> A use type clause written with the word `all` makes directly visible,
+> besides the operators of each type, every primitive subprogram of the
+> type; for an enumeration type, its literals; and for a tagged type, the
+> subprograms declared with it that operate on its class-wide type. The
+> other declarations of the package that declares the type are not made
+> visible.
+>
+> ```ada
+> package Tokens is
+>   type Kind is (Word, Number, Stop);
+>   type Token is tagged record
+>     What : Kind := Stop;
+>   end record;
+>   function Is_Stop (T : Token) return Boolean is (T.What = Stop);
+>   Limit : constant := 80;
+> end Tokens;
+>
+> with Tokens;
+> procedure Scan is
+>   use all type Tokens.Token;      --  Is_Stop and "=" of Token
+>   use all type Tokens.Kind;       --  Word, Number and Stop
+>   T : Tokens.Token := (What => Word);
+> begin
+>   if not Is_Stop (T) then
+>     T.What := Stop;               --  Tokens.Limit is still not visible
+>   end if;
+> end Scan;
+> ```
+
+> [!IMPORTANT]
+> **Extension — use all clauses (off under `-ada83` and `-ada22`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83` or `-ada22`; a program that relies on
+> it is not a legal Ada 83 program.
+>
+> ```ada
+> use_clause ::= use package_name {, package_name}
+>              | use type type_mark {, type_mark}
+>              | use all package_name {, package_name};
+> ```
+>
+> A use all clause stands in the visible part of a package, where it acts
+> as a use clause and also publishes the visible declarations of each
+> named package: outside, they can be selected from the enclosing package,
+> and a use clause naming the enclosing package makes them potentially
+> visible, the predefined operators of their types included. A published
+> declaration gives way to a declaration of the same identifier in the
+> visible part of the enclosing package, and to a generic formal of the
+> enclosing package that is not a subprogram. The declarations themselves
+> are not copied: a published subprogram stays an operation of the type
+> it was declared with.
+>
+> ```ada
+> generic
+>   type Element_Type (<>) is private;
+> package Indefinite_Lists is
+>   package Storage is new Indirect_Storage (Element_Type);
+>   package Core is new List_Core (Element_Type, Storage.Pointer);
+>   use all Core;                            -- List, Cursor, Append, ...
+>   function Empty return List is (Core.Empty_List);   -- replaces Core.Empty
+> end Indefinite_Lists;
 > ```
 
 **Example of conflicting names in two packages:**
@@ -9488,7 +12940,13 @@ reserved word renames and thereby determines the entity denoted by this name
 identifier, or operator symbol of this declaration denotes the renamed entity.
 
 The first form of renaming declaration is used for the renaming of objects. The
-renamed entity must be an object of the base type of the type mark. The
+renamed entity must be an object of the base type of the type mark. Under
+`-ada22` a type conversion names an object only when both types are tagged as
+they are seen at the conversion;
+a conversion of an untagged type delivers a value, so neither it nor a component
+or an element reached through it may be renamed there. By default the conversion
+names the object it converts, whatever the types (see
+[1.1.2](#112-relaxations-of-the-default-mode)). The
 properties of the renamed object are not affected by the renaming declaration.
 In particular, its value and whether or not it is a constant are unaffected;
 similarly, the constraints that apply to an object are not affected by renaming
@@ -9688,6 +13146,37 @@ is a secondary unit of some library unit, they include this library unit.
 > (whether by selection or directly). However this operation can only be applied
 > to operands that are visible and the declaration of these operands requires the
 > visibility of either the type or one of its subtypes.
+
+> [!IMPORTANT]
+> **Extension — the additions to the package Standard (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> Beyond what Annex C lists, the package Standard declares what the
+> compiler itself must know: the types `Tag`, `Task_Id`, `Interrupt_Id`,
+> `Exception_Id`, `Exception_Occurrence` and `Exception_Occurrence_Access`
+> with the constant `Null_Id` and the exception operations; the roots
+> `Controlled`, `Limited_Controlled`, `Root_Stream_Type` and
+> `Root_Storage_Pool` with their primitive operations; the stream element
+> types; `Storage_Offset` and `Storage_Count`; the generic units
+> `Iterator_Interfaces` and `Generic_Dispatching_Constructor`; and
+> `Assertion_Error` with the procedure `Assert`. The library packages
+> (`Ada.Tags`, `Ada.Finalization`, `Ada.Streams`, `Ada.Exceptions`,
+> `Ada.Task_Identification`, `System.Storage_Pools` and the rest) declare
+> their entities as subtypes and renamings of these.
+>
+> Such an addition is named by selection, `Standard.Tag`, everywhere. It
+> hides nothing and competes with nothing: a simple name denotes an
+> addition only where no other declaration of that identifier is visible,
+> whether directly or by a use clause, so a program's own `Tag`, reached
+> through a use clause, is the program's. An addition is not a homograph
+> of a library unit either, and a library unit may bear its name. Under
+> `-ada22` the simple name does not denote an addition at all: without a
+> declaration of the program's own, or a use clause for the library
+> package, `Tag` is an undefined identifier there.
 
 ### 8.7 The Context of Overload Resolution
 
@@ -10925,6 +14414,93 @@ defined, the priority of the rendezvous is undefined.
 > indicate relative degrees of urgency; they should not be used for task
 > synchronization.
 
+> **Extension — priorities, ceilings and dispatching policies (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A; under `-ada83` only the
+> pragma Priority of this section is known. It follows ISO/IEC 8652:2023
+> clauses D.1 to D.5.
+>
+> The package SYSTEM declares the subtypes
+>
+> ```ada
+> subtype Any_Priority       is Integer range 0 .. 31;
+> subtype Priority           is Any_Priority range 0 .. 30;
+> subtype Interrupt_Priority is Any_Priority range 31 .. 31;
+> Default_Priority : constant Priority := 15;
+> ```
+>
+> The *base priority* of a task is given by the pragma or the aspect
+> `Priority`, or `Interrupt_Priority`, in its specification; a task
+> without one has the base priority of the task that activates it, and
+> the environment task has `Default_Priority` unless the main subprogram
+> gives a priority. The expression need not be static and may name a
+> discriminant of the task type. `Ada.Dynamic_Priorities` reads and
+> changes the base priority of a task during execution. The pragma or
+> aspect on a protected unit gives the *ceiling priority* of its objects.
+>
+> In a program that names no task dispatching policy and no profile,
+> every task is a thread of the operating system and tasks execute on all
+> the processors the system grants; their priorities are recorded, and
+> are not used to choose which task executes. Priorities take effect as
+> the rule of this section states when the program names a policy by
+> `pragma Task_Dispatching_Policy`, or a profile by `pragma Profile`; the
+> tasks of the program are then dispatched by priority on one processor.
+> Appendix [F](#f-implementation-dependent-characteristics) describes
+> the policies, the ceiling locking of protected objects, the queuing
+> policies, the profiles and the related library packages.
+>
+> ```ada
+> pragma Task_Dispatching_Policy (FIFO_Within_Priorities);
+> with System;
+> package Control is
+>   task Sampler with Priority => System.Priority'Last;
+>
+>   task type Logger (Urgency : System.Priority) is
+>     pragma Priority (Urgency);
+>     entry Write (Line : String);
+>   end Logger;
+>
+>   protected Latest with Priority => System.Priority'Last is   --  the ceiling
+>     procedure Set (Value : Integer);
+>     function Get return Integer;
+>   private
+>     Current : Integer := 0;
+>   end Latest;
+> end Control;
+>
+> package body Control is
+>   protected body Latest is
+>     procedure Set (Value : Integer) is
+>     begin
+>       Current := Value;
+>     end Set;
+>     function Get return Integer is (Current);
+>   end Latest;
+>
+>   task body Sampler is
+>   begin
+>     for Reading in 1 .. 10 loop
+>       Latest.Set (Reading);
+>       delay 0.01;
+>     end loop;
+>   end Sampler;
+>
+>   task body Logger is
+>   begin
+>     loop
+>       select
+>         accept Write (Line : String) do
+>           null;
+>         end Write;
+>       or
+>         terminate;
+>       end select;
+>     end loop;
+>   end Logger;
+> end Control;
+> ```
+
 ### 9.9 Task and Entry Attributes
 
 For a task object or value T the following attributes are defined:
@@ -11212,8 +14788,11 @@ implemented as an indivisible operation.
 > without an object prefix, from within the unit's own body, is an internal
 > call: it runs inside the action already in progress and takes no further
 > lock. A call written with a prefix is external even when the prefix turns
-> out to name the object whose action is running; such a call deadlocks, and
-> is a bounded error the implementation does not detect.
+> out to name the object whose action is running. Such a call of a protected
+> subprogram deadlocks: it is a bounded error, and the object an action
+> holds is not recorded anywhere, so it is the one blocking operation the
+> implementation never detects. An external entry call is detected wherever
+> blocking is detected, whatever object it names.
 >
 > **Entries and barriers.** An entry body carries a barrier, and a call is
 > served only while its barrier is True. The barrier is evaluated with the
@@ -11231,16 +14810,51 @@ implemented as an indivisible operation.
 > `E'COUNT` yields the number of calls queued on entry `E`, and is allowed
 > only within the body of the protected unit that declares `E`.
 >
-> **Potentially blocking operations are rejected.** RM 9.5.1 makes a
-> potentially blocking operation within a protected action a bounded error.
-> This implementation makes it a compile-time error instead: a `delay`, an
-> `accept`, a `select`, an `abort` or an entry call written anywhere in a
-> protected body is rejected. A call of a protected procedure or function of
-> **another** protected object is allowed.
+> **Potentially blocking operations.** RM 9.5.1 makes a potentially blocking
+> operation within a protected action a bounded error: an implementation that
+> detects it raises PROGRAM_ERROR, and one that does not lets the program run
+> on and perhaps deadlock. The default mode and `-ada83` depart from that and
+> make it a compile-time error instead: a `delay`, an `accept`, a `select`,
+> an `abort` or an entry call written anywhere in a protected body is
+> rejected where it stands.
+>
+> Under `-ada22` the standard binds. The rule is not a legality rule, so a
+> strictly conforming mode may not refuse the program, and the compiler
+> accepts it; the bounded error is detected when the program runs instead.
+> Each of those operations raises PROGRAM_ERROR in the task that executes it
+> during a protected action, as `pragma Detect_Blocking` makes it do in every
+> mode. The diagnostic is given up in that one mode only, and nothing is lost
+> with it: what it refused is told at run time, and the run-time check also
+> reaches what the compile-time one cannot see — a blocking operation in a
+> subprogram that a protected operation calls. The count a protected action
+> adds to the task's own depth is given back on the raising path as well as
+> the returning one, so a task that handles the exception blocks normally
+> afterwards.
+>
+> A call of a protected procedure or function of **another** protected object
+> is allowed in every mode.
 >
 > A protected function may not call a protected procedure or entry of the
 > same object, and may not assign to a component of it: the function holds
 > only the shared lock.
+>
+> **The object a procedure or an entry acts on is a variable.** A name that
+> denotes a protected procedure or a protected entry acts on the object its
+> prefix denotes, so that prefix must denote a variable. A constant, a
+> formal parameter of mode **in**, a generic formal object of mode **in**,
+> the dereference of an access-to-constant value, the result of a function
+> call, a qualified expression and a component of any of these are refused
+> in every mode, wherever the name is written: a call, a requeue, a
+> renaming, a generic actual or the prefix of `'Access`. A protected
+> function is not refused, since it needs no more than a constant view.
+> Under `-ada22` the rule reaches the current instance of a protected unit
+> as well, so within the body of a protected function the name of a
+> procedure or an entry of the same unit is refused even where no call is
+> written -- as the prefix of `'Access`, as a renamed name or as a generic
+> actual. The default mode allows those three, which is how a value of an
+> access-to-protected-procedure type for the current object is taken inside
+> a function body. `E'COUNT` is allowed in every mode: it reads the queue
+> and does not act on the object.
 >
 > **Finalization.** UNCHECKED_DEALLOCATION of a protected object completes
 > every call queued on it with Program_Error, and every later call on that
@@ -11312,13 +14926,15 @@ implemented as an indivisible operation.
 > barrier, and the caller returns only when that entry has run. The rules
 > are those of the requeue statement extension in 9.5.
 >
-> **What is not supported.** Protected procedures as interrupt
-> handlers (`pragma Attach_Handler`, `pragma Interrupt_Handler`), priority
-> ceiling locking (`pragma Locking_Policy`), protected interfaces and
-> tagged, synchronized or dispatching protected operations. A protected
-> unit is not a library unit; it is declared within another unit, and its
-> body belongs to the same declarative part as its declaration, after
-> every basic declaration of that part.
+> **Related facilities.** A protected procedure may be an interrupt
+> handler (`pragma Attach_Handler`, `pragma Interrupt_Handler`, see
+> [13.5.1](#1351-interrupts)); a protected object has a ceiling priority
+> (see [9.8](#98-priorities)); and a protected type may implement
+> interfaces, its operations then standing behind the interface's
+> primitive subprograms (see [9.13](#913-synchronized-interfaces)). A
+> protected unit is not a library unit; it is declared within another
+> unit, and its body belongs to the same declarative part as its
+> declaration.
 >
 > **Representation.** A protected object is one contiguous object: a
 > fixed-size header holding the lock word, the object's queue and its
@@ -11387,6 +15003,237 @@ task body Buffer is
     end loop;
   end;
 ```
+
+### 9.13 Synchronized Interfaces
+
+> **Extension — task and protected types that implement interfaces (off under `-ada83`).**
+>
+> This section describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clauses 3.9.4,
+> 9.1(9.2), 9.4(11.1) to (11.10) and 9.5(10) to (16).
+>
+> A task type and a protected type may be declared as implementing one or
+> more interfaces (see [3.10.5](#3105-interface-types)):
+>
+> ```ebnf
+> task_type_declaration ::=
+>    task type identifier [discriminant_part] [aspect_specification]
+>       [is [new interface_list with] task_definition];
+>
+> protected_type_declaration ::=
+>    protected type identifier [discriminant_part] [aspect_specification] is
+>       [new interface_list with] protected_definition;
+>
+> entry_declaration ::=
+>    [overriding_indicator] entry identifier [(discrete_range)] [formal_part];
+> ```
+>
+> The same list may follow `is new` in the declaration of a single task or
+> a single protected object. Each interface named must be a limited
+> interface, a synchronized interface, or a task interface (for a task
+> type) or a protected interface (for a protected type). Such a type is a
+> tagged type: it may be viewed as the class-wide type of each of its
+> interfaces, and a call of a primitive subprogram of the interface on such
+> a view dispatches to the task or the protected object.
+>
+> **Implementation of the inherited subprograms.** For each primitive
+> subprogram the type inherits from its interfaces, an entry or a
+> protected operation of the type *implements* it if it has the same
+> identifier and its profile is that of the inherited subprogram without
+> the first parameter, which stands for the task or the protected object
+> itself. An implicit subprogram is then declared for the type, which
+> overrides the inherited one and calls the entry or the operation:
+>
+> - a procedure of an interface may be implemented by an entry or, in a
+>   protected type, by a protected procedure;
+>
+> - a function of an interface may be implemented by a protected
+>   function;
+>
+> - an operation declared in the private part of a protected type
+>   implements as well as a visible one.
+>
+> An inherited null procedure that nothing implements remains a null
+> procedure. An inherited abstract subprogram that nothing implements
+> must be overridden by a subprogram declared after the type, as for any
+> type, unless the type is a task or protected interface in its turn.
+>
+> A protected procedure and an entry of a protected type change their
+> object, so the inherited subprogram each implements must take its first
+> parameter as a variable: an implementation of a subprogram whose first
+> parameter is of mode **in**, or is an access-to-constant parameter, is
+> refused in every mode, since the inherited subprogram "gives only a
+> constant view". A protected function reads its object and no more, so the
+> inherited subprogram it implements must take its first parameter as a
+> constant: one of mode **in out** or **out**, or an access-to-variable
+> parameter, is refused in every mode in its turn. An entry of a task needs
+> no more than a constant.
+>
+> **Conformance of an implementation.** The profile of the entry or the
+> protected operation must be subtype conformant with the prefixed view
+> profile of the inherited subprogram -- the inherited profile with its
+> first parameter removed. Whether an operation implements an inherited
+> subprogram at all is a question of type conformance, so a difference of
+> mode or of subtype does not make the operation a new one: it makes the
+> implementation illegal. A difference of mode is refused in every mode; a
+> difference of subtype only under `-ada22`, as for an overriding
+> subprogram. Under `-ada22` a primitive subprogram declared after a tagged
+> task or protected type may not be type conformant with the prefixed view
+> of one of the type's own operations either, unless it is the
+> implementation of that operation.
+>
+> **Overriding indicators.** An entry declaration and a protected
+> operation declaration may carry an overriding indicator (see
+> [6.1](#61-subprogram-declarations)): `overriding` requires that the
+> entry or operation implement an inherited subprogram, and `not
+> overriding` that it implement none. The indicator is judged once the
+> interfaces of the type are known, and the body of a protected
+> subprogram may repeat it.
+>
+> **The aspect Synchronization.** A primitive procedure of a synchronized
+> tagged type — a synchronized, task or protected interface, or a type
+> derived from one — may state how it is to be implemented:
+>
+> ```ebnf
+> aspect_specification ::= with Synchronization => synchronization_kind
+>
+> synchronization_kind ::= By_Entry | By_Protected_Procedure | Optional
+> ```
+>
+> A procedure whose synchronization kind is `By_Entry` must be implemented
+> by an entry, and one whose kind is `By_Protected_Procedure` by a
+> protected procedure: not by the other, not by a procedure declared after
+> the type, and not by leaving an inherited null procedure as it is. The
+> kind `Optional` states no requirement. The aspect is inherited by the
+> subprograms that override or inherit the procedure, and an overriding
+> may state only the kind it inherits when that kind is `By_Entry` or
+> `By_Protected_Procedure`. The aspect is allowed only on a primitive
+> procedure of a synchronized tagged type; these rules hold in every mode.
+>
+> **Task interfaces.** An object of the class-wide type of a task
+> interface is a task: the attributes `'Callable`, `'Terminated` and
+> `'Identity` apply to it, and it may be named in an abort statement.
+>
+> **Not available.** The following are not provided through a view of an
+> interface's class-wide type, and are refused when the unit is compiled:
+>
+> - a requeue statement whose target is a procedure of an interface;
+>
+> - a timed entry call, a conditional entry call, and an entry call as the
+>   triggering statement of an asynchronous select or as an alternative of
+>   a select statement, on a procedure of an interface;
+>
+> - a class-wide object, or a function result of a class-wide type, that
+>   holds a protected object;
+>
+> - the default expressions of the formal parameters of the interface's
+>   subprogram, in a call that reaches the implementing operation: such a
+>   call gives each actual parameter.
+>
+> **Example of a protected type behind a synchronized interface:**
+>
+> ```ada
+> package Sinks is
+>   type Sink is synchronized interface;
+>   procedure Put (S : in out Sink; V : Integer) is abstract
+>     with Synchronization => By_Protected_Procedure;
+>   function Total (S : Sink) return Integer is abstract;
+>   procedure Wait_For (S : in out Sink; Least : Integer; Had : out Integer)
+>     is abstract
+>     with Synchronization => By_Entry;
+>   procedure Reset (S : in out Sink) is null;
+>
+>   protected type Counter is new Sink with
+>     overriding procedure Put (V : Integer);
+>     overriding function Total return Integer;
+>     overriding entry Wait_For (Least : Integer; Had : out Integer);
+>     not overriding procedure Clear;
+>   private
+>     Sum : Integer := 0;
+>   end Counter;
+>
+>   procedure Feed (S : in out Sink'Class);
+> end Sinks;
+>
+> package body Sinks is
+>   protected body Counter is
+>     procedure Put (V : Integer) is
+>     begin
+>       Sum := Sum + V;
+>     end Put;
+>     function Total return Integer is
+>     begin
+>       return Sum;
+>     end Total;
+>     entry Wait_For (Least : Integer; Had : out Integer) when Sum > 0 is
+>     begin
+>       Had := Sum;
+>       if Sum < Least then
+>         Sum := Least;
+>       end if;
+>     end Wait_For;
+>     procedure Clear is
+>     begin
+>       Sum := 0;
+>     end Clear;
+>   end Counter;
+>
+>   procedure Feed (S : in out Sink'Class) is
+>     Had : Integer;
+>   begin
+>     S.Put (3);                 --  the protected procedure of the object
+>     S.Put (4);
+>     S.Wait_For (10, Had);      --  an entry call
+>     S.Reset;                   --  the inherited null procedure
+>   end Feed;
+> end Sinks;
+> ```
+>
+> **Example of a task type behind a task interface:**
+>
+> ```ada
+> package Workers is
+>   type Stopper is task interface;
+>   procedure Add  (Obj : in out Stopper; V : Integer) is abstract;
+>   procedure Stop (Obj : in out Stopper; Sum : out Integer) is abstract;
+>
+>   task type Worker is new Stopper with
+>     overriding entry Add (V : Integer);
+>     overriding entry Stop (Sum : out Integer);
+>   end Worker;
+>
+>   procedure Run (Obj : in out Stopper'Class; Sum : out Integer);
+> end Workers;
+>
+> package body Workers is
+>   task body Worker is
+>     Total : Integer := 0;
+>     Done  : Boolean := False;
+>   begin
+>     while not Done loop
+>       select
+>         accept Add (V : Integer) do
+>           Total := Total + V;
+>         end Add;
+>       or
+>         accept Stop (Sum : out Integer) do
+>           Sum  := Total;
+>           Done := True;
+>         end Stop;
+>       end select;
+>     end loop;
+>   end Worker;
+>
+>   procedure Run (Obj : in out Stopper'Class; Sum : out Integer) is
+>   begin
+>     Obj.Add (1);               --  a rendezvous with whichever task
+>     Obj.Add (2);               --  stands behind Obj
+>     Obj.Stop (Sum);
+>   end Run;
+> end Workers;
+> ```
 
 ---
 
@@ -11499,94 +15346,65 @@ clause.
 > compiler is invoked with `-ada83`; a program that relies on it is not a
 > legal Ada 83 program.
 >
-> A with clause may name a library unit by the expanded name Ada 95 gives
-> it, when the compiler's table of Ada 95 unit names lists that name:
+> A with clause may name a child library unit by its expanded name:
 >
 > ```ebnf
 > with_clause ::= with unit_name {, unit_name};
 >
-> unit_name   ::= unit_simple_name | ada95_unit_name
+> unit_name   ::= unit_simple_name | parent_unit_name . unit_simple_name
 > ```
 >
-> Each name of the table has one of four dispositions.
+> The units Ada 95 and its successors add to the predefined library are
+> library units of the two library files, written in Ada, and nothing
+> about them is known to the compiler apart from what those files declare.
+> `ADA` is a pure package with no declarations, and its children are of
+> three kinds.
 >
-> *An analogue exists.* `Ada.Text_IO`, `Ada.Sequential_IO`, `Ada.Direct_IO`,
-> `Ada.IO_Exceptions`, `Ada.Calendar`, `Ada.Unchecked_Conversion`,
-> `Ada.Unchecked_Deallocation`, `Ada.Command_Line` and `System.Machine_Code`
-> name units of this compiler's library — TEXT_IO, SEQUENTIAL_IO, DIRECT_IO,
-> IO_EXCEPTIONS, CALENDAR, UNCHECKED_CONVERSION, UNCHECKED_DEALLOCATION,
-> COMMAND_LINE and MACHINE_CODE. Such a with clause is accepted with a warning naming both
-> spellings (class `unit-alias`, silenced by `-Wno-unit-alias`); it has the
-> effect of a with clause naming the analogue, and the expanded name denotes
-> the analogue thereafter: `Ada.Text_IO.Put_Line` is `TEXT_IO.PUT_LINE`,
-> `use Ada.Text_IO;` makes the declarations of TEXT_IO use-visible, and
-> `package IO renames Ada.Text_IO;` renames TEXT_IO. `Ada.Integer_Text_IO`,
-> `Ada.Float_Text_IO` and `Ada.Long_Float_Text_IO` have no package to rename;
-> they are supplied as instances of TEXT_IO.INTEGER_IO and TEXT_IO.FLOAT_IO
-> for INTEGER, FLOAT and LONG_FLOAT, declared once per program when first
-> named. A child of such a unit that the table lists is served through the
-> analogue: `Ada.Text_IO.Unbounded_IO` and `Ada.Text_IO.Bounded_IO` name the
-> child units TEXT_IO.UNBOUNDED_IO and TEXT_IO.BOUNDED_IO of the legacy
-> library ([F.7](#f7-the-legacy-library)), which see the declarations of
-> TEXT_IO as their parent's. Such a with clause is accepted with the same
-> warning, has the effect of a with clause naming the child (and so its
-> parent), and the expanded name denotes the child thereafter:
-> `Ada.Text_IO.Unbounded_IO.Put_Line (Item)` calls the child's procedure, and
-> `package BIO is new Ada.Text_IO.Bounded_IO (B);` instantiates the generic
-> child.
+> *Renamings of the 1983 units.* `Ada.Text_IO`, `Ada.IO_Exceptions`,
+> `Ada.Calendar`, `Ada.Command_Line` and `System.Machine_Code` are library
+> package renamings of TEXT_IO, IO_EXCEPTIONS, CALENDAR, COMMAND_LINE and
+> MACHINE_CODE; `Ada.Sequential_IO`, `Ada.Direct_IO`,
+> `Ada.Unchecked_Conversion`, `Ada.Unchecked_Deallocation` and
+> `Ada.Iterator_Interfaces` are generic renamings, and
+> `Ada.Unchecked_Deallocate_Subpool` a subprogram renaming. A name reached
+> through one denotes the renamed unit's entity: `Ada.Text_IO.Put_Line` is
+> `TEXT_IO.PUT_LINE`, and a diagnostic spells it so. A with clause that
+> names a child through a renamed parent — `with Ada.Text_IO.Editing;` —
+> has the effect of a with clause naming the renaming and one naming the
+> child of the renamed unit, TEXT_IO.EDITING; `pragma Elaborate` and
+> `pragma Elaborate_All` naming a renaming apply to the renamed unit.
 >
-> *The semantics exist without a unit.* `Ada.Finalization` is accepted with a
-> warning and binds no unit: its `Controlled` and `Limited_Controlled` denote
-> the predefined types of the controlled-type extension.
+> *Instances.* `Ada.Integer_Text_IO`, `Ada.Float_Text_IO` and the same unit
+> for every other predefined numeric type are library-level instances of
+> TEXT_IO.INTEGER_IO and TEXT_IO.FLOAT_IO.
 >
-> *The unit is in the legacy library.* `Ada.Characters`, `Ada.Strings` and
-> `Ada.Containers` and their children, and `Interfaces`, `Interfaces.C` and
-> `Interfaces.C.Strings`, are library units of
-> `turboada-runtime-legacy.ada`, a second library file found beside the
-> compiler as `turboada-runtime.ada` is ([F.7](#f7-the-legacy-library) lists
-> what it holds). Such a with clause is accepted without a warning and names
-> that unit, under its own name. The generic units declared elsewhere as
-> generic children — the containers, the array sorts, and the generic
-> functions `Ada.Strings.Bounded.Hash`, `Hash_Case_Insensitive`,
-> `Equal_Case_Insensitive` and `Less_Case_Insensitive` — are declared inside
-> their parent package: a with clause naming one of them is a with clause
-> naming the parent, and the expanded name denotes the generic declared
-> there; `Ada.Text_IO.Bounded_IO` alone is a generic child unit, as the
-> standard declares it. The file is read only when a with clause names one
-> of its units, so a program naming none compiles exactly as it would
-> without the file; while the file is missing,
-> each such with clause is an error saying which file the unit is looked
-> for in.
+> *Packages of their own.* `Ada.Finalization`, `Ada.Exceptions`,
+> `Ada.Assertions` and `Ada.Streams` are packages whose declarations rename
+> the types and operations STANDARD declares for them;
+> `Ada.Streams.Stream_IO` and the children of `Ada.Streams.Storage` rename
+> STREAM_IO and the children of STREAM_STORAGE. Every other predefined unit
+> — `Ada.Characters`, `Ada.Strings`, `Ada.Containers`, `Ada.Numerics` and
+> their children, `Ada.Real_Time`, `Ada.Tags`, `Interfaces` and its
+> children, the children of `System` — is declared under its own name in
+> `turboada-runtime-legacy.ada` ([F.7](#f7-the-legacy-library) lists what it
+> holds). The four generic functions `Ada.Strings.Bounded.Hash`,
+> `Hash_Case_Insensitive`, `Equal_Case_Insensitive` and
+> `Less_Case_Insensitive` are generic child units, as the standard declares
+> them. That file is read only when a name is looked for that the first
+> does not declare; while it is missing, a with clause naming one of its
+> units is an error saying which file the unit is looked for in.
 >
-> *Nothing exists.* Every other name of the table — `Ada.Exceptions`,
-> `Ada.Numerics`, `Ada.Streams`, `Ada.Tags`, `Ada.Real_Time`,
-> `Ada.Task_Identification`, `Ada.Interrupts`, `Ada.Wide_Text_IO`,
-> `Interfaces.Fortran`, `Interfaces.COBOL`, `System.Storage_Elements`,
-> `System.Address_To_Access_Conversions` — is an error, since a with clause
-> that cannot be satisfied would only cascade; the message says what the unit
-> is and what Ada 83 offers instead. A child of a listed unit that is not
-> itself listed, such as `Ada.Text_IO.Text_Streams`, is likewise an error
-> naming the child: a name is matched against the table as a whole and never
-> resolved to a parent, except that a child of a unit of the legacy library
-> is looked for in that file, and one the file does not hold, such as
-> `Ada.Strings.Wide_Fixed`, is an error naming the child and what the
-> library leaves out.
->
-> Names are matched without regard to case. `Ada` itself is not a library
-> unit and cannot be named alone: the accepted names are bound through a
-> package `Ada` that the compiler declares, as if in STANDARD, the first time
-> such a with clause is accepted — a program that never names an Ada 95 unit
-> never sees it, and a program that declares its own library unit `Ada` keeps
-> it, every with clause of an Ada 95 name then being an error naming the
-> conflict. `pragma Elaborate` and `pragma Elaborate_All` accept the Ada 95
-> spelling and apply to the analogue. The library file written for a unit
-> records the analogue, never the Ada 95 spelling, so units compiled with and
-> without the table produce the same dependences and link together; and a
-> diagnostic that mentions what such a name reaches spells it as the
-> analogue's entity, under its own name.
+> A child of a predefined unit that neither file declares, such as
+> `Ada.Strings.Wide_Fixed` or `Ada.Characters.Latin_9`, is an error naming
+> the child, the nearest unit that does exist and, for a few, what the
+> library leaves out. A program that declares its own library unit `Ada`
+> keeps it: the library serves the children of its own root units only,
+> and a with clause naming a predefined child of `Ada` is then an error
+> naming the conflict. Under `-ada83` the library serves no child unit and
+> neither `ADA` nor `INTERFACES`.
 
 > [!IMPORTANT]
-> **Extension — a use clause implies its with clause (off under `-ada83`).**
+> **Extension — a use clause implies its with clause (off under `-ada83` and `-ada22`).**
 >
 > This paragraph describes a language extension. It is admitted by
 > default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
@@ -11601,6 +15419,13 @@ clause.
 > a library unit is reported once, at the use clause, and a unit named only
 > this way of which nothing is referenced draws the `unused-with` warning
 > naming the use clause.
+>
+> This is a relaxation of the default mode (see
+> [1.1.2](#112-relaxations-of-the-default-mode)). Under `-ada22`, as under
+> `-ada83`, a use clause of a context clause may name only a library
+> package that a with clause of the same context clause mentions, and the
+> name is otherwise rejected: "'Text_IO' is not named by a with clause of
+> this context clause".
 
 The with clauses and use clauses of the context clause of a library unit apply
 to this library unit and also to the secondary unit that defines the
@@ -11719,13 +15544,15 @@ called within its body.
 > be a package, a procedure or a function, generic or not, and a child
 > subprogram may be given as a body that is its own declaration; a generic
 > child is instantiated by its expanded name, `package S is new
-> Shapes.Stack (Integer, 4);`, and `Ada.Text_IO.Bounded_IO` is one. The
-> predefined generic units that are children elsewhere, such as
-> `Ada.Containers.Vectors`, are declared inside their parent package
+> Shapes.Stack (Integer, 4);`, and `Ada.Text_IO.Bounded_IO` and
+> `Ada.Containers.Vectors` are two. The four generic functions of
+> `Ada.Strings.Bounded` that the standard declares as children are declared
+> inside their parent package instead
 > ([F.7](#f7-the-legacy-library)). `private` before the declaration makes a private child; it
-> may not be written on a body, nor on a unit that is not a child. A
-> child's body, and the subunits of that body, are found through the
-> parent as the child is.
+> may not be written on a body. It may stand on a root library unit, which
+> restricts nothing, since every library unit is a descendant of the
+> environment. A child's body, and the subunits of that body, are found
+> through the parent as the child is.
 >
 > A child unit is declared in its parent's declarative region, after the
 > parent's declaration: the child's declaration and body see the
@@ -11779,6 +15606,124 @@ called within its body.
 > begin
 >   ...
 > end Main;
+> ```
+
+> **Extension — limited with clauses and private with clauses (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`: "a limited with clause is not
+> allowed in strict mode". It follows ISO/IEC 8652:2023 clause 10.1.2.
+>
+> ```ebnf
+> with_clause ::= [limited] [private] with unit_name {, unit_name};
+> ```
+>
+> A *limited with clause* names a library package and makes visible its
+> *limited view*: the package itself, the packages nested in its visible
+> part, and an incomplete view of each type declared there, tagged if the
+> type is tagged. The incomplete view may be used as any incomplete type
+> may be: as the designated type of an access type, as the type of a
+> formal parameter or result of a subprogram declaration, and, when
+> tagged, as the prefix of `'Class` and as the type of a parameter of a
+> subprogram body, an entry body or an accept statement. A name of it
+> anywhere else, as the subtype of an object or of a component among
+> them, is refused in every mode. Nothing else the package declares is
+> in the limited view: a name of an object or a subprogram of it "is not
+> in the limited view ..., which holds only its types and packages".
+>
+> A limited with clause creates no dependence on the unit it names for the
+> order of compilation or of elaboration, so two packages may each name
+> the other's types: one names the other by a limited with clause, and the
+> second names the first by an ordinary one. The limited view is formed
+> from the text of the named package's declaration alone. A package may
+> so name a child or a later descendant of its own, which cannot be
+> compiled before it: the descendant's limited view is declared in the
+> package, where a limited private with clause shows it to the private
+> part only.
+>
+> A limited with clause may appear only on the declaration of a library
+> unit, not on a body or a subunit. It cannot name the unit it is on or
+> an ancestor of it, nor a package that an ordinary with clause of the
+> same context clause mentions or that is already visible through an
+> ordinary with clause or a use clause. A use clause cannot name a
+> package of which only the limited view is visible.
+>
+> A *private with clause* names a library unit that is visible only in
+> the private part of the unit it is on, in the private part of every
+> package nested within it, however deep, in its body, and in its private
+> descendants. In the visible part, in the visible part of a package
+> declared there, and in the profile of a library subprogram body, a unit
+> that only a private with clause names is not visible. A private with
+> clause may therefore name a private child of the unit's parent, which an
+> ordinary with clause on a public declaration could not. The two words
+> may be combined, as `limited private with`.
+>
+> ```ada
+> limited with Departments;
+> package Employees is
+>   type Employee is tagged private;
+>   type Department_Ref is access all Departments.Department;   --  incomplete
+>   procedure Assign (E : in out Employee; To : Department_Ref);
+>   function Works_In (E : Employee) return Department_Ref;
+> private
+>   type Employee is tagged record
+>     Home : Department_Ref;
+>   end record;
+> end Employees;
+>
+> with Employees;
+> package Departments is
+>   type Staff_Ref is access all Employees.Employee'Class;
+>   type Department is record
+>     Head  : Staff_Ref;
+>     Count : Natural := 0;
+>   end record;
+>   procedure Appoint (D : in out Department; Head : Staff_Ref);
+> end Departments;
+>
+> with Departments;                  --  the body sees the full view
+> package body Employees is
+>   procedure Assign (E : in out Employee; To : Department_Ref) is
+>   begin
+>     E.Home := To;
+>     To.Count := To.Count + 1;
+>   end Assign;
+>
+>   function Works_In (E : Employee) return Department_Ref is (E.Home);
+> end Employees;
+>
+> package body Departments is
+>   procedure Appoint (D : in out Department; Head : Staff_Ref) is
+>   begin
+>     D.Head := Head;
+>   end Appoint;
+> end Departments;
+> ```
+>
+> ```ada
+> package Engine is
+>   procedure Start;
+> end Engine;
+>
+> private package Engine.Parts is
+>   Count : constant := 4;
+> end Engine.Parts;
+>
+> private with Engine.Parts;
+> package Engine.Report is
+>   function Cylinders return Natural;
+> private
+>   Known : constant Natural := Engine.Parts.Count;   --  visible from here on
+> end Engine.Report;
+>
+> package body Engine.Report is
+>   function Cylinders return Natural is (Known);
+> end Engine.Report;
+>
+> package body Engine is
+>   procedure Start is null;
+> end Engine;
 > ```
 
 #### 10.1.2 Examples of Compilation Units
@@ -12229,6 +16174,290 @@ subunit.
 The program is illegal if no consistent order can be found (that is, if a
 circularity exists). The elaboration of the compilation units of the program is
 performed in some order that is otherwise not defined by the language.
+
+> **Extension — elaboration control and elaboration checks (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A; under `-ada83` only the
+> pragma Elaborate of this section is known. It follows ISO/IEC
+> 8652:2023 clauses 3.11, 10.2 and 10.2.1.
+>
+> Four further pragmas constrain the order of elaboration.
+>
+> ```ebnf
+> pragma Elaborate_All (library_unit_name {, library_unit_name});
+> pragma Elaborate_Body [(library_unit_name)];
+> pragma Preelaborate [(library_unit_name)];
+> pragma Pure [(library_unit_name)];
+> ```
+>
+> - `Elaborate_All`, placed as `Elaborate` is, requires that the named
+>   unit, its body, and every unit that body needs, at any remove, be
+>   elaborated before the unit that carries the pragma.
+>
+> - `Elaborate_Body`, in a package declaration, requires that the body be
+>   elaborated immediately after the declaration, so that every unit that
+>   names the package in a with clause is elaborated after the body. A
+>   package with this pragma requires a body.
+>
+> - `Preelaborate` and `Pure`, in a library unit or as the aspects of
+>   those names, declare that the unit can be elaborated before the units
+>   that are not so marked; a pure unit has no state and may depend only
+>   on pure units. The elaboration of either runs no statement but a null
+>   statement, calls no function but a static one, reads no object but a
+>   constant and what a static expression names, initializes no object by
+>   default whose type has no preelaborable initialization, and takes no
+>   such type as the ancestor of an extension aggregate; a pure unit
+>   declares no variable and no named access type with storage, outside a
+>   subprogram or a concurrent unit. The default mode takes all of these
+>   (see [1.1.2](#112-relaxations-of-the-default-mode)).
+>
+> - A generic declaration is elaborated without effect, so none of this is
+>   asked of what one declares; an instance is asked where it stands, and
+>   a pragma in the generic does not apply to the instance.
+>
+> - A type has preelaborable initialization when what its default
+>   initialization does is known before the program runs: a scalar type,
+>   an access type, a composite type every part of which has it and whose
+>   default expressions are preelaborable. A private type, a private
+>   extension or a formal private type has it only where pragma
+>   `Preelaborable_Initialization` says so or the full view is in force; a
+>   task type, a protected type with entries and a controlled type have
+>   none.
+>
+> - Every unit a preelaborated unit depends on is preelaborated or pure,
+>   and every unit a pure unit depends on is pure, in every mode. The
+>   predefined library states the category of each of its units, as the
+>   clause of the standard that declares it states it, and this rule reads
+>   what it states; what package `STANDARD` declares is pure.
+>
+> Three further pragmas place a library unit in a category of its own.
+> They belong to a later standard than the one `-ada83` holds a program
+> to, and that mode refuses them; the default mode and `-ada22` take them.
+>
+> ```ebnf
+> pragma Shared_Passive [(library_unit_name)];
+> pragma Remote_Types [(library_unit_name)];
+> pragma Remote_Call_Interface [(library_unit_name)];
+> pragma All_Calls_Remote [(library_unit_name)];
+> pragma Asynchronous (local_name);
+> ```
+>
+> - A *shared passive* unit holds data that outlives any one partition.
+>   Only a package may be one. It is preelaborated, and it declares no
+>   access type that designates a class-wide type, a task type, or a
+>   protected type with entries, because no such thing can be reached
+>   from a partition that did not create it.
+>
+> - A *remote types* unit declares the types that travel between
+>   partitions. Only a package may be one. Its declaration is
+>   preelaborable; its visible part declares no variable; every access
+>   type its visible part declares is a *remote access type*, which is an
+>   access-to-subprogram type or a general access type that designates a
+>   class-wide limited private type; and the full view of every type its
+>   visible part declares that has stream attributes supports external
+>   streaming, so that a value of it can be written on one partition and
+>   read on another.
+>
+> - A *remote call interface* unit declares the subprograms a partition
+>   calls on another. A package, a subprogram, or a generic one may be
+>   one. Its declaration is preelaborable; its visible part declares no
+>   variable, no limited type, no task or protected unit and no generic
+>   unit; no subprogram it declares is inlined or takes an access
+>   parameter; and every parameter and result of a subprogram it declares
+>   has a type that supports external streaming. Every public child of
+>   one is itself a remote call interface unit; a private child is
+>   unrestricted.
+>
+> - The categories are a hierarchy — pure, shared passive, remote types,
+>   remote call interface, and last the units in no category — and a unit
+>   of one category depends only on units of that category or an earlier
+>   one. The body of a remote types or remote call interface unit carries
+>   none of these restrictions. These rules are checks against code that
+>   could not run as written, so they hold in every mode in which the
+>   categories exist.
+>
+> - `All_Calls_Remote` applies to a remote call interface unit. The
+>   parameterized form of any of the four names the library unit the
+>   pragma stands in, and no other.
+>
+> - `Asynchronous` marks a call that returns as soon as its parameters
+>   have been sent. It names a remote procedure whose parameters are all
+>   of mode `in`, the first subtype of a remote access-to-procedure type
+>   whose designated parameters are all of mode `in`, or a remote
+>   access-to-class-wide type.
+>
+> - The use of a remote access type is restricted in turn. A value of a
+>   remote access-to-subprogram type is taken only from a remote
+>   subprogram and converts only to or from another remote
+>   access-to-subprogram type. A value of a remote access-to-class-wide
+>   type converts only to another remote access-to-class-wide type, is
+>   dereferenced only as the controlling operand of a dispatching call,
+>   and has neither `'Storage_Pool` nor `'Storage_Size`.
+>
+> - Each of these three stands before every other declaration of the
+>   library unit it applies to, or after that unit and names it; one
+>   written after a library item names that item's unit and no other. A
+>   generic formal part declares no program unit, so none of them, and no
+>   pragma `Inline`, may stand in one. The default mode takes a pragma
+>   written elsewhere (see [1.1.2](#112-relaxations-of-the-default-mode)).
+>
+> *Partitions.* A program is divided into *partitions* by the options
+> that build it ([F.10](#f10-compiler-options)): `--partition
+> NAME=MAIN[:UNIT,...]` is written once for each, MAIN being the
+> partition's main subprogram and each UNIT a remote call interface or
+> shared passive unit *assigned* to it. Every other unit a partition
+> holds is one its main subprogram or its units depend on, and each
+> partition that holds such a unit elaborates a copy of its own, so a
+> variable of a unit in no category exists once in each. The partitions
+> are numbered 1, 2 and so on in the order written, and each is an
+> executable of its own, named after the program and the partition. A
+> remote call interface or shared passive unit of a partitioned program
+> is assigned to exactly one partition, and the program is not bound
+> otherwise. A program built with no such option is one partition,
+> numbered 0: the categories restrict what its units may hold and change
+> nothing else about it.
+>
+> - The library-level variables of a shared passive unit exist once for
+>   all the partitions of a program that run on one node, whichever of
+>   them the unit is assigned to and however many of them name it. The
+>   partition that elaborates the unit first gives them their initial
+>   values; a partition that elaborates it later finds them as they then
+>   are; and a protected object among them excludes the callers of every
+>   partition. This holds for the variables of the unit's declaration,
+>   of its body and of the packages nested in either. A variable that
+>   cannot be one copy is refused where it is declared, when the program
+>   is built as partitions: one that holds an access value or a tag,
+>   each of which is an address of the partition that stored it; one
+>   whose size is not fixed when the unit is compiled; and one that is
+>   exported or placed at an address. A program without partitions is
+>   refused none of them.
+>
+> - A call of a subprogram of a remote call interface unit, made in a
+>   partition the unit is not assigned to, is executed in the partition
+>   it is assigned to. The parameters are written to a stream by the
+>   stream attributes of their types and handed to `System.RPC.Do_RPC`;
+>   the caller waits for the results, or for the exception the
+>   subprogram propagated, which is raised again at the call. A call
+>   that pragma `Asynchronous` governs is handed to `Do_APC` and returns
+>   as soon as its parameters are sent. Under `All_Calls_Remote` a call
+>   made in the unit's own partition takes the same path.
+>
+> - A partition carries the code of a remote call only where the
+>   program makes one. It marshals the call of a remote subprogram only
+>   if one of its units names the subprogram, or if it can receive a
+>   remote access-to-subprogram value and `'Access` of the subprogram is
+>   taken somewhere in the program; the partition a unit is assigned to
+>   serves a subprogram only if another partition can call it; and the
+>   same holds, a primitive at a time, for dispatching calls through a
+>   remote access-to-class-wide type. A partition built alone
+>   (`--only-partition`) cannot know what the others call: it serves
+>   every subprogram of the units assigned to it and every primitive of
+>   the types it holds references to, and marshals a call to every
+>   subprogram a value it receives might designate.
+>
+> - A call through a value of a remote access type that pragma
+>   `Asynchronous` governs is handed to `Do_APC` when the subprogram
+>   called is a procedure whose parameters are all of mode `in`, and
+>   waits otherwise. This holds for a value that reached the partition
+>   through a stream; a value of such a type made in the calling
+>   partition itself by `'Access`, and a value converted from a type the
+>   pragma does not govern, is called as the subprogram would be by
+>   name.
+>
+> - A remote call interface unit need not be among the sources given: one
+>   compiled before, found through `-I` with its library file and named
+>   on the command line by its compiled module, is assigned to a partition
+>   like any other. The module is linked into that partition only.
+>
+> - A partition that holds a remote call interface unit calls
+>   `System.RPC.Establish_RPC_Receiver` once, when its library units are
+>   elaborated and before its main subprogram is called.
+>
+> - Partitions built from different versions of the declaration of a
+>   remote call interface or shared passive unit are an inconsistent
+>   program. One build of all the partitions cannot produce one. Where
+>   the partitions are built one at a time (`--only-partition`), each
+>   compares what it was built from with the others when it is
+>   elaborated, and PROGRAM_ERROR is raised in the partition that finds
+>   a disagreement and, where both are still being elaborated, in the
+>   other.
+>
+> - A partition ends as a program does, when its main subprogram has
+>   returned and its tasks have terminated, once the remote calls it is
+>   executing have returned. A partition that is to go on serving calls
+>   after its main subprogram returns keeps a task for as long as it is
+>   to serve. A partition with no main subprogram, written
+>   `NAME=:UNIT,...`, serves until it is stopped.
+>
+> [F.12](#f12-the-specialized-needs-annexes) says how the partitions of
+> a program find one another and where their shared storage lies.
+>
+> *The order chosen.* Every declaration is elaborated before the units
+> that name it in a with clause, a parent before its children, a
+> declaration before its body, and the constraints of the pragmas above
+> hold. Among the orders these leave open, the body of a unit is
+> elaborated before a unit whose elaboration instantiates a generic it
+> declares or calls a subprogram it declares, wherever the compiler can
+> see the instantiation or the call and the other constraints allow; what
+> remains is settled by the names of the units. The program is illegal if
+> the with clauses and the pragmas admit no order. The option
+> `--elaboration-order` prints the order chosen for a main program, one
+> unit to a line.
+>
+> *Checks during execution.* The checks of section
+> [3.9](#39-declarative-parts) are made wherever the order above does not
+> make them unnecessary. A call of a subprogram, the instantiation of a
+> generic unit and the activation of a task each check that the body
+> concerned has been elaborated, and PROGRAM_ERROR is raised otherwise.
+> The check is made for a call written in the elaboration code of a unit,
+> for a call made from a subprogram that elaboration code calls, at any
+> depth, and for a call through an access-to-subprogram value. It applies
+> to the implicit calls as well: the default initialization of a
+> component, the operations of a controlled type, and the conditions of
+> contracts and predicates. No check is made, and none is needed, for a
+> subprogram that has no body in the program (an imported or intrinsic
+> one), for a body of the same unit that precedes the caller's, and for a
+> unit that is pure, preelaborated or predefined, or that the caller
+> names in a pragma Elaborate or Elaborate_All or whose declaration has
+> Elaborate_Body. `Elaboration_Check` suppresses the checks (see
+> [11.7](#117-suppressing-checks)).
+>
+> ```ada
+> package Tables is
+>   pragma Elaborate_Body;             --  the body follows at once
+>   function Lookup (Key : Positive) return Integer;
+> end Tables;
+>
+> package body Tables is
+>   Data : array (1 .. 3) of Integer;
+>   function Lookup (Key : Positive) return Integer is (Data (Key));
+> begin
+>   Data := (10, 20, 30);
+> end Tables;
+>
+> with Tables;
+> package Clients is
+>   First : constant Integer := Tables.Lookup (1);   --  the body of Tables
+> end Clients;                                       --  is elaborated: 10
+>
+> with Clients;
+> procedure Elaborated is
+>   package Early is
+>     function Later return Integer;
+>   end Early;
+>
+>   Seen : Integer := 0;
+>
+>   package body Early is
+>     function Later return Integer is (Seen + 1);
+>   end Early;
+> begin
+>   if Clients.First /= 10 or Early.Later /= 1 then
+>     raise Program_Error;
+>   end if;
+> end Elaborated;
+> ```
 
 ### 10.6 Program Optimization
 
@@ -12965,6 +17194,21 @@ The only form of subtype indication allowed within a generic formal part is a
 type mark (that is, the subtype indication must not include an explicit
 constraint). The designator of a generic subprogram must be an identifier.
 
+> [!IMPORTANT]
+> **Extension — use clauses in a generic formal part (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A use clause may stand among the generic parameter declarations, as
+> Ada 95 allows. It applies from where it stands to the end of the generic
+> declaration and in the generic body, so that, after
+> `with package Ops is new Signature (<>); use Ops;`, the declarations of the
+> formal package are directly visible in the generic unit; in each
+> instance it names the actual package.
+
 Outside the specification and body of a generic unit, the name of this program
 unit denotes the generic unit. In contrast, within the declarative region
 associated with a generic subprogram, the name of this program unit denotes the
@@ -13064,6 +17308,13 @@ of mode in must not be a limited type; the subtype of such a generic formal
 object is the subtype denoted by the type mark given in the generic parameter
 declaration.
 
+> [!NOTE]
+> The constant is an object of its own. Where its type is controlled or
+> has controlled parts, the copy is adjusted when the instantiation is
+> elaborated and finalized when the instance's declarative region is
+> left, exactly once each, as for a constant declared there and
+> initialized with the actual.
+
 A generic formal object of mode in out is a variable and denotes the object
 supplied as the matching generic actual parameter in a generic instantiation, as
 described in section [12.3](#123-generic-instantiation). The constraints that apply to the generic formal
@@ -13092,7 +17343,7 @@ The only form of discrete range that is allowed within the declaration of a
 generic formal (constrained) array type is a type mark.
 
 > **Extension — constrained constituents of formal array and access types
-> (off under `-ada83`).**
+> (off under `-ada83` and `-ada22`).**
 >
 > This paragraph describes a language extension. It is admitted by
 > default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
@@ -13108,6 +17359,12 @@ generic formal (constrained) array type is a type mark.
 > type, `array (Index) of Elem (1 .. 3)`. The actual is matched as
 > [12.3.4](#1234-matching-rules-for-formal-array-types) and
 > [12.3.5](#1235-matching-rules-for-formal-access-types) state.
+>
+> This is a relaxation of the default mode (see
+> [1.1.2](#112-relaxations-of-the-default-mode)). Under `-ada22` an index
+> of a generic formal array type must be a subtype mark, and the component
+> subtype and the designated subtype must not be written with a
+> constraint; each is rejected where it is written.
 
 The discriminant part of a generic formal private type must not include a
 default expression for a discriminant. (Consequently, a variable that is
@@ -13184,6 +17441,149 @@ generic
   Second : Rank := First + 1; -- The operator "+" of the type Rank
 ```
 
+> **Extension — the later forms of generic formal type (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clauses 12.5 to
+> 12.5.5.
+>
+> ```ebnf
+> formal_type_declaration ::=
+>      type identifier [discriminant_part] is formal_type_definition
+>         [or use subtype_mark] [aspect_specification];
+>    | type identifier [discriminant_part] [is tagged];
+>
+> discriminant_part ::= (<>) | known_discriminant_part
+>
+> formal_type_definition ::=
+>      [[abstract] tagged] [limited] private
+>    | [abstract] [limited | synchronized] new subtype_mark
+>         [[and interface_list] with private]
+>    | [limited | task | protected | synchronized] interface
+>         [and interface_list]
+>    | (<>)
+>    | range <>
+>    | mod <>
+>    | digits <>
+>    | delta <>
+>    | delta <> digits <>
+>    | array_type_definition
+>    | access_type_definition
+> ```
+>
+> *Unknown discriminants.* A formal type declared with `(<>)` is
+> *indefinite*: its actual may be any subtype that the rest of the
+> declaration admits, an unconstrained array or discriminated type and a
+> class-wide type included. Within the generic unit an object of such a
+> type must be declared with an initial value, and the type cannot be a
+> component type. For a formal private type or a formal derived type S,
+> `S'Definite` yields TRUE in an instance whose actual subtype is
+> definite and FALSE otherwise; in the default mode the prefix may be any
+> subtype. A formal declared without `(<>)` is definite. An actual
+> whose discriminants are unknown, a class-wide type among them, is
+> refused for it in every mode that admits this form. An unconstrained
+> array type, or a type with discriminants that have no defaults, is
+> refused under `-ada22`; in the default mode, as under `-ada83`, the
+> original rule of [12.3.2](#1232-matching-rules-for-formal-private-types)
+> applies, and such an actual is refused only where the unit uses the
+> formal type where a constraint is required.
+>
+> *Formal tagged private types.* `type T is tagged private;` requires an
+> actual that is a tagged type; with `abstract` the actual may be an
+> abstract type and the unit cannot create objects of T; with `limited`
+> the actual may be limited. Within the unit T may be extended, and
+> `T'Class` named.
+>
+> *Formal derived types.* `type T is new Ancestor;` requires an actual
+> that is the ancestor type or is derived from it, and gives T, within the
+> unit, the operations of the ancestor: its primitive subprograms, and for
+> an enumeration ancestor its literals. In an instance these operations
+> are those of the actual: where the actual overrides a primitive of a
+> tagged ancestor, a call within the instance executes the overriding.
+> With `with private`, the ancestor must be tagged and T may be extended
+> within the unit; a formal derived type "extends only a tagged ancestor".
+> The ancestor "is a specific type", never a class-wide one. A formal
+> derived type without a discriminant part is definite exactly when its
+> ancestor subtype is; where the ancestor has unknown discriminants the
+> formal has them too, and an object of it needs an initial value.
+> A type the unit derives from T inherits, in an instance, every primitive
+> operation of the actual, those the unit does not know included. A
+> declaration in the visible part of the instance overrides an inherited
+> operation with the same profile. One in the private part overrides it
+> only where the declaration it copies overrode an operation in the
+> generic unit; otherwise it is a new operation, which the instance calls
+> by that name, and the inherited one remains the operation seen from
+> outside the instance.
+> The word `abstract` admits an abstract actual, and an interface list
+> requires an actual that implements each interface named.
+>
+> *Formal interface types.* `type T is interface;`, with the same
+> prefixes as an interface type definition, requires an actual that is an
+> interface of the same kind, descended from each interface listed.
+>
+> *Formal incomplete types.* `type T;` and `type T is tagged;` declare a
+> formal of which the unit knows only the name. The actual may be any
+> type, an incomplete or private type whose full declaration has not yet
+> been given included, and it is not frozen by the instantiation. Within
+> the unit T may be used as an incomplete type may: chiefly as the type of
+> a formal parameter or result of a formal subprogram, and as a
+> designated type. Every other use is refused as it is for an incomplete
+> type before its full declaration ([3.8.1](#381-incomplete-type-declarations)),
+> throughout the unit and its body, since the unit never sees a full
+> declaration: no object, component, formal object or allocator of T, no
+> body with a result of T or, unless T is declared tagged, with a
+> parameter of T, no call of a function that returns T, and no actual
+> parameter of T unless T is declared tagged. T may be passed on as the
+> actual for a formal incomplete type, that of a formal package included.
+>
+> *Formal modular types.* `type T is mod <>;` requires an actual that is a
+> modular type, and `range <>` a signed integer type: neither accepts the
+> other.
+>
+> ```ada
+> generic
+>   type Element is private;                       --  definite, nonlimited
+>   type Item (<>) is limited private;             --  anything at all
+>   type Shape is abstract tagged private;         --  any tagged type
+>   type Count is mod <>;                          --  a modular type
+>   type Cursor;                                   --  incomplete
+>   with function Has_Element (Position : Cursor) return Boolean;
+> package Containers_Signature is
+>   type Extended is new Shape with record         --  an extension of the
+>     Extra : Element;                             --  actual, whatever it is
+>   end record;
+>   function Wrap (Value : Count) return Count is (Value + 1);
+> end Containers_Signature;
+> ```
+>
+> ```ada
+> package Vehicles is
+>   type Vehicle is tagged record
+>     Wheels : Natural := 4;
+>   end record;
+>   function Name (V : Vehicle) return String is ("vehicle");
+>
+>   type Truck is new Vehicle with null record;
+>   overriding function Name (V : Truck) return String is ("truck");
+> end Vehicles;
+>
+> with Vehicles;
+> generic
+>   type Kind (<>) is new Vehicles.Vehicle with private;   --  a formal derived
+> package Fleet is                                         --  type, indefinite
+>   function Describe (V : Kind) return String is
+>     (Name (V) & Natural'Image (V.Wheels));               --  Name of the actual
+> end Fleet;
+>
+> with Vehicles, Fleet;
+> package Fleets is
+>   package Trucks is new Fleet (Vehicles.Truck);            --  Name is "truck"
+>   package Mixed  is new Fleet (Vehicles.Vehicle'Class);    --  Name dispatches
+> end Fleets;
+> ```
+
 #### 12.1.3 Generic Formal Subprograms
 
 A generic parameter declaration that includes a subprogram specification
@@ -13248,6 +17648,7 @@ with procedure Update is Default_Update;
 >    | with subprogram_specification [is name];
 >    | with subprogram_specification [is <>];
 >    | with subprogram_specification is null;
+>    | with subprogram_specification is abstract [name | <>];
 >    | with package identifier is new generic_package_name
 >          formal_package_actual_part;
 >
@@ -13260,6 +17661,39 @@ with procedure Update is Default_Update;
 >    | generic_parameter_simple_name => <>
 >    | others => <>
 > ```
+>
+> **An abstract formal subprogram** (`is abstract`) is called only by
+> dispatching. It has exactly one controlling type, a tagged type that is
+> complete: a formal incomplete type is refused. Its actual "must be a
+> dispatching operation of" that type, or of the actual type where the
+> controlling type is a formal type; a class-wide actual type has no such
+> operation. One case is admitted: where the instantiation stands in a
+> generic unit and names a formal derived type of that unit and an
+> operation the formal type inherits, an instance of the unit whose
+> actual is class-wide keeps the instantiation, and the calls dispatch on
+> the tag of their operand. A default name or a box may follow `is abstract`; a null
+> default is allowed only for a formal procedure that is not abstract.
+> Within the unit a tag-indeterminate call of an abstract formal function
+> takes its tag from the dispatching call it is an operand of, at any
+> depth.
+>
+> Where a parameter or the result of a formal subprogram excludes null,
+> the unit relies on it, and the corresponding parameter or result of the
+> actual must exclude null as well; the rule holds in every mode. A
+> controlling access parameter excludes null. In the body of a generic
+> unit, and in the body of a unit nested in it, a formal subprogram of
+> the unit that is passed on as an actual excludes null only where its
+> own profile is written `not null`: a subtype mark that excludes null is
+> not enough there, since the actual of the formal subprogram need not
+> exclude null, and the instantiation is refused because the parameter or
+> result "is not written NOT NULL". In the specification of the unit the
+> subtype is taken as written, and the rule is checked again for each
+> instance.
+>
+> The null procedure a formal procedure defaults to is, in the default
+> mode, an ordinary subprogram that an access value may designate. Under
+> `-ada22` it has the Intrinsic convention, and `'Access` "may not
+> designate" it or a renaming of it.
 >
 > **A default subtype for a generic formal type** (`or use type_mark`). The
 > type mark is resolved at the point of the generic formal type declaration,
@@ -13313,6 +17747,53 @@ with procedure Update is Default_Update;
 > is declared, and the name of the template in a formal package declaration
 > must be visible there, whereas a box default is resolved where the generic
 > is instantiated.
+
+> **Extension — abstract formal subprograms (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 clause 12.6.
+>
+> ```ebnf
+> formal_abstract_subprogram_declaration ::=
+>    with subprogram_specification is abstract [subprogram_default]
+>       [aspect_specification];
+> ```
+>
+> A formal subprogram declared `is abstract` must have exactly one
+> controlling tagged type in its profile, and that type is usually a
+> formal type of the same generic unit. The actual must be a dispatching
+> operation of that type. Within the generic unit, the formal subprogram
+> is called only with a dynamically tagged operand, or with a tag taken
+> from the context, and each call dispatches: it executes the operation of
+> the type the tag identifies, which may be a type derived from the
+> actual type after the instantiation. A call that provides no tag to
+> dispatch on is rejected. The dispatching constructor of
+> [3.10.6](#3106-the-package-adatags) is declared in this way.
+>
+> ```ada
+> generic
+>   type Root (<>) is abstract tagged limited private;
+>   with function Image (Item : Root) return String is abstract;
+> function Describe_Any (Item : Root'Class) return String;
+>
+> function Describe_Any (Item : Root'Class) return String is
+> begin
+>   return "<" & Image (Item) & ">";         --  dispatches on the tag of Item
+> end Describe_Any;
+>
+> with Describe_Any;
+> package Fruit is
+>   type Any_Fruit is abstract tagged null record;
+>   function Image (F : Any_Fruit) return String is abstract;
+>
+>   type Apple is new Any_Fruit with null record;
+>   overriding function Image (F : Apple) return String is ("apple");
+>
+>   function Describe is new Describe_Any (Any_Fruit, Image);
+> end Fruit;
+> ```
 
 ### 12.2 Generic Bodies
 
@@ -13471,6 +17952,15 @@ associated with the formal type.
 The above rules apply also to any type mark or (default) expression given within
 the generic formal part of the generic unit.
 
+> [!NOTE]
+> A rule that an instance breaks because of its actuals is told at the
+> instantiation, with a note at the line of the generic unit. The
+> instantiation named is the one the program wrote: an instance of a
+> generic unit that is itself declared in an instance is judged where its
+> own instantiation stands, and an instantiation written inside a generic
+> unit is told at the instantiation of that unit. An error of the generic
+> unit itself is told once, in the unit, and not again for its instances.
+
 For the elaboration of a generic instantiation, each expression supplied as an
 explicit generic actual parameter is first evaluated, as well as each expression
 that appears as a constituent of a variable name or entry name supplied as an
@@ -13557,6 +18047,26 @@ renaming is allowed (see [8.5](#85-renaming-declarations)).
 > The constraints that apply to a generic formal parameter of mode in out are
 > those of the corresponding generic actual parameter (see [12.1.1](#1211-generic-formal-objects)).
 
+> [!NOTE]
+> **Extension**
+>
+> *Formal objects of tagged types.* A formal object of a specific tagged
+> type takes no class-wide actual, in either mode: "a dynamically tagged
+> value is expected only as a controlling operand of a dispatching call". A
+> formal object of mode in of a class-wide type `T'Class` takes an
+> expression of any type of the class. In the default mode a formal object
+> of mode in out of the type `T'Class` takes a variable of any type of the
+> class as well, and is a class-wide view of it; under `-ada22` the
+> variable "must be of the type 'T'CLASS' itself, and not of another type
+> of its class".
+>
+> *Null exclusions.* A formal object of mode in out declared with `not
+> null` takes an actual whose subtype excludes null. In the body of a
+> generic unit, a formal object of mode in out of that unit is such an
+> actual only where its own declaration is written `not null`: its subtype
+> mark alone does not say so, since the constraints that apply to it are
+> those of its actual.
+
 #### 12.3.2 Matching Rules for Formal Private Types
 
 A generic formal private type is matched by any type or subtype (the actual
@@ -13591,6 +18101,78 @@ of a corresponding generic instantiation checks that the subtype of each
 discriminant of the actual type is the same as the subtype of the corresponding
 discriminant of the formal type. The exception Constraint_Error is raised if
 this check fails.
+
+> **Extension — matching rules for the later forms of formal type (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> The rules of this section extend to the formal types of
+> [12.1.2](#1212-generic-formal-types) as follows.
+>
+> - A formal type with unknown discriminants `(<>)` is matched by any
+>   subtype that the rest of its declaration allows. A formal type
+>   without them is definite: an actual with unknown discriminants, a
+>   class-wide type among them, is refused. Under `-ada22` every
+>   indefinite actual is refused, "the formal type has no discriminant
+>   part, so it is definite and its actual is too"; in the default mode an
+>   unconstrained array type or a type with discriminants without defaults
+>   is refused only where the unit needs a constraint for it, as the rule
+>   above states. A formal type the predefined library declares keeps the
+>   default mode's rule under every option.
+>
+> - A formal tagged private type is matched by a tagged type, and limited
+>   only if the formal is declared limited. The actual for any formal
+>   private or derived type may be abstract only if the formal is declared
+>   abstract.
+>
+> - A formal derived type is matched by the ancestor type and by any type
+>   derived from it; a type outside that class is refused. If the formal
+>   has known discriminants, the actual must have discriminants that
+>   correspond, and their subtypes must statically match. A formal derived
+>   type without a discriminant part whose ancestor subtype is definite
+>   takes only a definite actual. Where its ancestor is an unconstrained
+>   type with discriminants, the actual is unconstrained and "must have
+>   the discriminants of its ancestor ..., one for one": the same number,
+>   each inherited or renaming one of the ancestor's, none of the
+>   ancestor's fixed by a value. Under `-ada22` the actual "must be
+>   statically compatible with its ancestor" as well: a scalar range
+>   within the ancestor's, and the same constraint where the ancestor is
+>   a constrained array, record or access subtype. In the default mode the
+>   instance works on the actual subtype with its own constraint.
+>
+> - Two discriminant constraints statically match when both are static
+>   and give equal values, or when both result from one elaboration of one
+>   subtype indication; the same expression written in two subtype
+>   declarations gives subtypes that do not match.
+>
+> - The designated subtype of a formal access type, and the profile of a
+>   formal access-to-subprogram type, may name the class of an earlier
+>   formal type and a formal type of a formal package, at any depth of
+>   formal packages; the actual is matched against what these denote in
+>   the instance.
+>
+> - A *class-wide actual*: for an indefinite formal private type, and for
+>   an indefinite formal derived type whose ancestor is tagged, the actual
+>   may be a class-wide type. Within the instance, an object of the formal
+>   type is then a class-wide object, and each call of a primitive
+>   operation of the ancestor on it dispatches. A definite formal derived
+>   type takes no class-wide actual.
+>
+> - A formal interface type is matched by an interface type descended
+>   from every interface the formal lists.
+>
+> - A formal incomplete type is matched by any type; if the formal is
+>   declared `is tagged`, by a tagged type. The actual need not be
+>   completely declared at the point of the instantiation.
+>
+> - A formal modular type is matched by a modular type, and a formal
+>   signed integer type by a signed integer type.
+>
+> A formal access type that excludes null is matched by an access subtype
+> that excludes null, and one that does not by one that does not.
 
 #### 12.3.3 Matching Rules for Formal Scalar Types
 
@@ -13639,6 +18221,17 @@ same bounds. The exception Constraint_Error is raised if this check fails.
 > "designated subtype of the actual for formal access type ...". A
 > constraint that is not static is still checked when the instantiation is
 > elaborated, as above.
+>
+> Under `-ada22` the rule is the stricter one of ISO/IEC 8652:2023
+> 12.5.3 and 12.5.4: the constituents of the actual must statically match
+> those of the formal, so an actual whose constituent is not static, or
+> cannot be shown to match, is rejected as well.
+>
+> A formal array type whose component definition says `aliased` is matched
+> only by an array type whose components are aliased, in every mode: "the
+> formal array type ... has aliased components, so the components of its
+> actual must be aliased too". A formal array type without the word takes
+> an actual of either kind.
 
 **Example:**
 
@@ -13715,6 +18308,20 @@ package R is new P (Node => Car, Link => Car_Name);
 > [!NOTE]
 > For the above rules, if the designated type is itself a formal type, then within
 > the instance its name denotes the corresponding actual subtype (see [12.3](#123-generic-instantiation)(d)).
+
+> [!NOTE]
+> The designated subtype compared is that of the actual access type. A
+> constraint that an access subtype adds, as in
+> `subtype Short_Ref is Text_Ref (1 .. 3)`, constrains the values of the
+> subtype and not what the type designates, so `Short_Ref` matches a
+> formal `access String` as `Text_Ref` does.
+>
+> For a formal access-to-subprogram type (see [3.8](#38-access-types)),
+> the profile the actual designates must be subtype conformant with the
+> formal's: the modes agree, the parameter and result subtypes statically
+> match, and the convention is the same. The rule holds in every mode
+> that has the construct, because the unit calls through the formal's
+> profile and checks only its subtypes.
 
 #### 12.3.6 Matching Rules for Formal Subprograms
 
@@ -13989,18 +18596,18 @@ is not accepted by the implementation is ignored).
 > legal Ada 83 program.
 >
 > A declaration may carry an aspect specification, introduced by the
-> reserved word `with`, which gives certain aspects of the declared entity
-> in the declaration itself, in place of the pragma or representation
-> clause that would otherwise follow it. The construct is that of Ada 2012
-> (its reference manual, 13.1.1), restricted to the aspects for which this
-> compiler already implements the pragma or clause.
+> reserved word `with`, which gives aspects of the declared entity in the
+> declaration itself, in place of the pragma or representation clause that
+> would otherwise follow it, or gives an aspect no pragma or clause can.
+> The construct is that of Ada 2022 (its reference manual, 13.1.1), with
+> the aspects listed below.
 >
 > ```ebnf
 > aspect_specification ::= with aspect_mark [=> aspect_definition]
 >                             {, aspect_mark [=> aspect_definition]}
 >
 > aspect_mark          ::= aspect_identifier
-> aspect_definition    ::= expression | identifier
+> aspect_definition    ::= name | expression | identifier | aggregate
 > ```
 >
 > The aspect specification is written at the end of a declaration,
@@ -14018,31 +18625,61 @@ is not accepted by the implementation is ignored).
 > and a generic subprogram declaration take no aspect specification, since
 > no aspect below applies to them.
 >
-> Each aspect mark stands for the Ada 83 construct beside it, applied to
-> the declared entity `E`; for an object declaration that declares several
-> objects, to each of them.
+> Each aspect applies to the declared entity `E`; for an object
+> declaration that declares several objects, to each of them. Where the
+> table names a pragma or a clause, the aspect is that construct written
+> for `E`, and follows its rules; the clause numbers are those of the
+> Ada 2022 reference manual.
 >
-> | Aspect                                              | Written on                                 | Equivalent                                                          |
-> |-----------------------------------------------------|--------------------------------------------|---------------------------------------------------------------------|
-> | `Inline`                                            | subprogram                                 | `pragma Inline (E);`                                                |
-> | `Pack`                                              | type                                       | `pragma Pack (E);`                                                  |
-> | `Convention => C`                                   | type, object, subprogram                   | `pragma Convention (C, E);` ([F.1](#f1-implementation-dependent-pragmas)) |
-> | `Import [, Convention => C] [, External_Name => N]` | object, subprogram                         | `pragma Import (C, E, N);` — `Ada` when no convention is given      |
-> | `Export [, Convention => C] [, External_Name => N]` | object, subprogram                         | `pragma Export (C, E, N);`                                          |
-> | `Suppress => Check`                                 | any entity                                 | `pragma Suppress (Check, E);`; on a package, `pragma Suppress (Check);` within it |
-> | `Unreferenced`                                      | any entity                                 | `pragma Unreferenced (E);`                                          |
-> | `Pure`, `Preelaborate`                              | package, library subprogram                | `pragma Pure;`, `pragma Preelaborate;`                              |
-> | `Priority => N`                                     | task                                       | `pragma Priority (N);` — accepted and without effect, as the pragma is |
-> | `Size => N`                                         | type                                       | `for E'SIZE use N;` ([13.2](#132-length-clauses))                   |
-> | `Storage_Size => N`                                 | access type, task type                     | `for E'STORAGE_SIZE use N;`                                         |
-> | `Small => R`                                        | fixed point type                           | `for E'SMALL use R;`                                                |
-> | `Address => A`                                      | object, subprogram, package, task, entry   | `for E use at A;` ([13.5](#135-address-clauses))                    |
+> | Aspect                                                             | Written on                                                 | Meaning                                                                                                                                                               |
+> |--------------------------------------------------------------------|------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+> | `Inline`                                                           | subprogram, generic subprogram, protected operation        | `pragma Inline (E);` (6.3.2)                                                                                                                                          |
+> | `No_Return`                                                        | subprogram, generic subprogram, protected operation        | `E` never returns normally (6.5.1); a primitive operation that overrides a nonreturning one is nonreturning too, and an operation inherits the aspect with the operation |
+> | `Pre => C`, `Post => C`                                            | subprogram, entry, generic subprogram, protected operation | precondition and postcondition (6.1.1), assertions of the kinds `Pre` and `Post` (11.4.2); `C` may name the formal parameters, and `Post` also `E'Result` and `X'Old` |
+> | `Pack`                                                             | type                                                       | `pragma Pack (E);` (13.2)                                                                                                                                             |
+> | `Unchecked_Union`                                                  | type                                                       | `pragma Unchecked_Union (E);` (B.3.3)                                                                                                                                 |
+> | `Atomic`, `Volatile`, `Atomic_Components`, `Volatile_Components`   | type, object                                               | the pragmas of those names (C.6)                                                                                                                                      |
+> | `Convention => C`                                                  | type, object, subprogram                                   | `pragma Convention (C, E);` ([F.1](#f1-implementation-dependent-pragmas))                                                                                             |
+> | `Import [, Convention => C] [, External_Name => N]`                | object, subprogram                                         | `pragma Import (C, E, N);` — `Ada` when no convention is given (B.1)                                                                                                  |
+> | `Export [, Convention => C] [, External_Name => N]`                | object, subprogram                                         | `pragma Export (C, E, N);` (B.1)                                                                                                                                      |
+> | `Suppress => Check`                                                | any entity                                                 | `pragma Suppress (Check, E);`; on a package, `pragma Suppress (Check);` within it                                                                                     |
+> | `Unreferenced`                                                     | any entity                                                 | `pragma Unreferenced (E);`, implementation-defined                                                                                                                    |
+> | `Pure`, `Preelaborate`                                             | package, library subprogram                                | `pragma Pure;`, `pragma Preelaborate;` (10.2.1)                                                                                                                       |
+> | `Priority => N`                                                    | task, protected unit, subprogram                           | `pragma Priority (N);` (D.1): the base priority of a task or of the main subprogram, the ceiling of a protected unit ([9.8](#98-priorities))                          |
+> | `Interrupt_Priority => N`                                          | task, protected unit                                       | `pragma Interrupt_Priority (N);` (D.1)                                                                                                                                |
+> | `Interrupt_Handler`, `Attach_Handler => I`                         | protected procedure                                        | the pragmas of those names (C.3.1): an interrupt handler ([13.5.1](#1351-interrupts))                                                                                 |
+> | `Storage_Pool => P`                                                | access type                                                | `for E'STORAGE_POOL use P;` (13.11): the allocators of `E` draw on the pool object `P`                                                                                |
+> | `Independent => True`                                            | type, object, component                                   | C.6: `pragma Independent (E);` the entity is read and written without reading or writing anything else; refused where the entity's components share a storage unit                                                                |
+> | `Independent_Components => True`                                 | array type, array object                                   | C.6: `pragma Independent_Components (E);` each component is read and written without reading or writing another; refused for a bit-packed array                                                                           |
+> | `Default_Storage_Pool => P`                                        | generic instantiation                                      | the default storage pool of the access types declared in the instance ([13.10.3](#13103-default-storage-pools))                                                     |
+> | `Size => N`                                                        | type, object                                               | `for E'SIZE use N;` ([13.2](#132-length-clauses), RM 13.3)                                                                                                            |
+> | `Storage_Size => N`                                                | access type, task type, task                               | `for E'STORAGE_SIZE use N;` (13.3, 13.11)                                                                                                                             |
+> | `Small => R`                                                       | fixed point type                                           | `for E'SMALL use R;` (3.5.10)                                                                                                                                         |
+> | `Alignment => N`                                                   | type, object                                               | `for E'ALIGNMENT use N;` (13.3)                                                                                                                                       |
+> | `Component_Size => N`                                              | array type                                                 | `for E'COMPONENT_SIZE use N;` (13.3), the element stride                                                                                                              |
+> | `Stream_Size => N`                                                 | elementary type                                            | `for E'STREAM_SIZE use N;` (13.13.2)                                                                                                                                  |
+> | `Address => A`                                                     | object, subprogram, package, task, entry                   | `for E use at A;` ([13.5](#135-address-clauses), RM 13.3)                                                                                                             |
+> | `Default_Value => V`                                               | scalar type                                                | the value an object of `E` starts with when it is not initialized (3.5)                                                                                               |
+> | `Default_Component_Value => V`                                     | array type with scalar components                          | the same for each component of an array of `E` (3.6)                                                                                                                  |
+> | `Integer_Literal => F`, `Real_Literal => F`, `String_Literal => F` | type                                                       | user-defined literals ([4.2](#42-literals), RM 4.2.1)                                                                                                                 |
+> | `Implicit_Dereference => D`                                        | type with an access discriminant `D`                       | a reference type (4.1.5)                                                                                                                                              |
+> | `Constant_Indexing => F`, `Variable_Indexing => F`                 | type                                                       | generalized indexing (4.1.6)                                                                                                                                          |
+> | `Default_Iterator => F`, `Iterator_Element => T`                   | type                                                       | an iterable container type (5.5.1)                                                                                                                                    |
+> | `Iterable => (First => ..., Next => ..., ...)`                     | type                                                       | an iterable type, implementation-defined                                                                                                                              |
+> | `Aggregate => (Empty => ..., Add_Named => ..., ...)`               | type                                                       | container aggregates (4.3.5)                                                                                                                                          |
+> | `Predicate => C`                                                   | type, subtype                                              | a subtype predicate, below; `Static_Predicate` and `Dynamic_Predicate` (3.2.4) are its spellings                                                                      |
+> | `Predicate_Failure => E`                                           | type, subtype                                              | what a failed predicate check raises (3.2.4)                                                                                                                          |
+> | `Type_Invariant => C`                                              | private type, or its full declaration                      | a type invariant (7.3.2), an assertion of the kind `Type_Invariant`                                                                                                   |
+> | `Type_Invariant'Class => C`                                        | tagged private type, or its full declaration               | a class-wide type invariant (7.3.2), inherited by every descendant                                                                                                    |
+> | `Synchronization => K`                                             | primitive procedure of a synchronized tagged type          | how the procedure is implemented (9.5): `By_Entry`, `By_Protected_Procedure` or `Optional`                                                                            |
 >
-> The aspects `Inline`, `Pack`, `Import`, `Export`, `Unreferenced`, `Pure`
-> and `Preelaborate` are Boolean: written without a definition they mean
-> True; a definition, when written, must be a static expression of type
-> BOOLEAN, and when it is False the aspect has no effect — the pragma is
-> not applied, but the aspect still counts as given (see below). Every
+> The aspects `Inline`, `No_Return`, `Pack`, `Unchecked_Union`, `Atomic`,
+> `Volatile`, `Atomic_Components`, `Volatile_Components`, `Import`,
+> `Export`, `Unreferenced`, `Pure` and `Preelaborate` are Boolean: written
+> without a definition they mean True; a definition, when written, must
+> be a static expression of type BOOLEAN, and when it is False the aspect
+> has no effect — the pragma is not applied, but the aspect still counts
+> as given (see below). Every
 > other aspect requires a definition. The definition of `Convention` and of
 > `Suppress` is an identifier — a convention name or a check name, as in
 > the pragma — and is not resolved as an expression.
@@ -14051,10 +18688,20 @@ is not accepted by the implementation is ignored).
 > declaration list that encloses the declaration: for a declaration in the
 > visible part of a package, at the end of the visible part, where the
 > private part's declarations are not yet visible. A definition may thus
-> name a constant declared later in the same list. An aspect written
-> without a definition takes effect at its declaration, exactly as the
-> pragma written there would; an aspect with a definition takes effect at
-> the end of the list, in the order the declarations were written.
+> name a constant declared later in the same list, and a deferred constant
+> before its full declaration. An aspect written without a definition
+> takes effect at its declaration, exactly as the pragma written there
+> would. A representation aspect with a definition (`Size`,
+> `Storage_Size`, `Small`, `Alignment`, `Component_Size`, `Address` and
+> the others a clause stands for) takes effect where its entity is frozen
+> (RM 13.14): before the first later declaration that names the entity,
+> other than a representation item of the entity itself, once every name
+> in the definition is declared; otherwise at the end of the list. So a
+> type derived from it, an object of it or an attribute of it read before
+> the end of the list sees the aspect. A name the definition takes from
+> one declaration where the entity is frozen and from another at the end
+> of the list is refused, as naming a declaration that follows the
+> freezing point.
 >
 > Within one aspect specification each aspect may be given at most once,
 > `Import` and `Export` may not both be given, and `External_Name` may
@@ -14064,7 +18711,7 @@ is not accepted by the implementation is ignored).
 > (`Unreferenced`, which is implementation-defined, may). An aspect given
 > in an aspect specification may not be given again for the same entity by
 > a pragma or a representation clause; the later pragma or clause is
-> rejected. `'CLASS` on an aspect mark is not supported.
+> rejected.
 >
 > Everything else is the rule of the equivalent construct, unchanged: the
 > expression of `Size` must be static and non-negative, a representation
@@ -14074,18 +18721,20 @@ is not accepted by the implementation is ignored).
 > on; the diagnostics are those of the pragma or clause. In a generic unit
 > the aspects are applied to each instance. The emitted code for a program
 > written with aspects is that of the same program written with the
-> pragmas and clauses above.
+> pragmas and clauses the table names.
 >
 > `Volatile`, `Atomic`, `Volatile_Components` and `Atomic_Components` are
 > the pragmas of those names (see [9.11](#911-shared-variables)) — not
 > `pragma Shared`, which this compiler accepts and ignores, so routing them
 > to it would promise a synchronisation this implementation does not
-> perform. Aspects with no equivalent here are not provided and are
-> rejected as unknown marks: `Alignment` and
-> `Component_Size`, whose clauses have no effect here; `Link_Name`, since
-> the pragma argument it corresponds to is not implemented; and
-> `Elaborate_Body`, `Unsuppress`, `Interrupt_Priority`, `No_Return` and the
-> other Ada 95 and later aspects, which have no Ada 83 construct at all.
+> perform. Any other aspect mark is rejected as unknown: among them
+> `Link_Name`, since the pragma argument it corresponds to is not
+> implemented, `Elaborate_Body`, `Unsuppress`,
+> `Default_Initial_Condition`, `Global`, `Nonblocking` and
+> `Stable_Properties`. The marks `Pre'Class` and `Post'Class` are the
+> class-wide forms of `Pre` and `Post` (see
+> [6.8](#68-preconditions-and-postconditions)); no other aspect has a
+> `'Class` form.
 >
 > **Predicate.** Besides the aspects above, each of which stands for a
 > pragma or a clause, `Predicate => condition` may be written on a type
@@ -14112,17 +18761,19 @@ is not accepted by the implementation is ignored).
 > it names something declared later in the same declaration list, at the
 > end of that list.
 >
-> A predicate is static when its subtype is a static discrete subtype, its
+> A predicate is static when its subtype is a static scalar subtype, its
 > condition names nothing declared after the subtype, and the condition
 > is a static BOOLEAN expression, compares the name of the subtype with a
 > static expression by `=`, `/=`, `<`, `<=`, `>` or `>=`, tests the name
 > of the subtype for membership in static choices, or is a case
 > expression over the name of the subtype whose choices and dependent
 > expressions are static — or joins such conditions with `not`, `and`,
-> `or`, `xor`, `and then` and `or else`. A subtype whose predicates are
-> all static may be a choice of a case statement, a case expression, a
-> variant part or an array aggregate, and a for loop may iterate over it;
-> each takes only the values that satisfy the predicates, and
+> `or`, `xor`, `and then` and `or else`; the case expression is the one
+> form a floating or fixed point subtype cannot take. A discrete subtype
+> whose predicates are all static may be a choice of a case statement, a
+> case expression, a variant part or an array aggregate, and a for loop
+> may iterate over it; each takes only the values that satisfy the
+> predicates, and
 > `'FIRST_VALID` and `'LAST_VALID` give the least and the greatest of
 > them. A subtype with any predicate cannot be an index subtype, nor the
 > range of an index constraint or of a slice, and `'FIRST`, `'LAST` and
@@ -14224,7 +18875,7 @@ depends on the attribute designator:
 > since 11.1 makes its exhaustion an observable event: it may hold a
 > sixty-fourth of the memory the machine reports it has, so that sixty-four
 > such collections fit the machine, and on a machine that will not say how
-> large it is -- or in a freestanding image, which has no machine to ask --
+> large it is -- or in a bare-metal image ([F.4](#f4-bare-metal)), which has no machine to ask --
 > the unknown-machine constant of 256 MiB. The reservation is settled the
 > first time the collection is asked for storage. A program that wants one
 > collection to have more says so with a length clause, which is what the
@@ -14299,6 +18950,42 @@ type.
 > [13.1](#131-representation-clauses)), on a type declaration or an object
 > declaration; the expression is then resolved at the end of the enclosing
 > declaration list, as for every aspect.
+
+> [!IMPORTANT]
+> **Extension — the 'Component_Size attribute (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A length clause may specify the number of bits from the start of one
+> component of an array type to the start of the next, with the attribute
+> designator COMPONENT_SIZE:
+>
+> ```ada
+>     for T'COMPONENT_SIZE use static_simple_expression;
+> ```
+>
+> The prefix must denote an array type, and the expression must be static,
+> of an integer type, and positive. A whole number of storage units no
+> smaller than the size of the components places each component at the
+> start of its own run of that many storage units, the rest of the run left
+> as a gap. Any other value packs the components to that many bits, as
+> pragma PACK does; it is allowed for discrete components only, from the
+> number of bits their values need up to 64. Every object of the type is
+> laid out so, wherever it is allocated, and indexing, slices, aggregates,
+> assignment, comparison and conversion follow the layout; a conversion
+> between array types of different component sizes copies the components
+> one by one. A component size is inherited by a derived type, which may
+> give its own.
+>
+> The attribute `T'COMPONENT_SIZE` yields the component size in bits as a
+> value of type *universal_integer*: the value specified, or else the size
+> of the components, or their packed width under pragma PACK.
+>
+> The same specification may be written as the aspect
+> `Component_Size => expression` on an array type declaration.
 
 ### 13.3 Enumeration Representation Clauses
 
@@ -14505,6 +19192,13 @@ for Control use at 16#0020#; -- Assuming that System.Address is an integer type
 > other, they cannot be interrupt entries. The syntax does not allow an address
 > clause for a library unit. An implementation may provide pragmas for the
 > specification of program overlays.
+
+> [!NOTE]
+> An address clause for an imported subprogram says where the subprogram
+> is: a call of it, an access value that designates it and its `'Address`
+> all go to the address the clause gives, and the name it was imported
+> under is not linked. For any other subprogram the clause places
+> nothing, and a warning says so.
 
 #### 13.5.1 Interrupts
 
@@ -14719,6 +19413,22 @@ access type, the attribute is understood to be an attribute of the prefix (not
 of the designated object: attributes of the latter can be written with a prefix
 ending with the reserved word all).
 
+> [!IMPORTANT]
+> **Extension — the result of a call as a prefix (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> The result of a function call is an object, so a call with its actual
+> parameters — of a function, through an access-to-function value, or of
+> an attribute that is a function, such as `T'Input (S)` — is a prefix
+> wherever an object is: of `'Address`, `'Size`, `'Valid` and the storage
+> relations. The object is the temporary that holds the result, and the
+> address is that of the temporary. Under `-ada83` the result of a call
+> is a value and these attributes refuse it.
+
 For any component C of a record object R:
 
 - **`R.C'Position`** — Yields the offset, from the start of the first storage
@@ -14822,6 +19532,21 @@ body the only allowed form of statement is a code statement (labeled or not),
 the only allowed declarative items are use clauses, and no exception handler is
 allowed (comments and pragmas are allowed as usual).
 
+> [!IMPORTANT]
+> **Extension — code statements in a function body (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A code statement is allowed in the sequence of statements of a function
+> body as of a procedure body, under the same three restrictions. A
+> function body that contains code statements needs no return statement:
+> the instructions leave the result where the calling convention expects
+> it and return. An exception part in such a body is told at its reserved
+> word `exception`.
+
 Each machine instruction appears as a record aggregate of a record type that
 defines the corresponding instruction. The base type of the type mark of a code
 statement must be declared within the predefined library package called
@@ -14897,8 +19622,9 @@ end;
 > The pragma Interface is not defined for generic subprograms.
 
 > **In Turbo-Ada,** pragma Interface is not provided, and the conventions
-> are those of [pragma IMPORT](#pragma-import): C, Stdcall, Intrinsic and
-> Assembler, but not Fortran. The C library's Sqrt and Exp are imported so:
+> are those of [pragma IMPORT](#pragma-import): C, C_Pass_By_Copy, CPP,
+> Stdcall, Intrinsic, Assembler, Fortran and COBOL. The C library's Sqrt
+> and Exp are imported so:
 >
 > ```ada
 > package C_Lib is
@@ -14908,6 +19634,99 @@ end;
 >   pragma Import (C, Sqrt, "sqrt");
 >   pragma Import (C, Exp, "exp");
 > end;
+> ```
+
+> [!IMPORTANT]
+> **Extension — the convention CPP for tagged types (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> A tagged type may be given the convention `CPP`, by pragma Convention,
+> by pragma Import or by the aspect `Convention`. Such a type and a C++
+> class with virtual member functions are then one object: the tag word at
+> offset 0 is the pointer to the virtual function table that C++ expects,
+> the components of the parent type are a prefix of those of an extension,
+> as the data members of a base class are, and each primitive operation is
+> a function that takes the address of the object as its first argument,
+> as a member function does. Three uses follow.
+>
+> - *A class C++ defines.* `pragma Import (CPP, T, "Name");` on the type
+>   declares a class whose table and member functions C++ provides; each
+>   primitive subprogram is imported by `pragma Import (CPP, Operation,
+>   "mangled name")`. An object that C++ created is used as it is, and a
+>   dispatching call goes through the table C++ built.
+>
+> - *An extension, in Ada, of a C++ class.* A type derived from such a
+>   type may override some of the primitive operations, each marked
+>   `pragma Convention (CPP, Operation)`. The table of the extension holds
+>   the overriding operations and, for the rest, the member functions C++
+>   defined; an object of the extension passed to C++ is a valid object of
+>   the base class.
+>
+> - *A class Ada defines and C++ only declares.* `pragma Convention (CPP,
+>   T);` on a tagged type whose primitive operations have bodies in the
+>   program produces the table that a C++ declaration of the class
+>   expects.
+>
+> Two layouts of class exist, and the target decides which applies: the
+> layout of the Itanium C++ ABI, used on every system but one, and the
+> layout of the Microsoft compilers, used for a target that links with
+> their libraries. The external names given for the type and for its
+> operations are those the C++ compiler of the target produces. A type
+> of this convention always keeps its tag (see
+> [3.10.7](#3107-representation-of-tagged-types)). An extension is laid
+> out after the whole size of its parent, never in padding at the end of
+> the parent, so a C++ base class whose data is smaller than its size
+> cannot be extended with the layout a C++ subclass would have.
+>
+> No convention is needed for the other direction. A value of an
+> interface's class-wide type is two addresses, that of the object and
+> that of a table of functions that take the object's address first (see
+> [3.10.7](#3107-representation-of-tagged-types)); a C structure of two
+> pointers, or the equivalent declaration in another language, matches it,
+> and such a language may supply the object and the table as well as
+> receive them.
+>
+> ```ada
+> with Interfaces.C; use Interfaces.C;
+> package Counters is
+>   type Counter is tagged limited record        --  a class C++ defines
+>     Count : int;
+>     Step  : int;
+>   end record;
+>   pragma Import (CPP, Counter, "Counter");
+>
+>   procedure Bump (This : in out Counter);
+>   pragma Import (CPP, Bump, "_ZN7Counter4bumpEv");
+>   function Total (This : Counter) return int;
+>   pragma Import (CPP, Total, "_ZNK7Counter5totalEv");
+>
+>   type Loud_Counter is new Counter with record  --  extended in Ada
+>     Shouts : int := 0;
+>   end record;
+>   overriding procedure Bump (This : in out Loud_Counter);
+>   pragma Convention (CPP, Bump);
+>
+>   type Gauge is tagged limited record           --  a class Ada defines
+>     Level : int := 0;
+>   end record;
+>   pragma Convention (CPP, Gauge);
+>   function Reading (This : Gauge) return int;
+>   pragma Convention (CPP, Reading);
+> end Counters;
+>
+> package body Counters is
+>   procedure Bump (This : in out Loud_Counter) is
+>   begin
+>     This.Count  := This.Count + 10 * This.Step;
+>     This.Shouts := This.Shouts + 1;
+>   end Bump;
+>
+>   function Reading (This : Gauge) return int is (This.Level * 100);
+> end Counters;
 > ```
 
 > [!IMPORTANT]
@@ -14985,6 +19804,20 @@ efeect of each such access is not defined by the language.
 > designated by the value of this task object. The same holds for any subcomponent
 > of the object designated by X, if this subcomponent is a task object.
 
+> [!NOTE]
+> **Implementation.** A task that has not terminated when its object is
+> deallocated runs on, and an object that is a task keeps its storage
+> then. A task that has terminated is reclaimed by the call: its thread
+> is joined, so its stack goes back to the system, and the storage of its
+> discriminants is freed. The task's control block is reused at once when
+> the task depends on no master that is left, as a task does that an
+> allocator of a library-level access type created; one that depends on a
+> master is reused when that master is left. A program that creates such
+> tasks for as long as it runs therefore deallocates each once it has
+> terminated (`T'Terminated`), or it grows by a stack a task. A task that
+> ends gives the control blocks and master records its own thread had
+> ready for reuse to the tasks that go on.
+
 > [!IMPORTANT]
 > **Extension — an indefinite actual for the unchecked generics (off under `-ada83`).**
 >
@@ -15035,7 +19868,8 @@ properties by means of unchecked conversions are erroneous.
 > legal Ada 83 program.
 >
 > For a prefix `X` that denotes a scalar object — a variable, a constant, a
-> formal parameter, a component, or a renaming of one; a value is not
+> formal parameter, a component, a renaming of one, or the result of a
+> function call; any other value is not
 > allowed — the attribute `X'VALID` yields the predefined type BOOLEAN. It
 > is TRUE if the bits held by the object represent a value of the object's
 > subtype, and FALSE otherwise; it never raises an exception, and it does
@@ -15048,9 +19882,173 @@ properties by means of unchecked conversions are erroneous.
 > This compiler stores an enumeration value as its position, whether or not
 > the type has an enumeration representation clause; the codes given by
 > such a clause are applied by unchecked conversions to and from the type,
-> and an unchecked conversion into the type of a bit pattern that is not
-> the code of any literal yields a stored position beyond the last literal,
-> which `'VALID` reports as invalid.
+> and to and from an array or record type with components of it, each
+> component in its place. An unchecked conversion into the type of a bit
+> pattern that is not the code of any literal yields a stored position
+> beyond the last literal, which `'VALID` reports as invalid. The
+> components of an unchecked union and of a class-wide value are copied
+> as they are.
+
+#### 13.10.3 Default Storage Pools
+
+> [!IMPORTANT]
+> **Extension — default storage pools (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program.
+>
+> ```ada
+> pragma Default_Storage_Pool (storage_pool_name);
+> pragma Default_Storage_Pool (null);
+> pragma Default_Storage_Pool (Standard);
+> ```
+>
+> The pragma stands among the declarations of a declarative part or a
+> package specification, or before a compilation unit. Among declarations
+> it gives a default storage pool to the rest of its region and to the
+> regions within, until a later pragma of the same region takes over; an
+> inner pragma overrides an outer one. Before a compilation unit it gives
+> `null` or `Standard`, not the name of a pool, and holds for the units
+> that follow it in the compilation.
+>
+> The argument names a variable of a type derived from
+> `Root_Storage_Pool`, and anything else is an error. A named
+> access-to-object type that is not derived and is given neither a
+> `Storage_Pool` nor a
+> `Storage_Size` of its own takes the default pool in force where it is
+> declared: its allocators call the pool's `Allocate`, and
+> `T'Storage_Pool` denotes the pool. An anonymous access-to-object type
+> takes it in the same way, so an allocator written for a component, a
+> discriminant or a parameter of such a type in a region whose default is
+> `null` is an error. Where the default is `null` such a type has a
+> storage size of zero, `T'Storage_Size` is 0, and an allocator of it is
+> an error. `Standard` restores the standard storage pool.
+>
+> The aspect `Default_Storage_Pool` of a generic instantiation, with the
+> same three forms, gives the default pool of the access types declared
+> in the instance. Without the aspect an instance has the default pool
+> that was in force where its generic unit was declared, not the one in
+> force where it is instantiated.
+
+### 13.11 Freezing Rules
+
+> **Extension — freezing rules (off under `-ada83`).**
+>
+> This section describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A; under `-ada83` the rule
+> of section [13.1](#131-representation-clauses) on forcing occurrences
+> applies as that section states it. It follows ISO/IEC 8652:2023 clause
+> 13.14.
+>
+> The representation of an entity must be known before the entity is used
+> in a way that depends on it. The place where it becomes fixed is the
+> *freezing point* of the entity. A representation clause, a
+> representation pragma or a representation aspect for an entity must be
+> given before its freezing point, and a primitive subprogram of a tagged
+> type must be declared before the type is frozen. A type is frozen
+> together with what it is made of: its parent type, its component
+> types, and for a tagged type its ancestors.
+>
+> An entity is frozen by each of the following, whichever comes first.
+>
+> - *An occurrence of its name* in a construct that needs its
+>   representation: an object declaration of the type; a type derived
+>   from it; an expression, other than a default expression, that names
+>   it or names an object or a literal of it; an allocator. The
+>   declaration of a subtype of it, of a type with a component of it, of
+>   an access type designating it, and of a subprogram with a parameter
+>   of it, do not freeze it by themselves.
+>
+> - *An attribute of its representation*, such as `'Size`, `'Address` or
+>   `'Alignment`.
+>
+> - *A body*: a subprogram body, a package body, a task body or a
+>   protected body freezes every entity declared before it in the same
+>   declarative part, unless the body is a renaming-as-body or the body
+>   of an expression function that completes a declaration.
+>
+> - *The end of the region that declares it*: the end of a declarative
+>   part, and the end of the declaration of a library package. The end of
+>   a package specification nested in another declarative region freezes
+>   nothing; what the nested package declares is frozen by the next body
+>   or by the end of the enclosing region.
+>
+> A default expression — of a parameter, of a record component or of a
+> discriminant — does not freeze what it names where it stands, except
+> for the static expressions in it: an enumeration literal there freezes
+> its type, and an allocator there leaves the designated type unfrozen.
+> A default expression freezes what it names when it is evaluated, or
+> when the entity it belongs to is frozen. The return expression of an
+> expression function stands as a default expression does (ISO/IEC
+> 8652:2023 13.14(8)): a primitive operation of a tagged type may be
+> declared after it, and it may name a private type before the type's
+> full declaration. Under `-ada22` the attribute `'Access` or
+> `'Unchecked_Access` of an expression function freezes what the return
+> expression names, there (13.14(10.3)), and where a class-wide type is
+> frozen its specific type is frozen with it (13.14(15)). Under `-ada22`
+> a call freezes the subprogram called and its profile, a reference to a
+> stream attribute freezes the subprograms that specify the attribute for
+> the type and, where the default implementation serves, for the types of
+> its components at any depth (13.14(10.1)), and a dereference freezes
+> the designated type, which therefore cannot be a private type whose
+> full declaration has not yet been given. The actual for a generic formal incomplete type is not
+> frozen by the instantiation. The expression of an aspect is an
+> occurrence at the freezing point of the entity that carries the aspect,
+> not at the place it is written (see
+> [13.1](#131-representation-clauses)).
+>
+> A representation item that follows the freezing point of its entity is
+> too late. For a clause or an aspect this is an error, and the message
+> names what froze the entity: its representation "is already forced by
+> an earlier occurrence of its name", "by an earlier occurrence of a
+> representation attribute of it", "by the body that follows its
+> declaration", "by an earlier call of it" or "by the end of the region
+> that declares it". A representation pragma in that position has no
+> effect, and a warning says so; under `-ada22` it is an error as a
+> clause is.
+>
+> The default mode relaxes this section in two respects (see
+> [1.1.2](#112-relaxations-of-the-default-mode)), and `-ada22` enforces
+> both. A body does not freeze the entities declared before it, so that
+> a representation clause, or a new primitive subprogram of a tagged type,
+> may follow a body in the same declarative part. And a dereference or a
+> call in an expression does not freeze the designated type or the
+> profile. An occurrence of the name of an entity, an attribute of its
+> representation and the end of its region freeze it in every mode.
+>
+> **Example:**
+>
+> ```ada
+> package Signals is
+>   type Colour is (Red, Amber, Green);
+>   type Lamp is record
+>     Shows : Colour := Red;          --  a default: Colour is not frozen here
+>   end record;
+>   for Colour use (Red => 1, Amber => 2, Green => 4);   --  in time
+>   for Colour'Size use 8;
+>
+>   Current : Lamp;                   --  freezes Lamp, and Colour with it
+>
+>   procedure Advance;
+> end Signals;
+>
+> package body Signals is
+>   type Phase is (Idle, Running);
+>
+>   procedure Advance is
+>   begin
+>     Current.Shows := (if Current.Shows = Green then Red
+>                       else Colour'Succ (Current.Shows));
+>   end Advance;
+>
+>   for Phase use (Idle => 0, Running => 3);   --  after a body: accepted in
+>   State : Phase := Idle;                     --  the default mode, an error
+> begin                                        --  under -ada22
+>   State := Running;
+> end Signals;
+> ```
 
 ## 14. Input-Output
 
@@ -15080,10 +20078,16 @@ devices.
 > type Stream_Element_Offset is range -2**31 .. 2**31 - 1;
 > subtype Stream_Element_Count is Stream_Element_Offset range 0 .. Stream_Element_Offset'Last;
 > type Stream_Element_Array is array (Stream_Element_Offset range <>) of Stream_Element;
-> type Root_Stream_Type is record null; end record;
+> type Root_Stream_Type is abstract tagged null record;
 > ```
 >
-> A with clause naming `Ada.Streams` binds nothing and says so. A stream
+> Under `-ada22` the root is limited, as the standard declares it, and a
+> stream object is then built where it is declared and never assigned;
+> everywhere else it is not limited, and stream objects are copied as any
+> record is.
+>
+> The package `Ada.Streams` renames these declarations, and a with clause
+> naming it says so. A stream
 > type is a type derived from `Root_Stream_Type`, written as a record
 > extension, that declares beside itself the procedures
 >
@@ -15159,8 +20163,23 @@ devices.
 > elementary type it is `T'Read` of a fresh object. Constraint_Error is
 > raised when a bound or discriminant read is outside its subtype, or
 > when `T` is a constrained array subtype whose bounds are not the ones
-> read. No attribute definition clause names `'Input` or `'Output`, and
-> no class-wide forms exist.
+> read.
+>
+> **Limited types.** The default mode streams a limited type by the
+> default implementation, as it streams any other (a task or a protected
+> object has none, and is refused in every mode). Under `-ada22` a
+> reference to a stream attribute of a limited type is an error unless
+> the attribute is *available* there: a clause that is visible at the
+> reference specifies it (a clause in a private part is visible only
+> where the private part is), or an untagged derived type inherited it,
+> or — for `'Read` and `'Write` — the type is a limited record extension
+> whose parent type and extension components all have the attribute
+> available; `'Input` and `'Output` are available where `'Read` and
+> `'Write` are, and an attribute of `T'Class` where that of `T` is. Under
+> `-ada22` a limited record extension whose parent type has `'Read` (or
+> `'Write`) available, and one of whose extension components has not,
+> must specify the attribute itself: the error is told at the declaration
+> of the type, where it is frozen.
 >
 > **Specified operations.** An attribute definition clause
 >
@@ -15171,10 +20190,53 @@ devices.
 >
 > names a procedure with the profile `(Stream : access Root_Stream_Type;
 > Item : in T)` or `(...; Item : out T)`, chosen among overloads by that
-> profile; `T'Write (A, X)` is then the call `Put_T (A, X)`, for `T` and
-> for every type derived from it. The clause and the attributes are
-> refused under `-ada83`: "the stream attributes is not allowed in strict
-> mode".
+> profile; `T'Write (A, X)` is then the call `Put_T (A, X)`. A type
+> derived from `T` that is not a type extension inherits the four
+> attributes as specified for `T`: the item is converted to `T` for the
+> call, and the result of `'Input` is converted back. A type extension
+> inherits none of them whole: its `'Write` and `'Read` call the parent
+> type's attribute for the parent part, specified or not, and then the
+> attribute of each component of the extension in order, and its
+> `'Output` and `'Input` are the default ones, the discriminants and then
+> `'Write` or `'Read`, even where those of the parent are specified. The
+> clause and the attributes are refused under `-ada83`: "the stream
+> attributes is not allowed in strict mode".
+>
+> Each of the four attributes may be specified by an aspect of the same
+> name on the type declaration instead, a private type declaration
+> included:
+>
+> ```ada
+> type Count is range 0 .. 100
+>   with Read => Get_Count, Write => Put_Count;
+> ```
+>
+> The aspect definition names the subprogram by an identifier or an
+> expanded name; the subprogram may be declared after the type, and the
+> rules of the clause apply to it. An attribute given by the aspect is not
+> given again by a clause.
+>
+> **The attributes of a class.** The stream attributes of `T'Class` may be
+> specified as well, by a clause or by the aspect mark followed by
+> `'Class` on the declaration of the tagged type `T`:
+>
+> ```ada
+> for T'Class'Write use Put_Any_T;
+> type T is tagged null record
+>   with Write'Class => Put_Any_T, Input'Class => Get_Any_T;
+> ```
+>
+> The subprogram takes or returns the item as `T'Class`. `T'Class'Write
+> (A, X)` is then the call `Put_Any_T (A, X)` and does not dispatch;
+> without a specification it dispatches to the `'Write` of the type of
+> `X`, as before. The specification belongs to `T'Class` alone: the class
+> of a type derived from `T` keeps its default, and the attributes of the
+> specific type `T` are specified separately.
+>
+> A subprogram that specifies a stream attribute is not abstract. Under
+> `-ada22` a stream attribute of a specific interface type is specified
+> only by a null procedure; the default mode takes any procedure with the
+> profile.
 >
 > ```ada
 > with Stream_IO;
@@ -15340,6 +20402,18 @@ exception Name_Error is raised if the string given as Name does not allow the
 identification of an external file. The exception Use_Error is raised if, for
 the specified mode, the environment does not support creation of an external
 file with the given name (in the absence of Name_Error) and form.
+
+> **Implementation.** A form is a list of `KEY=VALUE` items separated by
+> commas, the keys in either case; an item this implementation does not
+> know is kept and has no effect. `CAPACITY=n` bounds the storage elements
+> a sequential or direct file may hold: a `Write` that would pass the bound
+> raises Use_Error and writes nothing. `MAXIMUM_LINE_LENGTH=n` and
+> `MAXIMUM_PAGE_LENGTH=n` bound what `Set_Line_Length` and
+> `Set_Page_Length` accept for a text file: a greater length raises
+> Use_Error and the length stays as it was. A form of more than 256
+> characters, or one whose value for one of these keys is not a decimal
+> number, is a form no external file supports, and raises Use_Error. `Form`
+> returns the string as it was given.
 
 ```ada
 procedure Open (File : in out File_Type;
@@ -17466,6 +22540,73 @@ attributes.
   attribute is of the type universal_integer. (See
   [3.5.5](#355-operations-of-discrete-types).)
 
+> **Extension — the attributes of the later language (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and each attribute below
+> is rejected when the compiler is invoked with `-ada83`.
+>
+> The attributes this implementation defines beyond those above are
+> summarized here. P denotes the prefix, and S a prefix that denotes a
+> subtype.
+>
+> | Attribute | Prefix | Yields |
+> |---|---|---|
+> | `P'Access` | an aliased view of an object, or a subprogram | an access value designating P ([3.8](#38-access-types)) |
+> | `S'Adjacent (X, Towards)` | a floating point subtype | the machine number next to X in the direction of Towards ([3.5.8](#358-operations-of-floating-point-types)) |
+> | `P'Alignment` | a subtype or an object | the alignment, in storage elements ([13.2](#132-length-clauses)) |
+> | `S'Asm_Input (Constraint, Value)`, `S'Asm_Output (Constraint, Name)` | a subtype | an operand of a machine code insertion ([13.8](#138-machine-code-insertions)) |
+> | `E'Caller` | an entry, within its accept statement or entry body | the `Task_Id` of the task whose call is being served |
+> | `S'Ceiling (X)`, `S'Floor (X)` | a floating point subtype | the smallest integral value not less than X, and the largest not greater |
+> | `S'Class` | a tagged subtype | the class-wide type rooted at S ([3.10.2](#3102-class-wide-types)) |
+> | `S'Definite` | a formal private or formal derived subtype | TRUE if the actual subtype is definite ([12.1.2](#1212-generic-formal-types)) |
+> | `P'Component_Size` | an array subtype or object | the size of a component, in bits ([13.2](#132-length-clauses)) |
+> | `S'Compose (Fraction, Exponent)`, `S'Exponent (X)`, `S'Fraction (X)`, `S'Scaling (X, Adjustment)` | a floating point subtype | the composition of a number from, and its decomposition into, fraction and exponent ([3.5.8](#358-operations-of-floating-point-types)) |
+> | `S'Copy_Sign (Value, Sign)` | a floating point subtype | Value with the sign of Sign |
+> | `S'Denorm`, `S'Signed_Zeros` | a floating point subtype | whether denormalized numbers, and signed zeros, are represented |
+> | `S'First_Valid`, `S'Last_Valid` | a static discrete subtype with a static predicate | the least and the greatest value that satisfies the predicate ([13.1](#131-representation-clauses)) |
+> | `X'Has_Same_Storage (Y)`, `X'Overlaps_Storage (Y)` | an object | whether X and Y occupy the same storage, or share any ([4.1.4](#414-attributes)) |
+> | `P'Identity` | a task, or an exception | its `Task_Id`, or its `Exception_Id` |
+> | `S'Input (Stream)`, `S'Output (Stream, Item)`, `S'Read (Stream, Item)`, `S'Write (Stream, Item)` | a subtype | the stream operations of the type ([14](#14-input-output)) |
+> | `S'Leading_Part (X, Radix_Digits)`, `S'Machine (X)`, `S'Model (X)`, `S'Remainder (X, Y)` | a floating point subtype | the operations of those names ([3.5.8](#358-operations-of-floating-point-types)) |
+> | `S'Machine_Rounding (X)`, `S'Rounding (X)`, `S'Truncation (X)`, `S'Unbiased_Rounding (X)` | a floating point subtype | X rounded to an integral value in the way the name states |
+> | `S'Max (Left, Right)`, `S'Min (Left, Right)` | a scalar subtype | the greater and the lesser of two values |
+> | `S'Max_Size_In_Storage_Elements` | a subtype | the most storage elements an allocator of S asks its pool for; for `T'Class` that of T, for an unconstrained array subtype that of its largest value with its bounds ([13.2](#132-length-clauses)) |
+> | `S'Mod (X)` | a modular subtype | the integer X reduced modulo the modulus of S ([3.5.4](#354-integer-types)) |
+> | `S'Model_Emin`, `S'Model_Epsilon`, `S'Model_Mantissa`, `S'Model_Small`, `S'Safe_First`, `S'Safe_Last` | a floating point subtype | the parameters of the model of the type ([3.5.8](#358-operations-of-floating-point-types)) |
+> | `S'Modulus` | a modular subtype | the modulus, of type universal_integer ([3.5.4](#354-integer-types)) |
+> | `S'Object_Size` | a subtype | the size in bits of an object of the subtype, a multiple of the storage unit ([13.2](#132-length-clauses)) |
+> | `X'Old` | a name, within a postcondition | the value X had when the call began ([6.8](#68-preconditions-and-postconditions)) |
+> | `S'Range_Length` | a discrete subtype | the number of values of the subtype ([3.5.5](#355-operations-of-discrete-types)) |
+> | `X'Reduce (Reducer, Initial)` | an array, an iterable container or a value sequence | the result of combining the elements by Reducer, starting from Initial |
+> | `F'Result` | a function, within its postcondition | the value being returned ([6.8](#68-preconditions-and-postconditions)) |
+> | `S'Round (X)`, `S'Scale` | a decimal fixed point subtype | X rounded to the subtype, away from zero at a tie; and the number of decimal digits after the point |
+> | `S'Storage_Pool` | an access-to-object subtype | the pool object: the variable its storage pool clause names, and with no clause the standard storage pool |
+> | `S'Stream_Size` | an elementary subtype | the number of bits a stream element sequence uses for a value |
+> | `P'Tag` | a tagged subtype, or a class-wide object | the tag ([3.10.6](#3106-the-package-adatags)) |
+> | `P'Unchecked_Access` | as `P'Access` | the same value, without the accessibility rule ([3.8.3](#383-accessibility-checks)) |
+> | `X'Valid` | a scalar object | whether the object holds a value of its subtype ([13.10.2](#13102-unchecked-type-conversions)) |
+> | `S'Wide_Image (X)`, `S'Wide_Value (W)`, `S'Wide_Width`, `S'Wide_Wide_Image (X)`, `S'Wide_Wide_Value (W)`, `S'Wide_Wide_Width` | a scalar subtype | `'Image`, `'Value` and `'Width` for `Wide_String` and `Wide_Wide_String` |
+>
+> The attributes `'Image`, `'Value`, `'Width`, `'Succ` and `'Pred` apply
+> to real subtypes as well as discrete ones, and `'Image` to an object.
+>
+> ```ada
+> procedure Summaries is
+>   type Sample is mod 256;
+>   type Row is array (1 .. 4) of Integer;
+>   Values : constant Row := (4, 8, 15, 16);
+>   Total  : constant Integer := Values'Reduce ("+", 0);          --  43
+>   Peak   : constant Integer := Integer'Max (Values (1), Values (4));
+>   Low    : constant Sample  := Sample'Mod (Total + 300);        --  87
+>   Step   : constant Float   := Float'Ceiling (2.5);             --  3.0
+> begin
+>   if Total /= 43 or Peak /= 16 or Low /= 87 or Step /= 3.0 then
+>     raise Program_Error;
+>   end if;
+> end Summaries;
+> ```
+
 ---
 
 ## B. Predefined Language Pragmas
@@ -17605,6 +22746,57 @@ definitions given elsewhere of the remaining language-defined pragmas.
   object itself, performed as written (see the extension of
   [9.11](#911-shared-variables)). These pragmas are not part of Ada 83 and
   are admitted under `-ada83` as well.
+
+> **Extension — the pragmas of the later language (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A. Under `-ada83` each
+> pragma below is an unrecognized pragma, which has no effect and draws a
+> warning, except those whose entry says otherwise.
+>
+> | Pragma | Effect | See |
+> |---|---|---|
+> | `Assert (condition [, message])` | raises `Assertion_Error` if the condition is FALSE | [6.8](#68-preconditions-and-postconditions) |
+> | `Assertion_Policy (policy)`, `Assertion_Policy (kind => policy, ...)` | says whether assertions are checked | [6.8](#68-preconditions-and-postconditions) |
+> | `Attach_Handler (procedure, interrupt)`, `Interrupt_Handler (procedure)` | make a protected procedure an interrupt handler | [13.5.1](#1351-interrupts) |
+> | `Default_Storage_Pool (pool)`, `Default_Storage_Pool (null)`, `Default_Storage_Pool (Standard)` | gives the access types declared after it a storage pool | [13.10.3](#13103-default-storage-pools) |
+> | `Convention (convention, entity)`, `Export (convention, entity [, external_name])`, `Import (convention, entity [, external_name])` | interface to other languages; admitted under `-ada83` as well | [13.9](#139-interface-to-other-languages), [F.1](#f1-implementation-dependent-pragmas) |
+> | `Detect_Blocking` | a blocking operation in a protected action raises PROGRAM_ERROR | [F.12](#f12-the-specialized-needs-annexes) |
+> | `Dynamic_Library (name, ...)`, `Dynamic_Library_Resolver (function, ...)` | bind the imports of a package when the program runs | [13.9](#139-interface-to-other-languages) |
+> | `Elaborate_All (unit, ...)`, `Elaborate_Body`, `Preelaborate`, `Pure` | constrain the order of elaboration | [10.5](#105-elaboration-of-library-units) |
+> | `Interrupt_Priority [(expression)]` | gives a task or a protected unit a priority in the interrupt range | [9.8](#98-priorities) |
+> | `Locking_Policy (policy)`, `Queuing_Policy (policy)`, `Task_Dispatching_Policy (policy)`, `Priority_Specific_Dispatching (policy, first, last)` | select the policies of the real-time annex | [F.12](#f12-the-specialized-needs-annexes) |
+> | `No_Return (procedure, ...)` | states that the procedure never returns normally | [13.1](#131-representation-clauses) |
+> | `Precondition (condition)`, `Postcondition (condition)` | the contract of the subprogram whose body declares them | [6.8](#68-preconditions-and-postconditions) |
+> | `Profile (profile)`, `Restrictions (restriction, ...)` | restrict the constructs a program may use; admitted under `-ada83` as well | [F.1](#f1-implementation-dependent-pragmas) |
+> | `Thread_Local_Storage (object)` | gives each task its own copy of a library-level variable | |
+> | `Unchecked_Union (type)` | a record with a variant part laid out as a C union, without a stored discriminant | [F.1](#f1-implementation-dependent-pragmas) |
+> | `Unreferenced (name, ...)` | states that the entities are deliberately unused, and silences the warnings about them | [F.1](#f1-implementation-dependent-pragmas) |
+> | `Unsuppress (check [, name])` | withdraws a permission that pragma Suppress gave | [11.7](#117-suppressing-checks) |
+> | `Weak_External (subprogram)` | an imported subprogram a program may leave out: its `'Address` is null where no definition is linked | |
+>
+> The pragmas `Ada_83` and `Warnings` are accepted in the configuration
+> file of a project (see [F.5](#f5-project-files--p)) and nowhere else. A
+> pragma that the compiler does not know is ignored with a warning of the
+> class `unrecognized-pragma`.
+>
+> ```ada
+> package Config is
+>   pragma Pure;
+>   pragma Assertion_Policy (Check);
+>   Limit : constant := 10;
+>   function Clamp (Value : Integer) return Integer;
+>   pragma Unreferenced (Limit);
+> end Config;
+>
+> package body Config is
+>   function Clamp (Value : Integer) return Integer is
+>   begin
+>     pragma Assert (Value > Integer'First, "no room below");
+>     return Integer'Min (Value, 10);
+>   end Clamp;
+> end Config;
+> ```
 
 ---
 
@@ -17866,6 +23058,69 @@ control forms cannot be expressed in the language.
 > - The package Text_IO (see [14.3.10](#14310-specification-of-the-package-text_io))
 > - The package IO_Exceptions (see [14.5](#145-specification-of-the-package-io_exceptions))
 > - The package Low_Level_IO (see [14.6](#146-low-level-input-output))
+
+> **Extension — the predefined environment of the later language (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A; under `-ada83` the
+> package Standard is as outlined above.
+>
+> Outside `-ada83` the package Standard also declares the following. The
+> values of `Character` are then the 256 characters of ISO 8859-1 (see
+> [3.5.2](#352-character-types)), and `Numeric_Error` is a renaming of
+> `Constraint_Error`.
+>
+> ```ada
+>   type Short_Short_Integer is range implementation_defined;
+>   type Long_Long_Integer   is range implementation_defined;
+>   type Long_Long_Float     is digits implementation_defined;
+>
+>   type Wide_Character      is (...);   --  the 65536 values of the
+>   type Wide_Wide_Character is (...);   --  Basic Multilingual Plane, and
+>                                        --  the 2**31 values of ISO/IEC 10646
+>   type Wide_String      is array (Positive range <>) of Wide_Character;
+>   type Wide_Wide_String is array (Positive range <>) of Wide_Wide_Character;
+>
+>   Assertion_Error : exception;
+> ```
+>
+> It declares besides, for the compiler's own use and for the library
+> packages that rename them, the entities that section
+> [8.6](#86-the-package-standard) lists: the types `Tag`, `Task_Id`,
+> `Interrupt_Id`, `Exception_Id` and `Exception_Occurrence`; the tagged
+> types `Controlled`, `Limited_Controlled`, `Root_Stream_Type` and
+> `Root_Storage_Pool` with their primitive operations; the stream element
+> types; `Storage_Offset` and `Storage_Count`; the generic units
+> `Iterator_Interfaces` and `Generic_Dispatching_Constructor`; and the
+> procedure `Assert`. A program names these through the library packages:
+>
+> | Declared in Standard | Named by a program as |
+> |---|---|
+> | `Tag`, `Generic_Dispatching_Constructor` | `Ada.Tags.Tag`, `Ada.Tags.Generic_Dispatching_Constructor` ([3.10.6](#3106-the-package-adatags)) |
+> | `Controlled`, `Limited_Controlled` | `Ada.Finalization.Controlled`, `Ada.Finalization.Limited_Controlled` ([7.7](#77-controlled-types)) |
+> | `Root_Stream_Type`, `Stream_Element` and the other stream element types | the declarations of `Ada.Streams` ([14](#14-input-output)) |
+> | `Root_Storage_Pool`, `Storage_Offset`, `Storage_Count` | `System.Storage_Pools.Root_Storage_Pool`, and the declarations of `System.Storage_Elements` |
+> | `Task_Id` | `Ada.Task_Identification.Task_Id` |
+> | `Interrupt_Id` | `Ada.Interrupts.Interrupt_Id` |
+> | `Exception_Id`, `Exception_Occurrence` and the exception operations | the declarations of `Ada.Exceptions` |
+> | `Iterator_Interfaces` | `Ada.Iterator_Interfaces` ([5.5](#55-loop-statements)) |
+> | `Assertion_Error`, `Assert` | `Ada.Assertions.Assertion_Error`, `Ada.Assertions.Assert` ([6.8](#68-preconditions-and-postconditions)) |
+>
+> The predefined library units beyond those of the note above — the
+> hierarchy rooted at `Ada`, `Interfaces` and its children, and the
+> children of `System` — are listed in section
+> [F.7](#f7-the-legacy-library).
+>
+> ```ada
+> with Ada.Tags, Ada.Finalization, Ada.Assertions;
+> package Environment is
+>   Widest : constant Long_Long_Integer := Long_Long_Integer'Last;
+>   Wide   : constant Wide_String := "wide";
+>   subtype Any_Tag is Ada.Tags.Tag;
+>   type Guard is new Ada.Finalization.Limited_Controlled with null record;
+>   Failed : exception renames Ada.Assertions.Assertion_Error;
+> end Environment;
+> ```
 
 ---
 
@@ -18172,6 +23427,81 @@ terms.
 - **Visible part.** *See package.*
 
 - **With clause.** *See compilation unit.*
+
+The following terms belong to the later language, which the paragraphs
+headed **Extension** describe.
+
+- **Abstract type.** An abstract type is a tagged type that has no objects
+  of its own and serves as the parent of other types. An abstract subprogram
+  has no body; a call of it is a *dispatching call*.
+
+- **Accessibility.** The accessibility rules ensure that an access value
+  does not outlive the object or subprogram it designates. Most are decided
+  when a unit is compiled; the rest are checked during execution and raise
+  Program_Error.
+
+- **Aspect.** An aspect is a property of an entity that its declaration may
+  specify, in an aspect specification introduced by `with`. An aspect stands
+  for a pragma or a representation clause, or states a *contract*.
+
+- **Class-wide type.** For a *tagged type* T, the class-wide type T'Class
+  comprises the values of T and of every type derived from T. A value of a
+  class-wide type is a value of one of those types, identified by its *tag*.
+
+- **Contract.** The contract of a subprogram is its *precondition*, which a
+  caller must satisfy, and its *postcondition*, which holds when the call
+  returns. A *predicate* and a *type invariant* are the corresponding
+  statements about a subtype and about a private type.
+
+- **Controlled type.** A controlled type is a type derived from one of the
+  types of the package Ada.Finalization. The program declares what is done
+  when an object of the type is initialized, copied and finalized.
+
+- **Dispatching call.** A call of a *primitive operation* of a tagged type
+  with an operand of a *class-wide type* is a dispatching call: the body
+  executed is that of the type identified by the tag of the operand.
+
+- **Freezing point.** The freezing point of an entity is the place after
+  which its representation can no longer be specified.
+
+- **Interface type.** An interface type is an abstract tagged type with no
+  components, whose operations are abstract or null. A type may be derived
+  from several interfaces, its *progenitors*, in addition to its parent.
+
+- **Language mode.** One of the three languages the compiler accepts: the
+  default mode, the original mode (`-ada83`) and the strict mode (`-ada22`).
+
+- **Null exclusion.** A null exclusion, `not null`, in a subtype indication
+  of an access type states that the null value is not a value of the subtype.
+
+- **Predicate.** A predicate is a condition, given by an *aspect* of a
+  subtype, that every value of the subtype satisfies.
+
+- **Primitive operation.** The primitive operations of a type are its
+  predefined operations and the subprograms declared with it in the same
+  package specification. They are inherited by a derived type and, for a
+  tagged type, may be called by a *dispatching call*.
+
+- **Progenitor.** A progenitor of a type is an *interface type* named in its
+  declaration after the parent type.
+
+- **Relaxation.** A rule of the later standard that the default *language
+  mode* does not enforce and the strict mode does.
+
+- **Tag.** The tag of an object of a *tagged type* identifies the type the
+  object was created with.
+
+- **Tagged type.** A tagged type is a record type or private type declared
+  with the word `tagged`, or a type derived from one. A type derived from a
+  tagged type may add components: it is a *type extension*.
+
+- **Type extension.** A type extension is a type derived from a *tagged
+  type*. It has the components of its parent, followed by those it adds, and
+  inherits or overrides the *primitive operations* of its parent.
+
+- **Type invariant.** A type invariant is a condition, given by an *aspect*
+  of a private type, that holds of every value of the type outside the
+  package that declares it.
 
 ---
 
@@ -19089,6 +24419,487 @@ address_clause ::=
 code_statement ::= type_mark'record_aggregate;
 ```
 
+**The rules of the later language**
+
+The rules that follow are those given in the paragraphs headed **Extension**.
+In the modes that admit them, each replaces the rule of the same name above
+or adds to the rules of its section. Each group is labelled with the section
+that gives it.
+
+**[3.4 Derived Types](#34-derived-types)**
+
+```ebnf
+derived_type_definition ::=
+   [abstract] [limited] new subtype_indication
+      [[and interface_list] record_extension_part]
+
+record_extension_part ::= with record_definition
+```
+
+**[3.5.4 Integer Types](#354-integer-types)**
+
+```ebnf
+integer_type_definition ::= range_constraint | modular_type_definition
+
+modular_type_definition ::= mod expression
+```
+
+**[3.7 Record Types](#37-record-types)**
+
+```ebnf
+record_type_definition ::=
+     record component_list end record
+   | null record
+   | record
+```
+
+**[3.8 Access Types](#38-access-types)**
+
+```ebnf
+access_type_definition ::= access [all | constant] subtype_indication
+
+object_declaration ::=
+   identifier_list : [constant] [aliased] subtype_indication [:= expression];
+
+component_declaration ::=
+   identifier_list : [aliased] subtype_indication [:= expression];
+
+array_type_definition ::= ... of [aliased] subtype_indication
+
+access_type_definition ::= access subtype_indication
+                         | access subprogram_profile
+
+subprogram_profile ::= procedure [formal_part]
+                     | function [formal_part] return subtype_mark
+
+null_exclusion ::= not null
+
+subtype_indication ::= [null_exclusion] subtype_mark [constraint]
+
+access_type_definition ::=
+   [null_exclusion] access [all | constant] subtype_indication
+
+access_definition ::=
+   [null_exclusion] access [constant] subtype_mark
+```
+
+**[3.9 Declarative Parts](#39-declarative-parts)**
+
+```ebnf
+declarative_part ::= {declarative_item}
+
+declarative_item ::= basic_declarative_item | later_declarative_item
+```
+
+**[3.10 Tagged Types and Type Extensions](#310-tagged-types-and-type-extensions)**
+
+```ebnf
+record_type_definition ::= [[abstract] tagged] [limited] record_definition
+
+record_definition ::=
+     record
+        component_list
+     end record
+   | null record
+
+derived_type_definition ::=
+   [abstract] [limited] new subtype_indication
+      [[and interface_list] record_extension_part]
+
+record_extension_part ::= with record_definition
+
+private_type_declaration ::=
+   type identifier [discriminant_part] is
+      [[abstract] tagged] [limited] private;
+```
+
+**[3.10.4 Abstract Types and Subprograms](#3104-abstract-types-and-subprograms)**
+
+```ebnf
+abstract_subprogram_declaration ::=
+   [overriding_indicator]
+   subprogram_specification is abstract [aspect_specification];
+```
+
+**[3.10.5 Interface Types](#3105-interface-types)**
+
+```ebnf
+interface_type_definition ::=
+   [limited | task | protected | synchronized] interface
+      [and interface_list]
+
+interface_list ::= subtype_mark {and subtype_mark}
+```
+
+**[4.3.2 Array Aggregates](#432-array-aggregates)**
+
+```ebnf
+array_component_association ::=
+     discrete_choice_list => expression
+   | iterated_component_association
+
+iterated_component_association ::=
+     for identifier in discrete_choice_list => expression
+   | for identifier [: subtype_indication] of [reverse] name => expression
+
+delta_aggregate ::= (expression with delta component_association_list)
+```
+
+**[4.3.3 Extension Aggregates](#433-extension-aggregates)**
+
+```ebnf
+extension_aggregate ::=
+   (ancestor_part with record_component_association_list)
+
+ancestor_part ::= expression | subtype_mark
+
+record_component_association_list ::=
+     record_component_association {, record_component_association}
+   | null record
+```
+
+**[4.4 Expressions](#44-expressions)**
+
+```ebnf
+conditional_expression ::= if_expression | case_expression
+
+if_expression ::=
+     if condition then dependent_expression
+     {elsif condition then dependent_expression}
+     [else dependent_expression]
+
+case_expression ::=
+     case selecting_expression is
+     case_expression_alternative {, case_expression_alternative}
+
+case_expression_alternative ::=
+     when discrete_choice_list => dependent_expression
+
+declare_expression ::=
+     declare {declarative_item}
+     begin {statement} body_expression
+
+body_expression ::= expression
+
+quantified_expression ::=
+     for quantifier loop_parameter_specification => predicate
+   | for quantifier iterator_specification => predicate
+
+quantifier ::= all | some
+predicate  ::= expression
+```
+
+**[5.2 Assignment Statement](#52-assignment-statement)**
+
+```ebnf
+target_name ::= @
+```
+
+**[5.4 Case Statements](#54-case-statements)**
+
+```ebnf
+case_statement_alternative ::=
+   when case_choice_list => sequence_of_statements
+
+case_choice_list ::= [identifier :] case_choice {| case_choice}
+
+case_choice ::= choice_aggregate | simple_choice | not null | others
+
+choice_aggregate ::=
+     ( property_choice {, property_choice} )
+   | [ container_choice {, container_choice} ]
+
+property_choice  ::= [identifier {| identifier} =>] choice_element_list
+container_choice ::= [discrete_choice {| discrete_choice} =>] choice_element_list
+
+choice_element_list ::=
+     [identifier :] choice_element {| choice_element}
+   | [identifier :] <>
+   | < identifier >
+
+choice_element ::= choice_aggregate | simple_choice | range | not null
+```
+
+**[5.5 Loop Statements](#55-loop-statements)**
+
+```ebnf
+iteration_scheme ::= while condition
+   | for loop_parameter_specification
+   | for iterator_specification
+
+iterator_specification ::=
+     identifier [: subtype_indication] of [reverse] name
+   | identifier in [reverse] name
+```
+
+**[5.7 Exit Statements](#57-exit-statements)**
+
+```ebnf
+continue_statement ::=
+   continue [loop_name] [when condition];
+```
+
+**[6.1 Subprogram Declarations](#61-subprogram-declarations)**
+
+```ebnf
+null_procedure_declaration ::= procedure_specification is null;
+
+overriding_indicator ::= [not] overriding
+
+subprogram_declaration ::=
+   [overriding_indicator] subprogram_specification [aspect_specification];
+```
+
+**[6.5 Function Subprograms](#65-function-subprograms)**
+
+```ebnf
+expression_function_declaration ::=
+    function_specification is (expression);
+
+extended_return_statement ::=
+    return identifier : [aliased] [constant] return_subtype_indication
+      [:= expression]
+    [do
+       sequence_of_statements
+     [exception
+       exception_handler
+      {exception_handler}]
+     end return];
+
+return_subtype_indication ::= subtype_indication | access_definition
+```
+
+**[6.8 Preconditions and Postconditions](#68-preconditions-and-postconditions)**
+
+```ebnf
+aspect_mark ::= aspect_identifier ['Class]
+
+pragma Assert (boolean_expression [, string_expression]);
+
+pragma Assertion_Policy (policy_identifier);
+pragma Assertion_Policy
+   (assertion_kind => policy_identifier {, assertion_kind => policy_identifier});
+```
+
+**[7.4 Private Type and Deferred Constant Declarations](#74-private-type-and-deferred-constant-declarations)**
+
+```ebnf
+private_type_declaration ::=
+   type identifier [discriminant_part] is
+      [[abstract] tagged] [limited] private [aspect_specification];
+
+private_extension_declaration ::=
+   type identifier [discriminant_part] is
+      [abstract] [limited | synchronized] new subtype_indication
+      [and interface_list] with private [aspect_specification];
+```
+
+**[8.4 Use Clauses](#84-use-clauses)**
+
+```ebnf
+use_type_clause ::= use [all] type subtype_mark {, subtype_mark};
+```
+
+**[8.5 Renaming Declarations](#85-renaming-declarations)**
+
+```ebnf
+generic_renaming_declaration ::=
+     generic package identifier renames generic_package_name;
+   | generic procedure identifier renames generic_procedure_name;
+   | generic function identifier renames generic_function_name;
+```
+
+**[9.5 Entries, Entry Calls, and Accept Statements](#95-entries-entry-calls-and-accept-statements)**
+
+```ebnf
+requeue_statement ::= requeue entry_name [with abort];
+```
+
+**[9.6 Delay Statements, Duration, and Time](#96-delay-statements-duration-and-time)**
+
+```ebnf
+delay_statement ::= delay [until] simple_expression;
+```
+
+**[9.7.4 Asynchronous Select](#974-asynchronous-select)**
+
+```ebnf
+select_statement ::= selective_wait
+   | conditional_entry_call | timed_entry_call | asynchronous_select
+
+asynchronous_select ::=
+   select
+       triggering_alternative
+   then abort
+       sequence_of_statements
+   end select;
+
+triggering_alternative ::= triggering_statement [sequence_of_statements]
+
+triggering_statement ::= entry_call_statement | delay_statement
+```
+
+**[9.11 Shared Variables](#911-shared-variables)**
+
+```ebnf
+protected_type_declaration ::=
+    protected type identifier [known_discriminant_part] is
+        protected_operation_declaration {protected_operation_declaration}
+      [ private
+        protected_element_declaration {protected_element_declaration} ]
+    end [protected_identifier];
+
+single_protected_declaration ::=
+    protected identifier is
+        protected_operation_declaration {protected_operation_declaration}
+      [ private
+        protected_element_declaration {protected_element_declaration} ]
+    end [protected_identifier];
+
+protected_operation_declaration ::= subprogram_declaration
+                                  | entry_declaration
+                                  | representation_clause
+
+protected_element_declaration ::= protected_operation_declaration
+                                | component_declaration
+
+protected_body ::=
+    protected body identifier is
+      { protected_operation_item }
+    end [protected_identifier];
+
+protected_operation_item ::= subprogram_declaration | subprogram_body
+                           | entry_body | representation_clause
+
+entry_body ::=
+    entry identifier [ ( entry_index_specification ) ] [formal_part]
+      when condition is
+      declarative_part
+    begin
+      handled_sequence_of_statements
+    end [entry_identifier];
+
+entry_index_specification ::= for identifier in discrete_subtype_definition
+
+body_stub ::= ... | protected body protected_simple_name is separate;
+
+access_type_definition ::= access subtype_indication
+                         | access [protected] subprogram_profile
+```
+
+**[9.13 Synchronized Interfaces](#913-synchronized-interfaces)**
+
+```ebnf
+task_type_declaration ::=
+   task type identifier [discriminant_part] [aspect_specification]
+      [is [new interface_list with] task_definition];
+
+protected_type_declaration ::=
+   protected type identifier [discriminant_part] [aspect_specification] is
+      [new interface_list with] protected_definition;
+
+entry_declaration ::=
+   [overriding_indicator] entry identifier [(discrete_range)] [formal_part];
+
+aspect_specification ::= with Synchronization => synchronization_kind
+
+synchronization_kind ::= By_Entry | By_Protected_Procedure | Optional
+```
+
+**[10.1.1 Context Clauses - With Clauses](#1011-context-clauses---with-clauses)**
+
+```ebnf
+with_clause ::= with unit_name {, unit_name};
+
+unit_name   ::= unit_simple_name | ada95_unit_name
+
+compilation_unit ::= context_clause library_unit
+   | context_clause private library_unit
+   | context_clause secondary_unit
+
+library_unit ::= package_declaration | subprogram_declaration
+   | subprogram_body | ...
+
+with_clause ::= [limited] [private] with unit_name {, unit_name};
+```
+
+**[10.5 Elaboration of Library Units](#105-elaboration-of-library-units)**
+
+```ebnf
+pragma Elaborate_All (library_unit_name {, library_unit_name});
+pragma Elaborate_Body [(library_unit_name)];
+pragma Preelaborate [(library_unit_name)];
+pragma Pure [(library_unit_name)];
+```
+
+**[11.3 Raise Statements](#113-raise-statements)**
+
+```ebnf
+raise_expression ::= raise exception_name [with string_expression]
+```
+
+**[12.1.2 Generic Formal Types](#1212-generic-formal-types)**
+
+```ebnf
+formal_type_declaration ::=
+     type identifier [discriminant_part] is formal_type_definition
+        [or use subtype_mark] [aspect_specification];
+   | type identifier [discriminant_part] [is tagged];
+
+discriminant_part ::= (<>) | known_discriminant_part
+
+formal_type_definition ::=
+     [[abstract] tagged] [limited] private
+   | [abstract] [limited | synchronized] new subtype_mark
+        [[and interface_list] with private]
+   | [limited | task | protected | synchronized] interface
+        [and interface_list]
+   | (<>)
+   | range <>
+   | mod <>
+   | digits <>
+   | delta <>
+   | delta <> digits <>
+   | array_type_definition
+   | access_type_definition
+```
+
+**[12.1.3 Generic Formal Subprograms](#1213-generic-formal-subprograms)**
+
+```ebnf
+generic_parameter_declaration ::=
+     identifier_list : [in [out]] type_mark [:= expression];
+   | type identifier is generic_type_definition [or use type_mark];
+   | with subprogram_specification [is name];
+   | with subprogram_specification [is <>];
+   | with subprogram_specification is null;
+   | with package identifier is new generic_package_name
+         formal_package_actual_part;
+
+formal_package_actual_part ::=
+     (<>)
+   | [(formal_package_association {, formal_package_association})]
+
+formal_package_association ::=
+     generic_association
+   | generic_parameter_simple_name => <>
+   | others => <>
+
+formal_abstract_subprogram_declaration ::=
+   with subprogram_specification is abstract [subprogram_default]
+      [aspect_specification];
+```
+
+**[13.1 Representation Clauses](#131-representation-clauses)**
+
+```ebnf
+aspect_specification ::= with aspect_mark [=> aspect_definition]
+                            {, aspect_mark [=> aspect_definition]}
+
+aspect_mark          ::= aspect_identifier
+aspect_definition    ::= name | expression | identifier | aggregate
+```
+
 ---
 
 ## F. Implementation-Dependent Characteristics
@@ -19146,7 +24957,18 @@ are:
 | `STDCALL` | recorded on the entity; the targets this implementation generates code for pass arguments identically under `C` and `STDCALL`, so the two select the same sequence |
 | `INTRINSIC` | recorded on the entity; the entity is excluded from the list of subprograms referenced across a subunit boundary, and a generic instance whose template carries this convention carries it also |
 
-An identifier other than these three leaves the entity's convention as it was.
+Four further conventions are recognized:
+
+| Convention | Effect |
+|---|---|
+| `ASSEMBLER` | as `C`: the entity follows the C calling sequence of the target |
+| `C_PASS_BY_COPY` | as `C`, and a record of this convention is passed to an imported or exported subprogram by copy, as a C `struct` passed by value is |
+| `CPP` | on a subprogram, as `C` with the object as the first argument; on a tagged type, the layout and the table of a C++ class (see [13.9](#139-interface-to-other-languages)) |
+| `ADA` | the convention every entity has unless another is given |
+
+An identifier that names no convention leaves the entity's convention as
+it was, and a `pragma-ignored` warning is issued; under `-ada22` it is an
+error.
 The convention of an entity named by no such pragma is `ADA`.
 
 The name presented to the linker for an entity with no external name is formed
@@ -19208,6 +25030,34 @@ pragma CONVENTION (CONVENTION => convention, ENTITY => entity);
 Sets the convention of the entity. The entity is neither imported nor
 exported by this pragma.
 
+#### Pragma UNCHECKED_UNION
+
+```
+pragma UNCHECKED_UNION (first_subtype_local_name);
+```
+
+The aspect `Unchecked_Union` states the same fact; in strict mode the
+pragma is an unrecognized pragma. The type must be a record type with
+discriminants and a variant part, or a type derived from one, and may not
+complete a declaration with a known discriminant part. A component whose
+subtype depends on a discriminant must itself be of an unchecked union
+type, and a component of a variant may not need finalization.
+
+The type takes the convention `C` and stores no discriminants: its
+variants overlay one another, as the members of a C union do, and every
+object of the type has the same size. A discriminant cannot be named
+outside the declaration of the type, nor given a component clause. Where
+a discriminant's value is needed it is inferred from the nominal subtype
+of the object: a constrained subtype gives it, and a component constrained
+by a discriminant of its enclosing object takes that discriminant's
+value. Checks that would read a discriminant are not made. PROGRAM_ERROR
+is raised by the predefined equality when an operand's discriminants
+cannot be inferred or when the type has an unchecked union part whose
+subtype is unconstrained, by a membership test against a constrained
+subtype of the type when the operand's discriminants cannot be inferred,
+by a conversion to an unconstrained type that stores its discriminants
+under the same condition, and by the default stream attributes.
+
 #### Pragma UNREFERENCED
 
 ```
@@ -19226,12 +25076,14 @@ pragma RESTRICTIONS (restriction {, restriction});
 restriction ::= restriction_identifier | restriction_identifier => static_expression
 ```
 
-The restriction identifiers of Ada 95 (RM 95 13.12, D.7 and H.4) are
-accepted. A restriction is in force from the pragma to the end of the source
-file in which it appears; a program containing a construct rejected by a
-restriction in force is illegal, and the construct is reported with the
-restriction it violates. Withed library units are not subject to the
-restrictions of the file that withs them.
+The restriction identifiers of ISO/IEC 8652:2023 (13.12.1, D.7 and H.4)
+are accepted. A restriction is in force from the pragma to the end of the
+source file in which it appears; a program containing a construct rejected
+by a restriction in force is illegal, and the construct is reported with
+the restriction it violates. Withed library units are not subject to the
+restrictions of the file that withs them. Each library file records the
+restrictions its unit was compiled under and the restricted constructs it
+uses.
 
 The following restrictions are checked at the construct:
 
@@ -19240,9 +25092,11 @@ The following restrictions are checked at the construct:
 | `NO_SELECT_STATEMENTS` | select statements |
 | `NO_ABORT_STATEMENTS` | abort statements |
 | `NO_TASK_ALLOCATORS` | allocators for task types |
+| `NO_PROTECTED_TYPE_ALLOCATORS` | allocators for protected types |
 | `NO_ENTRY_FAMILIES` | entry family declarations |
 | `NO_ALLOCATORS` | allocators |
 | `NO_LOCAL_ALLOCATORS` | allocators, and instantiations of generic packages, within a subprogram, entry or task body |
+| `NO_STANDARD_STORAGE_POOLS` | allocators that draw on the standard storage pool |
 | `NO_EXCEPTIONS` | raise statements and exception handlers (exception declarations are allowed) |
 | `NO_FLOATING_POINT` | floating point type definitions, and uses of floating point types by name (objects, components, conversions, generic actuals) |
 | `NO_FIXED_POINT` | fixed point type definitions, uses of fixed point types by name, and delay statements |
@@ -19254,13 +25108,19 @@ The following restrictions are checked at the construct:
 | `NO_LOCAL_PROTECTED_OBJECTS` | protected objects within a subprogram, entry or task body |
 | `NO_TASK_HIERARCHY` | task objects, and task allocators whose access type is declared, within a subprogram, entry or task body |
 | `NO_TERMINATE_ALTERNATIVES` | terminate alternatives |
+| `NO_REQUEUE_STATEMENTS` | requeue statements |
 | `NO_DELAY` | delay statements and with clauses naming `CALENDAR` |
-| `NO_IO` | with clauses naming `TEXT_IO`, `SEQUENTIAL_IO` or `DIRECT_IO` |
+| `NO_RELATIVE_DELAY` | delay statements other than `delay until` |
+| `NO_IO` | with clauses naming `TEXT_IO`, `SEQUENTIAL_IO`, `DIRECT_IO`, `STREAM_IO`, `Ada.Wide_Text_IO` or `Ada.Wide_Wide_Text_IO` |
 | `NO_ENUMERATION_MAPS` | `'IMAGE`, `'VALUE` and `'WIDTH` of enumeration types |
 | `NO_IMPLICIT_HEAP_ALLOCATIONS` | the constructs for which this compiler allocates heap storage of its own accord: objects too large for the stack, library-level objects whose size is not static, and task objects (their control blocks) |
 | `NO_NESTED_FINALIZATION` | objects with controlled parts, and access types designating a type with controlled parts, within a subprogram, entry or task body |
 | `NO_STREAMS` | the stream attributes `'READ`, `'WRITE`, `'INPUT` and `'OUTPUT`, and objects and allocators of a stream type |
-| `NO_STANDARD_STORAGE_POOLS` | allocators: this implementation has no user-defined storage pools, so every allocator draws on the standard one |
+| `NO_DISPATCH` | every occurrence of `T'CLASS` |
+| `NO_WIDE_CHARACTERS` | the names `WIDE_CHARACTER`, `WIDE_STRING`, `WIDE_WIDE_CHARACTER` and `WIDE_WIDE_STRING` |
+| `NO_DYNAMIC_PRIORITIES` | with clauses naming `Ada.Dynamic_Priorities` |
+| `NO_ASYNCHRONOUS_CONTROL` | with clauses naming `Ada.Asynchronous_Task_Control` |
+| `NO_TASK_ATTRIBUTES_PACKAGE` | with clauses naming `Ada.Task_Attributes` |
 
 The following take a value and are checked against it:
 
@@ -19272,19 +25132,44 @@ The following take a value and are checked against it:
 | `MAX_TASK_ENTRIES => N` | task units declaring more than N entries |
 | `MAX_PROTECTED_ENTRIES => N` | protected units declaring more than N entries |
 
+The following take a name and reject its use for the rest of the source
+file. `NO_SPECIFICATION_OF_ASPECT => identifier`: when the identifier
+names an aspect, specifying that aspect by an aspect specification, an
+attribute definition clause or a pragma is rejected.
+`NO_USE_OF_ATTRIBUTE => identifier` rejects every attribute reference
+with that designator, and `NO_USE_OF_PRAGMA => identifier` every pragma
+of that name. An identifier that names no aspect, attribute or pragma is
+accepted and restricts nothing.
+
 The following need whole-program or run-time analysis and are accepted
 with a warning that they are not enforced: `NO_RECURSION`, `NO_REENTRANCY`,
 `NO_ELABORATION_CODE`, `NO_TASK_TERMINATION`,
-`NO_IMPLEMENTATION_ATTRIBUTES`, `NO_IMPLEMENTATION_PRAGMAS`,
-`NO_OBSOLESCENT_FEATURES`, `MAX_ENTRY_QUEUE_LENGTH`,
-`MAX_STORAGE_AT_BLOCKING`.
+`NO_OBSOLESCENT_FEATURES`, `NO_SPECIFIC_TERMINATION_HANDLERS`,
+`MAX_ENTRY_QUEUE_LENGTH`, `MAX_STORAGE_AT_BLOCKING`.
 
-The following restrict features this implementation does not have, so
-every program respects them; they are accepted silently:
-`IMMEDIATE_RECLAMATION`, `NO_ASYNCHRONOUS_CONTROL`, `NO_DISPATCH`,
-`NO_DYNAMIC_ATTACHMENT`, `NO_DYNAMIC_PRIORITIES`,
-`NO_IMPLEMENTATION_RESTRICTIONS`, `NO_TASK_ATTRIBUTES_PACKAGE`,
-`NO_WIDE_CHARACTERS`.
+`SIMPLE_BARRIERS` is enforced: the barrier of an entry body is a static
+expression, or the name of a component of its protected object, a
+component of such a record component, or an element of such an array
+component at static indices; any other barrier is rejected.
+
+`PURE_BARRIERS` is enforced: a barrier is one `SIMPLE_BARRIERS` admits,
+the `Count` of an entry, or such operands under the predefined relational
+and logical operators, the short-circuit forms, a membership test or a
+conditional expression; a barrier that calls a function or reads anything
+else is rejected.
+
+`NO_IMPLEMENTATION_PRAGMAS` and `NO_IMPLEMENTATION_ATTRIBUTES` are
+enforced. The pragmas of this implementation's own are `Ada_83`,
+`Memory_Size`, `Shared`, `Storage_Unit`, `System_Name`, `Unreferenced`,
+`Warnings`, `Dynamic_Library`, `Dynamic_Library_Resolver`, `Precondition`,
+`Postcondition`, `Thread_Local_Storage` and `Weak_External`; the
+attributes are `Asm_Input`, `Asm_Output`, `Range_Length`, `Mantissa`,
+`Emax`, `Safe_Emax`, `Epsilon`, `Large`, `Safe_Small` and `Safe_Large`.
+
+The following restrict what every program of this implementation already
+respects; they are accepted silently: `IMMEDIATE_RECLAMATION`,
+`NO_DYNAMIC_ATTACHMENT`, `NO_DYNAMIC_CPU_ASSIGNMENT`,
+`NO_LOCAL_TIMING_EVENTS`, `NO_IMPLEMENTATION_RESTRICTIONS`.
 
 An identifier that is none of these is ignored, and a warning is issued. A
 value given to a restriction that takes none, or omitted from one that
@@ -19296,10 +25181,25 @@ needs one, is an error.
 pragma PROFILE (profile);
 ```
 
-`RAVENSCAR` is the only profile defined by this implementation. It puts
-`NO_SELECT_STATEMENTS`, `NO_ABORT_STATEMENTS`, `NO_TASK_ALLOCATORS` and
-`NO_ENTRY_FAMILIES` in force. Any other identifier is ignored, and a warning
-is issued.
+Two profiles are defined, `RAVENSCAR` and `JORVIK` (ISO/IEC 8652:2023 D.13).
+Each puts a set of restrictions in force, selects the task dispatching
+policy `FIFO_WITHIN_PRIORITIES` and the locking policy `CEILING_LOCKING`,
+and turns on the detection of blocking (see
+[F.12](#f12-the-specialized-needs-annexes)). Any other identifier is
+ignored, and a warning is issued.
+
+| Restriction | `RAVENSCAR` | `JORVIK` |
+|---|---|---|
+| `NO_SELECT_STATEMENTS`, `NO_ABORT_STATEMENTS`, `NO_TASK_ALLOCATORS`, `NO_PROTECTED_TYPE_ALLOCATORS` | yes | yes |
+| `NO_TASK_HIERARCHY`, `NO_TASK_TERMINATION`, `NO_LOCAL_PROTECTED_OBJECTS`, `NO_LOCAL_TIMING_EVENTS` | yes | yes |
+| `NO_DYNAMIC_ATTACHMENT`, `NO_DYNAMIC_CPU_ASSIGNMENT`, `NO_DYNAMIC_PRIORITIES` | yes | yes |
+| `NO_REQUEUE_STATEMENTS`, `NO_SPECIFIC_TERMINATION_HANDLERS` | yes | yes |
+| `NO_ASYNCHRONOUS_CONTROL`, `NO_TASK_ATTRIBUTES_PACKAGE` | yes | yes |
+| `MAX_TASK_ENTRIES => 0` | yes | yes |
+| `NO_ENTRY_FAMILIES`, `NO_RELATIVE_DELAY` | yes | no |
+| `MAX_ENTRY_QUEUE_LENGTH => 1`, `MAX_PROTECTED_ENTRIES => 1` | yes | no |
+| `SIMPLE_BARRIERS` | yes | no |
+| `PURE_BARRIERS` | no | yes |
 
 #### Pragma PURE, Pragma PREELABORATE
 
@@ -19313,8 +25213,25 @@ applies to the package enclosing it.
 
 The mark is recorded in the library information file written for the unit. A
 unit so marked contributes no elaboration dependence to units that name it in
-a with clause. This implementation does not check that the unit obeys the
-rules the mark implies.
+a with clause. Under `-ada22` the unit is held to the rules the mark implies,
+which [10.5](#105-elaboration-of-library-units) states; the default mode takes
+a unit that breaks them and elaborates it.
+
+#### Pragma PREELABORABLE_INITIALIZATION
+
+```
+pragma PREELABORABLE_INITIALIZATION (type);
+```
+
+States that the named private type, private extension or formal private type
+has preelaborable initialization, which the partial view does not otherwise
+show. The types of the predefined library that the standard so marks carry the
+pragma, among them the containers, the bounded and unbounded strings, the
+character sets and mappings, `Interfaces.C.Strings.chars_ptr`,
+`Ada.Real_Time.Time`, `Ada.Real_Time.Time_Span` and
+`Ada.Synchronous_Task_Control.Suspension_Object`. The pragma is read where
+[10.5](#105-elaboration-of-library-units) asks whether a type's default
+initialization is preelaborable.
 
 #### Pragma ELABORATE_ALL
 
@@ -19392,10 +25309,14 @@ the effect Annex B defines:
 | `PACK` | components of the named array or record type are allocated without gaps, and the type's size is set to the total so obtained |
 | `SUPPRESS` | the named check is omitted |
 
-Pragma SUPPRESS accepts the check names `ACCESS_CHECK`, `DISCRIMINANT_CHECK`,
-`DIVISION_CHECK`, `ELABORATION_CHECK`, `INDEX_CHECK`, `LENGTH_CHECK`,
-`OVERFLOW_CHECK`, `RANGE_CHECK` and `STORAGE_CHECK`, and additionally accepts
-`ALL_CHECKS`, which names all nine. Written without its `ON` argument, the
+Pragma SUPPRESS accepts the check names `ACCESS_CHECK`,
+`ACCESSIBILITY_CHECK`, `DISCRIMINANT_CHECK`, `DIVISION_CHECK`,
+`ELABORATION_CHECK`, `INDEX_CHECK`, `LENGTH_CHECK`, `OVERFLOW_CHECK`,
+`RANGE_CHECK`, `STORAGE_CHECK` and `TAG_CHECK`, and additionally accepts
+`ALL_CHECKS`, which names all eleven. A name that is none of these is
+ignored with a `pragma-ignored` warning, and is an error under `-ada22`.
+Pragma UNSUPPRESS, of the same form, withdraws the permission over its
+region. Written without its `ON` argument, the
 pragma omits the check over the region in which it appears, or over the
 compilation when it appears at the outermost level. Written with its `ON`
 argument, the permission is recorded against the named entity; it is applied
@@ -19410,9 +25331,10 @@ is expanded is determined by the code generator, which takes the mark as one
 input; the pragma does not require expansion and its absence does not prevent
 it.
 
-The following pragmas of Annex B are accepted, are not diagnosed, and are not
-yet implemented: `CONTROLLED`, `INTERFACE`, `LIST`, `MEMORY_SIZE`, `OPTIMIZE`,
-`PAGE`, `PRIORITY`, `SHARED`, `STORAGE_UNIT`, `SYSTEM_NAME`.
+Pragma PRIORITY has the effect that section [9.8](#98-priorities)
+states. The following pragmas of Annex B are accepted, are not diagnosed,
+and have no effect: `CONTROLLED`, `INTERFACE`, `LIST`, `MEMORY_SIZE`,
+`OPTIMIZE`, `PAGE`, `SHARED`, `STORAGE_UNIT`, `SYSTEM_NAME`.
 
 ### F.3 Pragma arguments
 
@@ -19438,27 +25360,49 @@ has no effect and is not illegal. Two warning classes report such a pragma:
 
 Both classes are enabled by default and are turned off with
 `-Wno-unrecognized-pragma` and `-Wno-pragma-ignored`. The identifiers this
-implementation recognizes are the fourteen of Annex B and the nine of
-[F.1](#f1-implementation-dependent-pragmas).
-
+implementation recognizes are those listed in Annex
+[B](#b-predefined-language-pragmas).
 No pragma defined by this implementation determines the legality of any text
 outside the pragma itself.
 
-### F.4 Freestanding output (--freestanding)
+### F.4 Bare metal
 
-The `--freestanding` option changes what the compiler emits, not what it
-accepts: the language compiled is the same, and the same unit compiled
-without the option produces exactly the output it always did. With the
-option, the runtime functions embedded in the emitted module are the forms
-that call no operating system — no `syscall`, no `pthread_*`, no
+Bare metal is a target system like Linux or QNX: a program compiled for it
+runs on a processor with no operating system beneath it, inside an image
+whose own code starts the processor, owns its memory and supplies the few
+primitives listed below. A triple whose system word is `none` or `elf`
+chooses it — `aarch64-none-elf`, `riscv64-unknown-elf`,
+`x86_64-unknown-none`, `powerpc64-none-elf`, `mips64el-unknown-elf`, and
+the same with an environment word after the system, such as
+`aarch64-none-eabi` — for every processor the compiler generates code for:
+x86-64, AArch64, 64-bit RISC-V, and 64-bit PowerPC and MIPS in either byte
+order. `--freestanding` is bare metal on the processor chosen so far: this
+computer's, or the one an earlier `--target` named, so
+`--target=aarch64-linux-gnu --freestanding` is `aarch64-none-elf`, and on
+an x86-64 computer `--freestanding` alone is `x86_64-none-elf`. The
+language compiled is the same; what changes is the runtime embedded in the
+emitted module and how the program is linked.
+
+The triple is stamped on the object as written (`--freestanding` stamps
+`<processor>-none-elf`), and the code is generated for the processor's ELF
+target with its baseline instruction set and its ordinary C calling
+convention — the environment variables `TA_TARGET_CPU` and
+`TA_TARGET_FEATURES` name another processor and its extensions. On x86-64
+that convention keeps a 128-byte red zone below the stack pointer, so an
+image that takes an interrupt on the stack a task runs on switches stacks
+first.
+
+The runtime calls no operating system: no system call, no `pthread_*`, no
 `getrlimit`, `sysconf`, `clock_gettime` or `nanosleep` appears in the
-output. The runtime lock becomes a spin word, waiters poll under the
-processor's pause hint instead of sleeping, a delay busy-waits on the
-image's clock, the stack probe assumes an 8 MiB limit rather than asking
-the machine, and a collection's default reservation uses the
-unknown-machine constant of [13.2](#132-length-clauses).
+output. The runtime lock is a spin word, waiters poll under the
+processor's pause hint instead of sleeping (`pause` on x86-64 and MIPS,
+`yield` on AArch64, the `pause` hint of RISC-V, `or 27,27,27` on PowerPC),
+a delay busy-waits on the image's clock, a task's thread is not named, the
+stack probe assumes an 8 MiB limit rather than asking the machine, a
+program does not know its own path, and a collection's default reservation
+uses the unknown-machine constant of [13.2](#132-length-clauses).
 
-What remains is the contract the image must satisfy at link time. Three
+What remains is the contract the image satisfies at link time. Three
 primitives belong to this implementation and are declared by the emitted
 module; the image provides them:
 
@@ -19466,20 +25410,21 @@ module; the image provides them:
 |---|---|---|
 | `__ada_os_thread_join` | `void (ptr)` | every main program — the final join walk names it even when no task is ever created, so a taskless image may supply an empty body |
 | `__ada_os_thread_spawn` | `i32 (ptr, ptr, ptr, i64)` | any program with tasks — store a thread identity through the first argument, run the second argument on the new thread passing the third, on a stack of the fourth's bytes (zero for the image's own default, and what a task type's `STORAGE_SIZE` length clause asks for otherwise), return 0 on success |
-| `__ada_os_now_us` | `i64 ()` | any program with a delay statement, a timed entry call, or CALENDAR — microseconds on a clock that only moves forward |
+| `__ada_os_now_us` | `i64 ()` | any program with a delay statement, a timed entry call, CALENDAR or `Ada.Real_Time` — microseconds on a clock that only moves forward; the runtime has no other clock, so it is both the wall clock and the monotonic clock of `Ada.Real_Time`, which reads it to the microsecond |
 
 The rest of the surface is ordinary libc-shaped symbols that the image
 provides, overrides or avoids, exactly as `os.ada` does with its `.set`
-alias table. Which of them the module references follows from what the
-program uses, and the unreferenced ones are pruned from the output:
+alias table. Which of them the program references follows from what it
+uses — the runtime stays in the program's object and is pruned to what the
+program calls:
 
 - `exit` and `fflush` — program exit, which first sends what the
   standard streams hold; every main program references both.
 - `_Unwind_ForcedUnwind`, `_Unwind_GetIP`, `_Unwind_GetIPInfo`,
-  `_Unwind_SetGR`, `_Unwind_SetIP`, `_Unwind_Find_FDE` and
+  `_Unwind_SetGR`, `_Unwind_SetIP`, `_Unwind_Find_FDE` (on x86-64) and
   `__gcc_personality_v0` — exception propagation follows the Itanium
   unwinder ABI; any program with a handler or a raise references them,
-  and a freestanding image links its own unwinder or libgcc's.
+  and the image links its own unwinder (LLVM's libunwind or libgcc's).
 - `malloc`, `calloc`, `free`, `aligned_alloc` — allocators, tasking
   control blocks, and the secondary stack.
 - `memcmp`, `memcpy`, `memmove`, `memset`, `memchr`, `strlen` — composite
@@ -19487,26 +25432,56 @@ program uses, and the unreferenced ones are pruned from the output:
   strings of exception messages.
 - The `f`-family of stdio (`fopen`, `fclose`, `fputc`, `fgetc`, `ungetc`,
   `fwrite`, `fread`, `fseek`, `ftell`, `fgets`, `tmpfile`, `remove`) and
-  the three standard streams — the unhandled-exception report writes to
-  standard output, and TEXT_IO and the file forms of input-output use the
-  rest.
+  the three standard streams, `FILE *` objects named `stdin`, `stdout` and
+  `stderr` — the unhandled-exception report writes to standard output, and
+  TEXT_IO and the file forms of input-output use the rest.
+- `getenv` — consulted once, for `TURBOADA_OWNERSHIP_STATS`, which
+  turns on a count of the runtime's ownership work reported when the
+  program ends; one that never finds a name is enough.
 
 Reals are read and written without the C library: `'VALUE` and `'IMAGE`
 of a real type carry their own exact decimal conversion, so no `strtod`
 or `snprintf` is referenced and their results do not depend on a locale.
 On x86-64 `**` on a real type computes its power in extended precision
-itself (except with a compiler built by Microsoft's C compiler); elsewhere
-it calls `pow`.
+itself; elsewhere it calls `pow`.
 
-Two properties of the output do not change under the option. The target
-triple and data layout stamped at the head of the module are still the
-compiler's own — they name the instruction set and object format, which a
-freestanding image on the same processor wants, and no operating-system
-dependence follows from them; cross-instruction-set emission is not what
-this option is for. And the synchronisation just described never sleeps:
-every wait is a busy wait, correct for genuinely concurrent threads
-supplied by `__ada_os_thread_spawn`, and wasteful — a freestanding image
-that schedules cooperatively must arrange its own preemption.
+The runtime keeps each task's own state in ELF thread-local storage, in
+the initial-exec and local-exec models, so a static link resolves every
+access to an offset from the processor's thread pointer: the image gives
+each thread it starts (the first included) a block laid out from the
+program's `PT_TLS` segment as the processor's ELF thread-local storage ABI
+lays it out, and points the thread pointer at it — `TPIDR_EL0` on AArch64,
+`tp` on RISC-V, the FS base on x86-64, `r13` on PowerPC, the UserLocal
+register on MIPS.
+
+A bare-metal program is linked into the image the command line describes.
+Given nothing of the image's own — no words after `-largs` in `--gnat`
+mode, no switches of a project's `Linker` package and no `Linker'Driver` —
+the build stops at the object: the file `-o` names is one relocatable ELF
+object holding the program and the part of the runtime it uses, which the
+image's own link finishes. Given any of them, the program is linked into a
+static ELF executable by the linker `LD` names, when it is set, given the
+object and `-static -nostdlib`; else by `ld.lld -static -nostdlib
+--eh-frame-hdr`, or, where `ld.lld` is not found, by
+`clang -fuse-ld=lld --target=<triple>` with the same options. The words
+follow the objects, so the image's
+linker script, its start-up code and the objects and archives that supply
+the contract all come from there:
+
+```
+ta --gnat --target=aarch64-none-elf blink.ada -o blink.elf \
+   -largs -T board.ld start.o board.a
+```
+
+`--eh-frame-hdr` gives the image a `.eh_frame_hdr` table, which an
+unwinder built for bare metal looks frames up through. When no linker is
+found the build stops with `no linker found to link the image (set LD, or
+install ld.lld or clang)` and the list of what was tried.
+
+The synchronisation described above never sleeps: every wait is a busy
+wait, correct for genuinely concurrent threads supplied by
+`__ada_os_thread_spawn`, and wasteful — an image that schedules
+cooperatively must arrange its own preemption.
 
 ### F.5 Project files (-P)
 
@@ -19523,12 +25498,17 @@ aggregates, and the queries an editor asks.
 
 Nothing a project file says is refused for being something this builder
 does not do. An attribute, a package, a switch or a setting that has no
-effect here — `Target`, a `Prove` or `Install` package, the binder switch
+effect here — `Runtime`, a `Prove` or `Install` package, the binder switch
 `-E`, a `:preexec` setting — is read, kept in the model, printed by `-n` and
-`--plan-json`, and named once in a warning: `attribute 'Target' is recorded
+`--plan-json`, and named once in a warning: `attribute 'Runtime' is recorded
 and not acted on`. Every such warning belongs to the class
 `project-recorded`, so `-Wno-project-recorded` silences them all and
 nothing else.
+
+The root project's `Target` chooses what to compile for, as `--target`
+does, unless `--target` is given on the command line, which wins. A target
+naming no architecture this compiler generates code for is refused at the
+attribute.
 
 #### Languages
 
@@ -19971,6 +25951,63 @@ units of every project it aggregates, with the library attributes above. A
 configuration project is read like any other and its toolchain attributes
 are recorded.
 
+> **Extension — the partitions of a distributed program.** A project
+> states the partition map that `--partition` states on a command line
+> ([F.7](#f7-command-line-reference)), and one `-P` command then builds
+> every partition. In a `.gpr` it is package `Partition`, one index to a
+> partition, numbered in the order the indexes are first written:
+>
+> ```
+> package Partition is
+>    for Main   ("server") use "server_main.adb";
+>    for Units  ("server") use ("Bank", "Bank.Accounts");
+>    for Main   ("teller") use "Teller_Main";
+>    for Target ("teller") use "aarch64-linux-gnu";
+> end Partition;
+> ```
+>
+> `Main` is the partition's main subprogram, named by its source file as
+> the project's own `Main` names one or by its unit, and the empty
+> string for a partition that only serves. `Units` are the remote call
+> interface and shared passive units assigned to it. `Target` is the
+> triple the partition is built for where that is not the project's, so
+> one command builds a program whose partitions run on different
+> architectures. In a `.gpj` the same map is one setting to a partition,
+> written under the project's tag with the value `--partition` takes:
+>
+> ```
+> [Program]
+> 	:partition=server=Server_Main:Bank,Bank.Accounts
+> 	:partition=teller=Teller_Main@aarch64-linux-gnu
+> ```
+>
+> Only the project named by `-P` states partitions. Its Ada sources, and
+> those of the projects it names, are the program; each partition is
+> compiled whole from them, as `--partition` compiles it, and written to
+> the executable directory as *project*`.`*partition*, the partition's
+> name in lower case, or as `-o` says. The project's `Main` and the
+> switches of its `Compiler`, `Builder`, `Binder` and `Linker` packages
+> take no part in such a build, a source in another language is refused,
+> and `--only-partition` chooses among the partitions as it does without
+> a project.
+>
+> *Partitions for different targets.* A stream between partitions holds
+> each scalar at its stream size with the least significant byte first,
+> on every target. Two partitions built for different architectures
+> therefore exchange whatever has the same stream size on both: the
+> integer, enumeration, fixed and floating types whose declarations name
+> no property of the target, strings and the other arrays indexed by such
+> types, records of them, exceptions, and values of the remote access
+> types. They do not exchange a type whose size follows the target's
+> word or address, or a floating type wider than eight bytes, and no
+> check is made of either. A shared passive unit is one block of storage
+> that each partition lays out for its own target, so a program in which
+> partitions built for different architectures name one is refused when
+> it is bound. The partition communication subsystem provided meets other
+> partitions on one node ([F.12](#f12-the-specialized-needs-annexes));
+> partitions on different machines need a body of `System.RPC` of the
+> program's own.
+
 #### Reading a `.gpj`
 
 A `.gpj` begins with `#!gbuild`. Every other line is a directive, an option
@@ -20010,6 +26047,7 @@ The option lines:
 | `-O…`, `-g` | the optimization level and debug information, every language |
 | `-D…`, `-U…`, `-W…` | compile options for C and C++ |
 | `-f…`, `-m…`, `-language=<name>` | options of the target toolchain, recorded |
+| `-bsp <name>`, `-os_dir <dir>`, `-cpu=<name>` | link options when the target links through the Green Hills driver ([F.9](#f9-how-a-program-is-linked)); otherwise read as any other line |
 
 Any other option line is read through the Green Hills table of
 [F.6](#f6-dialect-compatibility---gnat---greenhills); one it does not know
@@ -20028,7 +26066,13 @@ of the same name; `import NAME` names an environment variable the project
 relies on; `defineConfig ("Name" "ABBREV" "file")` names a build
 configuration whose file of option lines applies to the whole project, the
 first one written being the default and `-X cfg=<Name>` choosing another;
-`primaryTarget` and `customization` are recorded.
+`primaryTarget=<architecture>_<system>.tgt` builds for the target it names,
+as `--target` would, when the command line names none: the architecture is
+the Green Hills name of one (`arm` for AArch64, `ppc` for 64-bit PowerPC)
+and the system one this compiler generates code for (`integrity`), so
+`arm_integrity.tgt` builds for INTEGRITY on AArch64 and `ppc_integrity.tgt`
+on 64-bit PowerPC; a target file naming anything else, and
+`customization`, are recorded.
 
 `$(NAME)` and `${NAME}` read a macro, a `-X` definition or an environment
 variable, in every kind of line; a name none of them defines is an error.
@@ -20074,13 +26118,14 @@ A flag is matched against the mode's table by its whole spelling
 (`-gnatp`), by a spelling with a glued value (`-gnatec=<file>`,
 `-check=<level>`), or as a prefix family (`-gnatw<letters>`,
 `-gnaty<rules>`, `-gnatV<checks>`, and last any other `-gnat<rest>`); the
-first row that matches decides, and it has one of three dispositions:
+first row that matches decides, and it has one of four dispositions:
 
 | Disposition | Effect | GNAT | Green Hills |
 |---|---|---|---|
 | mapped | the flag lands on the behavior of this compiler | `-gnatp`: every check omitted, as `--suppress=all`; `-gnatw<letters>`: the warning classes below; `-cargs`, `-bargs`, `-largs`: the sections below | `-check=none`: every check omitted, `-check=all`: nothing, any other level: unsupported; `-G`: `-g`; `-Onone`, `-Ogeneral`, `-Ospeed`, `-Osize`, `-Omax`: `-O0`, `-O2`, `-O3`, `-Os`, `-O3` |
 | accepted | the flag means something to the other toolchain and nothing here, and is read without effect | `-gnato`, `-gnatE`, `-gnatn`, `-gnatN`, `-gnatf`, `-gnatq`, `-gnatv`, `-gnat83`, `-gnata`, `-fstack-check` | `--long_long`, `-ada83` |
-| unsupported | the flag asks for what this compiler does not do; a warning names it and it is skipped, never an error | `-gnatg`, `-gnatl`, `-gnatQ`, `-gnat95`, `-gnat05`, `-gnat12`, `-gnat2005`, `-gnat2012`, `-gnat2022`, `-gnatec=`, `-gnatem=`, `-gnateT=`, `-gnaty…`, `-gnatV…`, and any other `-gnat…` | `-cpu=`, `-bsp=`, `-os_dir=`, `-lnk=`, `-map`, `-map=`, `--no_long_long`, `-ada95` |
+| toolchain | the flag belongs to the toolchain's own link: it is handed to the link when the target links through that toolchain's driver ([F.9](#f9-how-a-program-is-linked)), and is otherwise unsupported | | `-cpu=`, `-bsp=`, `-os_dir=`, `-lnk=`, `-map`, `-map=` |
+| unsupported | the flag asks for what this compiler does not do; a warning names it and it is skipped, never an error | `-gnatg`, `-gnatl`, `-gnatQ`, `-gnat95`, `-gnat05`, `-gnat12`, `-gnat2005`, `-gnat2012`, `-gnat2022`, `-gnatec=`, `-gnatem=`, `-gnateT=`, `-gnaty…`, `-gnatV…`, and any other `-gnat…` | `--no_long_long`, `-ada95` |
 
 The warning reads `'-gnatQ' is a GNAT flag this compiler does not support;
 skipped`, or `'-cpu=ppc' is a Green Hills flag this compiler does not
@@ -20111,10 +26156,11 @@ compiler does not support; skipped`; `-cargs` returns to compiler options.
 
 ### F.7 The legacy library
 
-`turboada-runtime-legacy.ada` holds the predefined string and container
-packages of the current standard's annex A (ISO/IEC 8652:2023, A.3, A.4
-and A.18) and the two children of `Ada.Text_IO` that take them (A.10.11
-and A.10.12), written in the language of this manual. It is the second
+`turboada-runtime-legacy.ada` holds the predefined string, numerics and
+container packages of the current standard's annex A (ISO/IEC 8652:2023,
+A.3, A.4, A.5 and A.18), the complex numbers of its annex G (G.1), and the
+three children of `Ada.Text_IO` that take them (A.10.11, A.10.12 and G.1.3),
+written in the language of this manual. It is the second
 library file of this implementation, found beside the compiler's
 executable exactly as `turboada-runtime.ada` is, and its units are served
 the same way, one at a time, as the with clauses of a program reach them
@@ -20129,6 +26175,37 @@ is plain source in the layout of `turboada-runtime.ada`, each unit's
 declaration followed by its body; a user may read it, and may replace it
 with a file of the same units.
 
+A program may also replace one unit of a library file without replacing
+the file. A unit is looked for in the unit map, then among the units
+compiled with the program, then in the directories `-I` names, under the
+unit's name in lower case with each dot replaced by a hyphen and the
+suffix `.ads` for a declaration or `.adb` for a body — `system-rpc.adb`
+for the body of `System.RPC` — and only then in the library files; the
+first of those that holds the unit is the one the program is built with,
+and a declaration and a body are looked for separately. So a
+declaration of its own, a body of its own, or both, replace what the
+library provides, and the library's text for that unit is not read. The
+compiler recognizes no library unit by name, so nothing about the unit
+being a predefined one changes this: it is the ordinary way a
+compilation unit is found. The one exception is SYSTEM itself, which is
+generated from the target, as the end of this section describes, rather
+than read from a file; a declaration of that name does not replace it.
+Its children are ordinary units and are replaced like any other.
+
+This is how the standard expects the body of `System.RPC` to be supplied
+(E.5(27)). Its declaration is the one the standard fixes, with nothing
+added to it, so a body written against the standard completes it; a body
+compiled with the program, or found under that file name, is the body
+the program is built with, and the one the library provides is not
+read. A unit whose declaration this implementation has added to
+cannot be completed by a body written against the standard alone, which
+is why the declaration of `System.RPC` carries no addition.
+
+Under `-ada83` the file serves nothing: a
+with clause naming one of its units, `Interfaces` and the children of
+SYSTEM among them, is refused, since the unit it names did not exist in
+that language.
+
 The units it provides, and what each leaves out:
 
 | Unit | Provides | Leaves out |
@@ -20142,58 +26219,152 @@ The units it provides, and what each leaves out:
 | `Ada.Strings.Bounded` | `Generic_Bounded_Length`, and the generic functions `Hash`, `Hash_Case_Insensitive`, `Equal_Case_Insensitive`, `Less_Case_Insensitive` | — |
 | `Ada.Strings.Unbounded` | every operation of A.4.5; `Unbounded_String` is a controlled type, so assignment copies the value and finalization frees it | — |
 | `Ada.Strings.Hash`, `Ada.Strings.Hash_Case_Insensitive`, `Ada.Strings.Equal_Case_Insensitive`, `Ada.Strings.Less_Case_Insensitive`, and the same four as children of `Fixed` and of `Unbounded` | the library functions of A.4.9, A.4.10 and A.4.11 | — |
-| `Ada.Containers` | `Hash_Type`, `Count_Type`, `Capacity_Error`; `Object_Lock`, the protected type that is the lock of a `Task_Safe` container; the generic packages `Vector_Core`, `List_Core` and `Holder_Core` that the three forms of the sequence containers are made from, and the storage packages `Direct_Storage` and `Indirect_Storage` they take | — |
+| `Ada.Containers` | A.18.1: `Hash_Type`, `Count_Type`, `Capacity_Error`, and nothing else, so the unit is pure as A.18.1 declares it | — |
+| `Ada.Containers.Implementation` | what the containers are built from, which the standard does not name: `Exclusive_Lock`, the protected type that is the lock of a `Task_Safe` container, and the tallies that count tampering; the generic packages `Vector_Core`, `List_Core` and `Holder_Core` that the three forms of the sequence containers are made from, `Tree_Core` and `Queue_Core`, the storage packages `Direct_Storage` and `Indirect_Storage` they take, and `Balanced_Trees` | — |
 | `Ada.Containers.Generic_Array_Sort`, `Generic_Constrained_Array_Sort`, `Generic_Sort` | the sorts of A.18.26 | — |
 | `Ada.Containers.Vectors`, `Doubly_Linked_Lists`, `Ordered_Maps`, `Ordered_Sets`, `Hashed_Maps`, `Hashed_Sets` | the containers of A.18.2 to A.18.9, with `Generic_Sorting` and `Generic_Keys` | the nested `Stable` packages |
 | the `Indefinite_` form of each of the six | A.18.11 to A.18.16 | as for the definite form |
 | the `Bounded_` form of each of the six | A.18.19 to A.18.24 | as for the definite form |
 | `Ada.Containers.Indefinite_Holders`, `Ada.Containers.Bounded_Indefinite_Holders` | A.18.18 and A.18.32 | — |
+| `Ada.Containers.Multiway_Trees`, `Indefinite_Multiway_Trees`, `Bounded_Multiway_Trees` | A.18.10, A.18.17 and A.18.25, the three made from one generic `Tree_Core` as the lists are from `List_Core`; each `Tree` is a type derived from the core's, so it inherits every operation on a tree, and the bounded form renames the core's discriminant `Capacity` | the operations of Ada 2022 that take a container and a cursor, where A.18.10 takes a cursor alone |
+| `Ada.Containers.Synchronized_Queue_Interfaces`, `Unbounded_Synchronized_Queues`, `Bounded_Synchronized_Queues`, `Unbounded_Priority_Queues`, `Bounded_Priority_Queues` | A.18.27 to A.18.31: each `Queue` is a subtype of one protected type with the entries `Enqueue` and `Dequeue`, `Dequeue_Only_High_Priority`, `Current_Use` and `Peak_Use`; arrival order is the priority that never puts one element before another | the synchronized interface `Queue`: a queue is a protected type, not a type derived from an interface, so no queue can be used through `Queue'Class`; every queue has the discriminants `Capacity` and `Ceiling` |
 | `Ada.Text_IO.Unbounded_IO` | `Put`, `Put_Line` and `Get_Line` of A.10.12 for `Unbounded_String`, with and without a file; `Ada.Text_IO` is another name for TEXT_IO, so the unit is the child `Text_IO.Unbounded_IO` of that package, and `with Ada.Text_IO.Unbounded_IO;` names it ([10.1.1](#1011-context-clauses---with-clauses)) | — |
 | `Ada.Text_IO.Bounded_IO` | the same of A.10.11 for the `Bounded_String` of its formal package, an instance of `Generic_Bounded_Length`; a generic child `Text_IO.Bounded_IO`, instantiated as `package BIO is new Ada.Text_IO.Bounded_IO (B);` | — |
+| `Ada.Numerics` | A.5: `Argument_Error`, `Pi` and `e` | the wide-character name of `Pi` |
+| `Ada.Numerics.Generic_Elementary_Functions` | every function of A.5.1, with and without `Cycle`, raising `Argument_Error` and `Constraint_Error` where A.5.1 says, giving its prescribed results exactly, and meeting the strict-mode accuracy of G.2.4: each function is computed by one double-precision routine of the compiler's own, the one a program importing the C function of that name gets, and rounded to `Float_Type'Base`; an angle with a `Cycle` is reduced exactly, by `'Remainder`, before it is turned into radians, and a result on an axis between quadrants is the nearest machine number to π/2 or π, or exactly `Cycle/4` or `Cycle/2` | — |
+| `Ada.Numerics.Elementary_Functions`, `Long_Elementary_Functions`, `Long_Long_Elementary_Functions` | the instances for `Float`, `Long_Float` and `Long_Long_Float` | — |
+| `Ada.Numerics.Generic_Complex_Types` | G.1.1: `Complex`, a record of `Re` and `Im`; `Imaginary`, private, with `i` and `j`; every selector, setter, composition and operator of G.1.1, the operators mixing complex, imaginary and real operands either way round | — |
+| `Ada.Numerics.Generic_Complex_Elementary_Functions` | G.1.2: `Sqrt`, `Log`, `Exp`, the three exponentiations, and the circular and hyperbolic functions and their inverses, raising `Argument_Error` and `Constraint_Error` where G.1.2 says and giving its prescribed results exactly | — |
+| `Ada.Numerics.Complex_Types`, `Complex_Elementary_Functions` and their `Long_` and `Long_Long_` forms | the instances for `Float`, `Long_Float` and `Long_Long_Float` | the `Short_` forms |
+| `Ada.Text_IO.Complex_IO` | G.1.3: `Get` and `Put` of a complex value for a file, the default files and a string, with `Default_Fore`, `Default_Aft` and `Default_Exp`; the unit is the generic child `Text_IO.Complex_IO` of TEXT_IO, as `Unbounded_IO` is | — |
+| `Ada.Complex_Text_IO`, `Ada.Long_Complex_Text_IO`, `Ada.Long_Long_Complex_Text_IO` | its instances for the three complex types | — |
+| `Ada.Numerics.Float_Random`, `Ada.Numerics.Discrete_Random` | A.5.2: generators of the xoshiro256** sequence, all starting in one state, seeded from an `Initiator` by SplitMix64 or, by `Reset` alone, from the clock and a count of such resets; `Image` is 64 hexadecimal digits, the four words of the state, and `Value` raises Constraint_Error for any other string; `Discrete_Random` draws without bias by rejection, and has the `Random (Gen, First, Last)` of the 2022 standard. Both are written over `Ada.Numerics.Random_Engine`, which holds the generator, the state and their operations | — |
+| `Ada.Wide_Characters.Handling`, `Ada.Wide_Wide_Characters.Handling` | A.3.5: the classification functions and `To_Lower`, `To_Upper` from Unicode 15.1; under `-ada22` a character ISO/IEC 10646:2011 encodes keeps the class and the case mapping that edition gives it (2.1(17/3) leaves the edition to the implementation, and the conformance suite checks that one), and `Character_Set_Version` says which is in force; `Is_Basic` and `To_Basic` from the Decomposition Mappings of the code charts, canonical and compatibility alike, a string mapped character by character; a mapping that `Wide_Character` cannot hold leaves the character as it is | `Is_NFKC`; the Hangul syllables, which the charts compose by rule, count as basic |
+| `Ada.Directories` | A.16; `Modification_Time` is the time the Linux kernel records, to the nanosecond | `Modification_Time` on every system but Linux, where it raises `Use_Error` |
+| `Ada.Real_Time` | D.8: `Time` and `Time_Span` are derived from `Duration`, so `Time_Unit`, `Time_Span_Unit` and `Tick` are `Duration'Small`, one nanosecond; `Clock` reads the system's monotonic clock (`CLOCK_MONOTONIC`, the performance counter on Windows, `HighestResStandardClock` on INTEGRITY), placed once, when the unit is elaborated, on the time line of the runtime's delays, so it never goes back and `delay until` takes its `Time`; on bare metal the only clock is the image's `__ada_os_now_us` ([F.4](#f4-bare-metal)), and `Clock` is as monotonic as that clock is. `Split`, `Time_Of`, the constructors and every operation of D.8 | the execution-time clocks and timing events of D.14 and D.15; a step of the wall clock after elaboration moves the deadlines of `delay until` by that step |
+| `System.Storage_Elements` | 13.7.1: `Storage_Offset`, `Storage_Count` and `Integer_Address` are `SYSTEM.WORD_SIZE` bits wide, `Integer_Address` modular, so the address arithmetic `+`, `-` and `mod` is the target word's and wraps as the machine's does; `Storage_Element` is `mod 2 ** STORAGE_UNIT`, `Storage_Array` an array of aliased storage elements; `To_Address` and `To_Integer` are unchecked conversions of one word | — |
+| `System.Address_To_Access_Conversions` | 13.7.2: `Object_Pointer`, `To_Pointer` and `To_Address`, unchecked conversions of one word | — |
+| `System.Storage_Pools` | 13.11: `Root_Storage_Pool`, a limited tagged type of STANDARD that a pool type extends with a record extension, as a controlled type extends `Controlled`. A `'Storage_Pool` clause or aspect names a variable of such a type; the allocators of the access type and of every type derived from it call the pool type's `Allocate`, `Unchecked_Deallocation` calls its `Deallocate` with the same size and alignment — the alignment of the designated subtype, and at least a word where the block holds more than the object (array bounds, a class-wide or finalized value, a coextension) — and `T'Storage_Pool` denotes the variable. For an access type with no pool, `T'Storage_Pool` denotes the standard storage pool: one variable of `Standard_Storage_Pool`, an extension of the root that STANDARD declares, whose `Allocate` and `Deallocate` are the allocator's own and whose `Storage_Size` is the largest storage count. A pool clause that names it leaves the type on the standard pool | `Storage_Size` of the pool type is not what `T'Storage_Size` returns |
+| `System.Storage_Pools.Subpools` | 13.11.4: `Root_Storage_Pool_With_Subpools`, `Root_Subpool` and `Subpool_Handle` are declarations of STANDARD that the package renames, as `Root_Storage_Pool` is; `Create_Subpool`, `Allocate_From_Subpool` and `Deallocate_Subpool` are abstract, and `Default_Subpool_For_Pool`, `Allocate`, `Deallocate`, `Storage_Size`, `Pool_Of_Subpool` and `Set_Pool_Of_Subpool` are concrete. `Set_Pool_Of_Subpool` records the pool and opens the subpool's list of live objects; it raises Program_Error if the subpool already belongs to a pool. An allocator that names a subpool ([4.8](#48-allocators)) calls `Allocate_From_Subpool`, and the objects of a subpool are finalized when the subpool is deallocated | the `Pre'Class` contracts of 13.11.4; a pool object is not finalized by deallocating its subpools, so a subpool outlives its pool unless the program deallocates it |
+| `Ada.Unchecked_Deallocate_Subpool` | 13.11.5: the procedure finalizes the objects allocated from the subpool, in the reverse of the order they were allocated, then calls the pool type's `Deallocate_Subpool`, which is what reclaims their storage; a null handle is left alone | — |
+| `System.Multiprocessors` | D.16: `CPU_Range` is `0 .. Integer'Last`, `Not_A_Specific_CPU` 0 and `CPU` the rest; `Number_Of_CPUs` is the number of processors the partition's tasks run on. A partition under a task dispatching policy or a profile, or with `Ada.Asynchronous_Task_Control` in it, is dispatched as on one processor, so the count is 1 on any machine; otherwise it is the number of processors the system lets the program run on (on Linux the set bits of its affinity mask, elsewhere what the C library's `sysconf` or Windows' `GetActiveProcessorCount` gives), and 1 on bare metal, WASI and INTEGRITY, and wherever the system cannot tell | the `CPU` aspect and pragma, and `Dispatching_Domains` |
+| `System.RPC` | E.5: the declaration the standard fixes and nothing besides — `Partition_ID`, which is `0 .. 100`, `Communication_Error`, `Params_Stream_Type` derived from `Ada.Streams.Root_Stream_Type`, `Read` and `Write` of it, `Do_RPC`, `Do_APC`, `RPC_Receiver` and `Establish_RPC_Receiver`. What a `Params_Stream_Type` holds is declared in a unit of its own, so the declaration asks a body for nothing the standard does not declare. The body provided is the partition communication subsystem of [F.12](#f12-the-specialized-needs-annexes): it carries calls between the partitions of one program on one node, and in a program without partitions a call to partition 0 reaches the receiver the program established, an asynchronous one in a task of the subsystem, and a call to any other partition raises `Communication_Error`. A program that supplies a body of its own is built with that one instead | a subsystem that reaches another node; the body provided meets other partitions through the files, the links and the local sockets of a POSIX system, and where a target has none of them each partition is alone |
 | `Interfaces` | B.2: `Integer_8` to `Integer_64`, `Unsigned_8` to `Unsigned_64` with their sizes given, `Shift_Left`, `Shift_Right`, `Shift_Right_Arithmetic`, `Rotate_Left` and `Rotate_Right` for each unsigned type, `IEEE_Float_32` and `IEEE_Float_64` | the shifts are ordinary functions, not intrinsic ones |
 | `Interfaces.C` | B.3: `int`, `short`, `long`, `long_long`, `signed_char`, `unsigned`, `unsigned_short`, `unsigned_long`, `unsigned_long_long`, `unsigned_char`, `plain_char`, `ptrdiff_t`, `size_t`, `C_float`, `double`, `long_double`, `C_bool` (a byte), `char`, `nul`, `char_array`, `Is_Nul_Terminated`, the `To_C` and `To_Ada` functions and procedures, `Terminator_Error`; `long` and `unsigned_long` are `SYSTEM.C_LONG_BITS` wide, 32 bits on Windows and 64 elsewhere | `wchar_t`, `char16_t`, `char32_t` and their arrays; `char` is derived from CHARACTER, so a byte above 127 reads as `'?'` |
 | `Interfaces.C.Strings` | B.3.1: `chars_ptr` (one address wide), `chars_ptr_array`, `char_array_access`, `Null_Ptr`, `To_Chars_Ptr`, `New_Char_Array`, `New_String`, `Free`, `Value` (four forms), `Strlen`, `Update` (two forms) and the three exceptions; strings are allocated with C's `malloc` and freed with its `free` | — |
+| `Interfaces.C.Pointers` | B.3.2: the generic over `Index`, `Element`, `Element_Array` and `Default_Terminator`, with `Pointer`, `Value` (to the terminator or for a length), `"+"`, `"-"`, `Increment`, `Decrement`, `Virtual_Length`, `Copy_Terminated_Array`, `Copy_Array` and `Pointer_Error`; a pointer moves by `Element_Array'Component_Size`, and a null pointer raises `Pointer_Error` in the arithmetic and `Interfaces.C.Strings.Dereference_Error` elsewhere | — |
+| `Ada.Decimal` | F.2: `Max_Scale` (18), `Min_Scale` (−18), `Min_Delta` (1.0E−18), `Max_Delta` (1.0E+18), `Max_Decimal_Digits` (18) and `Divide`, whose quotient is truncated toward zero and whose remainder is the dividend less the quotient times the divisor | — |
+| `Interfaces.COBOL` | B.4: `Floating`, `Long_Floating`, `Binary` (32 bits), `Long_Binary` (64), `Max_Digits_Binary` (9) and `Max_Digits_Long_Binary` (18), `Decimal_Element`, `Packed_Decimal`, `COBOL_Character` (derived from CHARACTER, mapped to and from it one for one), `Alphanumeric`, `Numeric`, `Byte`, `Byte_Array`, the display, binary and packed formats, `To_COBOL`, `To_Ada`, `Conversion_Error` and `Decimal_Conversions`. A nonseparate sign is overpunched on its digit, `{` and `A` to `I` for plus, `}` and `J` to `R` for minus; a packed value is one nibble per digit and a sign nibble, `C` or `D` signed and `F` unsigned; a binary value is 2, 4 or 8 bytes as `Num'Digits` needs | — |
+| `Interfaces.Fortran` | B.5: `Fortran_Integer` (32 bits), `Real` (`digits 6`), `Double_Precision` (`digits 15`), `Logical`, `Complex` and `Double_Complex` over instances of `Ada.Numerics.Generic_Complex_Types` with `Imaginary`, `i`, `j` and `Double_Imaginary`, `Character_Set` (derived from CHARACTER), `Fortran_Character`, `To_Fortran` and `To_Ada`. The string conversions of this unit and of `Interfaces.COBOL` are one generic, `Interfaces.Foreign_Texts` | — |
 
-`Interfaces.Fortran` and `Interfaces.COBOL` are not provided, and
-`Interfaces.C.Pointers` neither; a with clause naming one is refused with
-the reason. The generated SYSTEM declares `C_LONG_BITS`, the width of the
-target's C `long`, which `Interfaces.C` is written in terms of.
+The generated SYSTEM declares `C_LONG_BITS`, the width of the
+target's C `long`, which `Interfaces.C` is written in terms of,
+`LAST_CALENDAR_YEAR`, the last `CALENDAR.YEAR_NUMBER` (2099 in strict mode,
+2399 otherwise), `CALENDAR_EPOCH_JULIAN_DAY`, the Julian day number of
+1 January 2150, the instant a `CALENDAR.TIME` counts its nanoseconds from
+(64 bits either side of it hold every instant of 1901 to 2399 exactly, and
+a difference of two times that no `DURATION` holds raises `TIME_ERROR`),
+and the declarations of 13.7 that `System.Storage_Elements` and the later
+standards' programs read: `WORD_SIZE` (the target's pointer width),
+`MAX_BASE_DIGITS` (equal to `MAX_DIGITS`), `MAX_BINARY_MODULUS`
+(`2 ** 128`, the largest modulus a modular type takes),
+`MAX_NONBINARY_MODULUS` (`2 ** 64 - 1`), and the type `BIT_ORDER` with
+`DEFAULT_BIT_ORDER`, `LOW_ORDER_FIRST` or `HIGH_ORDER_FIRST` as the target's
+byte order is, and the priorities of D.1: `ANY_PRIORITY` is 0 .. 8,
+`PRIORITY` 0 .. 7, `INTERRUPT_PRIORITY` 8 .. 8, `DEFAULT_PRIORITY` 3. Outside
+strict mode it declares the comparisons `"<"`, `"<="`, `">"` and `">="` of
+`ADDRESS` that 13.7 adds, each imported with convention `Intrinsic`: a
+binary operator function imported that way is the predefined operator of
+its operands' full type, whether it is called as an operator, by name or
+through a renaming.
 
 Nothing else of annex A is provided: no `Wide_` or `Wide_Wide_` form of
 any string unit, no `Ada.Strings.UTF_Encoding`, `Ada.Strings.Text_Buffers`
-or `Ada.Characters.Conversions`, no synchronized queues, no multiway
-trees, and no other child of `Ada.Text_IO`. A with clause naming any of
+or `Ada.Characters.Conversions`, no real and complex arrays of annex G,
+and no other child of
+`Ada.Text_IO`. A with clause naming any of
 these is refused with the reason.
 
-**How the units are named.** The generic units that the standard declares
-as generic children — the containers, the three sorts, and the four
-generic functions of `Ada.Strings.Bounded` — are declared inside their
-parent package; `Ada.Text_IO.Bounded_IO` alone is a generic child unit
-([10.1.1](#1011-context-clauses---with-clauses)). A with clause names them
-as the standard does, `with Ada.Containers.Vectors;`, and is a with clause
-naming the parent; `package Integer_Vectors is new
-Ada.Containers.Vectors (Positive, Integer);` instantiates the generic
-declared there. A with clause naming any one of them therefore makes all
-of them visible by selection. `function Hash is new
+**Edited output.** `Ada.Text_IO.Editing` is the child `Text_IO.Editing` of
+TEXT_IO, F.3.3 entire: the private type `Picture`, `Valid`, `To_Picture`,
+`Pic_String`, `Blank_When_Zero`, `Max_Picture_Length` (64), `Picture_Error`,
+the four `Default_` constants and the generic `Decimal_Output` with `Length`,
+`Valid`, `Image` and the three `Put`s. `Ada.Wide_Text_IO.Editing` (F.3.4) and
+`Ada.Wide_Wide_Text_IO.Editing` (F.3.5) are ordinary children of the two
+instances of `Text_IO.Generic_Text_IO` that `Ada.Wide_Text_IO` and
+`Ada.Wide_Wide_Text_IO` are, named by a with clause as any child is. Each
+holds the same declarations with `Character` read as `Wide_Character` or
+`Wide_Wide_Character`, with `Default_Currency` and every `String` of
+`Decimal_Output` read as the matching wide string type, and with `Valid`,
+`To_Picture` and `Pic_String` keeping `String`, since a picture string is not
+localizable.
+
+Neither wide child edits anything itself: each holds a picture of
+`Text_IO.Editing` and edits through it, and `Picture_Error` renames that
+unit's exception, so a picture refused there is refused here under the name
+the program catches it by. A `Currency`, `Fill`, `Separator` or `Radix_Mark`
+is narrowed to a `Character` for that call. A character the narrow type
+cannot hold — a currency symbol above position 255, say — raises
+`Constraint_Error` where it is narrowed: the value is outside the type that
+carries it, which is what `Constraint_Error` reports, and `Picture_Error`
+would misname the cause, since the picture string is well formed and nothing
+about it is at fault. No character is dropped or stood in for.
+
+**Complex numbers.** The units of G.1 carry no mathematics of their own:
+each body instantiates `Generic_Elementary_Functions` for `Real'Base` and
+writes every complex operation as an identity over those real functions.
+`Argument` is the two-argument `Arctan`, and `Compose_From_Polar` the real
+`Sin` and `Cos`, so a `Cycle` lands on an axis exactly as it does for them.
+The circular functions are the hyperbolic ones turned by `i`, an exact
+rotation; past the point where the hyperbolic tangent is ±1 in `Real`'s
+precision, `Tan` and `Tanh` give that value instead of overflowing.
+`Arcsin`, `Arccos` and `Arccosh` are formed from two complex square roots,
+after Kahan, so that along a branch cut the sign of a zero imaginary part
+picks the side; `Arctanh` is the real `Arctanh` and `Arctan`, `Arccot` is
+π/2 less `Arctan`, and `Arccoth` is `Arctanh` plus π/2 times `i`. The
+results G.1.2 prescribes at 0, ±1 and ±i, and its exceptions, fall out of
+these forms; only exponentiation tests its prescribed cases first.
+`Complex_IO` writes each component with the `Put` of `Float_IO` for
+`Real'Base`, and reads each in every form G.1.3 allows, `4.` and `.5`
+among them, through `Real'Base'Value`; to read from a file across line
+ends it peeks with `Look_Ahead`, which TEXT_IO declares as the later
+standards do, beside `Flush`.
+
+**How the units are named.** The containers and the three sorts are
+generic child units of `Ada.Containers`, as the standard declares them, and
+so are `Ada.Text_IO.Bounded_IO`, `Ada.Text_IO.Complex_IO` and the generic
+units of `Ada.Numerics`
+([10.1.1](#1011-context-clauses---with-clauses)). A with clause names one as
+the standard does, `with Ada.Containers.Vectors;`, and names that unit
+alone: `package Integer_Vectors is new
+Ada.Containers.Vectors (Positive, Integer);` needs the clause that names
+`Ada.Containers.Vectors`, and a clause naming one container makes no other
+visible. The four generic functions of `Ada.Strings.Bounded` are declared
+inside their parent package instead, so a with clause naming one of them is
+a with clause naming `Ada.Strings.Bounded`. `function Hash is new
 Ada.Strings.Bounded.Hash (B);` is accepted: the instance hides only itself
 until the end of its declaration, so the selected name `Ada.Strings.Bounded.Hash`
 still denotes the generic. Under `-ada83` it is refused, since there, within
 the instantiation of a subprogram, every declaration with the same designator
 is hidden ([8.3](#83-visibility)).
 
-**How the containers differ from the standard.** This implementation has
-no tagged types, so each container is a controlled private type with no
-tag; assignment copies the elements, and finalization frees them. The
-rest follows from that:
+**How the containers differ from the standard.** Each container is a
+tagged private type, as the standard declares it, with controlled storage
+inside it; assignment copies the elements, and finalization frees them. A
+container's tag is read only where a program views one class-wide, so a
+program that holds a vector and never names `Vector'Class` carries no tag
+word and no descriptor for it ([3.9](#39-tagged-types-and-type-extensions)).
+What differs is this:
 
-- `Iterate` returns a named iterator type of the instance — `Vector_Iterator`,
-  `List_Iterator`, `Map_Iterator` or `Set_Iterator` — derived from the
-  instance's `Reversible_Iterator` (or `Forward_Iterator` for the hashed
-  forms) of `Ada.Iterator_Interfaces`, in place of the class-wide type.
-  Its `First`, `Next`, `Last` and `Previous` are declared in the private
-  part, where the loop of [5.5](#55-loop-statements) finds them; a program
-  iterates with `for C in Iterate (V)`, `for E of V` and
-  `for E of reverse V`, and cannot call them itself.
+- `Iterate` returns `Reversible_Iterator'Class` (or `Forward_Iterator'Class`
+  for the hashed forms) of the instance's `Ada.Iterator_Interfaces`, as the
+  standard declares it. The specific iterator type behind it is named in
+  the instance — `Vector_Iterator`, `List_Iterator`, `Map_Iterator` or
+  `Set_Iterator` — and its `First`, `Next`, `Last` and `Previous` are
+  declared in the private part, where the loop of
+  [5.5](#55-loop-statements) finds them; a program iterates with
+  `for C in Iterate (V)`, `for E of V` and `for E of reverse V`, and
+  cannot call them itself.
 - The indexing aspects work as the standard says: `V (I)`, `M (Key)` and
   `L (Position)` read the element, write it where the container is a
   variable, and nest, `V (I) (J)`. `Constant_Reference` and `Reference`
@@ -20216,6 +26387,10 @@ rest follows from that:
 - Every operation of a container can be written in the prefixed form of
   [4.1.3](#413-selected-components), as the standard writes it:
   `V.Append (X)`, `V.Length`, `M.Contains (K)`, `for C in V.Iterate loop`.
+  A type may be derived from a container, and a container may be viewed
+  through `Vector'Class`; a derivation that adds components must override
+  the inherited functions whose result is the container type, as it must
+  for any tagged type ([3.9.3](#393-abstract-types-and-subprograms)).
 - `Empty` takes `Capacity : Count_Type := 10` where the standard leaves
   the default to the implementation, and reserves that capacity. A hashed
   container chains its elements in buckets, 31 when the first element
@@ -20225,7 +26400,7 @@ rest follows from that:
   the container's history. `Assign` and a copy reproduce the source's
   buckets rather than rehash into the target's.
 - The twelve map and set units are instantiations of four cores declared
-  in the package `Ada.Containers.Balanced_Trees`: `Maps` and `Sets` over
+  in the package `Ada.Containers.Implementation.Balanced_Trees`: `Maps` and `Sets` over
   one height-balanced tree, `Hashed_Maps` and `Hashed_Sets` over one
   bucket table, each taking its key and element storage from a policy
   (`Definite`, which keeps the value in the node, or `Indefinite`, which
@@ -20448,6 +26623,7 @@ own.
 | Target | Shipped beside the compiler |
 |---|---|
 | Windows | `SDL3.dll` and `soft_oal.dll`, the projects' own release builds; `zlib1.dll` and `opus.dll`, built from their releases |
+| Windows on ARM64 | `SDL3.dll`, the project's own release build; `soft_oal.dll`, `zlib1.dll` and `opus.dll`, built from their releases, which carry no ARM64 binary |
 | Linux | `libSDL3.so.0`, `libopenal.so.1`, `libz.so.1` and `libopus.so.0`, built from their releases |
 | macOS | `libSDL3.0.dylib`, from the SDL release; `libopus.0.dylib`, built from its release; zlib and OpenAL are the system's |
 
@@ -20477,16 +26653,22 @@ library for it. `sqrt`, `fabs`, `copysign`, `floor`, `ceil`, `trunc`,
 processor's instructions for them (on an x86-64 processor without SSE4.1,
 which has no rounding instruction, `floor` and its kin come from the C
 library or, in a program linked without it, from the compiler's module).
-`sinf`, `cosf`, `tanf`, `asinf`,
-`acosf`, `atanf`, `atan2f`, `expf`, `exp2f`, `sinhf`, `coshf`, `tanhf`,
-`logf`, `log2f`, `log10f`, `powf`, `cbrtf`, `hypotf`, `fmodf` and `fmod`
-are routines the compiler writes into the program: they compute in double
-precision and round once, so each gives the C library's double-precision
-result rounded to `float` (`powf` may differ in the last place where the
-exact power lies midway between two floats; `fmodf` and `fmod` are exact),
-and they keep the results the C standard prescribes for signed zeros,
-infinities and NaNs. The double-precision transcendental functions (`sin`,
-`exp`, `log`, `pow` and the rest) are still imported from the C library.
+`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`,
+`tanh`, `asinh`, `acosh`, `atanh`, `exp`, `exp2`, `log`, `log2`, `log10`,
+`pow`, `cbrt`, `hypot` and `fmod`, and the `float` form of each, are
+routines the compiler writes into the program. Each function's mathematics
+is one double-precision routine, and its `float` form widens the operands,
+calls it and rounds once, so it gives the double result rounded to
+`float`; `sinf`, `cosf` and `tanf` alone reduce their argument in a
+narrower routine of their own, and round once from double precision too. The double results
+are within a few units in the last place of the exact value (`log`, `exp`
+and `cbrt` within about one, `pow` within about one where
+\|y log x\| is small and within about sixteen as it approaches the
+overflow threshold, since it carries the logarithm and the product in
+twice double precision; `fmodf` and `fmod` are exact), and they keep the
+results the C standard prescribes for signed zeros, infinities and NaNs.
+These routines are the ones `Ada.Numerics.Generic_Elementary_Functions`
+computes with ([F.7](#f7-the-legacy-library)).
 These names are reserved to the C library, so an import of one of them is
 the compiler's routine even where the program exports a function of that
 name itself.
@@ -20571,6 +26753,813 @@ input is dropped.
 
 On macOS, and on Linux and Windows for other processors, every program is
 linked against the C library.
+
+Linux on 32-bit processors is reached by cross-compilation, with
+`--target=i686-linux-musl` (`i386` is the same processor; the baseline is a
+Pentium Pro with SSE2), `armv7-linux-musleabihf` (ARMv7 with VFPv3 and
+NEON, floating point in its registers), `riscv32-linux-musl` (RV32GC,
+the ILP32D convention), `mips-linux-musl` and `mipsel-linux-musl`
+(MIPS32r2, the O32 convention, hard float) or `powerpc-linux-musl` (the
+32-bit System V convention, hard float), or the same triples with `gnu`,
+`gnueabihf` for the GNU C library; `zig cc` links them. The width of a
+pointer is a fact of the processor and its ABI: SYSTEM.ADDRESS, an access value and
+SYSTEM.WORD_SIZE are 32 bits, a pointer to an unconstrained array is two
+words, INTERFACES.C.SIZE_T and PTRDIFF_T follow the word, LONG follows it
+on Linux (SYSTEM.C_LONG_BITS), and a 64-bit integer or floating-point
+component of a Convention C record is aligned as the processor's C
+compiler aligns it (to 4 bytes on i686, to 8 elsewhere). A record passed
+to C by value follows each processor's convention: on the stack on i686,
+MIPS and (by reference to a copy) PowerPC, in core registers or VFP
+registers on ARMv7 (in core registers alone with soft float), in integer
+and floating registers on RISC-V, and on n32 and x32 as n64 and x86-64
+pass it. The
+runtime's own records keep a slot of 8 bytes for every pointer on every
+processor, so their layout does not move with the word. The runtime calls
+the kernel directly, as on x86-64, through the calls a 32-bit kernel
+offers that survive 2038 (`clock_gettime64`, `clock_nanosleep_time64`,
+`futex_time64`, `statx`), with `mmap2` and `_llseek`. A file position is
+a 64-bit count, so TEXT_IO, SEQUENTIAL_IO, DIRECT_IO and STREAM_IO reach
+past 2 GB on 32-bit targets too; where the runtime's files are a C
+library's streams, the position goes through that library's 64-bit calls
+(`ftello` and `fseeko` on WASI), except for a bare-metal or INTEGRITY C
+library, whose `ftell` and `fseek` take its `long`. Exceptions propagate
+through the DWARF unwinder on i686, x32, RISC-V, MIPS and PowerPC, and
+through the ARM exception-index tables on ARM, whose personality routine
+hands each frame's call-site table to `__gcc_personality_v0`. The routines LLVM calls by name for what
+a processor cannot do in one instruction belong to the runtime, on every
+target: 128-bit products, quotients, shifts and conversions (`__multi3`,
+`__divti3`, `__floattidf` and their kin); on a 32-bit processor the 64-bit
+quotients and conversions (`__divdi3` and its kin, and on ARM
+`__aeabi_ldivmod` and its kin); and the atomic operations wider than the
+processor's (`__atomic_fetch_add_8` and its kin on RISC-V 32, MIPS and
+PowerPC), each of which takes one of a stripe of the runtime's lock
+words, picked by the object's address, and waits for it as the runtime
+waits for its own locks: spinning briefly, then sleeping until the
+holder releases it. A program keeps only the routines its processor's
+code generator can call: x86-64 multiplies and shifts 128-bit integers in
+line, so it keeps the quotients and conversions alone. Each is defined
+weakly under the name LLVM calls,
+so a C runtime that defines it too still links and the runtime's is the
+one used: no program needs `libatomic`, and a GNU toolchain, whose
+`libgcc` has no 128-bit routines for a 32-bit processor, links what `zig
+cc` links. The compiler itself runs on a 64-bit host.
+
+Linux on SPARC V9 is reached by cross-compilation with
+`--target=sparc64-linux-gnu` (`sparcv9` is the same processor): 64 bits,
+big-endian, with the register windows and the stack bias of 2047 that
+the V9 convention gives every frame. The runtime calls the kernel
+directly, as elsewhere on Linux, through `ta 0x6d`; the kernel flags a
+failure in the carry and the call turns it into the negated error code
+the runtime reads on every processor, and SPARC's own open flags and
+terminal query take the place of the common ones. A record passed to C by
+value travels in the registers of the 8-byte slots it covers when it is
+16 bytes or less, and is returned in them when it is 32 bytes or less: a
+slot holding only floating-point components in a floating-point register
+pair, a slot holding only integers in an integer register, and a slot a
+`float` shares with an integer in halves, each half in a register of its
+kind. A larger record is passed by reference to a copy and returned
+through a hidden pointer. Exceptions propagate through the DWARF unwinder
+of the GNU toolchain's `libgcc`. The program is linked by the GNU cross
+driver `sparc64-linux-gnu-gcc` against the GNU C library; `-largs -static`
+makes it static, which `qemu-sparc64` runs without a system root. `zig
+cc` cannot link it, because the `ld.lld` it links with has no SPARC
+relocations for thread-local storage.
+
+Three of these targets are ABI variants of a processor the compiler also
+drives at its full width, chosen by the end of the triple's environment
+word. `x86_64-linux-muslx32` (or `gnux32`) is x32: x86-64 instructions
+with 32-bit pointers, the x86-64 C convention, and the x86-64 system
+calls numbered from 0x40000000, with x32's own `ioctl`; the kernel lays
+out its structures with 64-bit `long`s, and thread-local variables use the
+local-exec model, because `ld.lld` does not relax x32's initial-exec
+sequence. A kernel runs x32 programs only when it is built with
+`CONFIG_X86_X32_ABI`, and `qemu-user` has no x32 emulator.
+`mips64-linux-muslabin32` and `mips64el-linux-muslabin32` (or
+`gnuabin32`) are MIPS n32: MIPS64 instructions with 32-bit pointers, the
+n64 C convention, and n32's own system calls (6000 onward), each 64-bit
+value in one register. `arm-linux-musleabi` (or `gnueabi`, or `armv7`
+with either) is ARMv7 without hardware floating point: floating-point
+values pass in core registers and the compiler runtime's routines do the
+arithmetic. Everything else about them is as for the processor they vary.
+
+The Motorola 68000 family is reached with `--target=m68k-linux-gnu`.
+`zig cc` has no 68000 code generator, so the program is linked by the GNU
+cross toolchain, `m68k-linux-gnu-gcc` (Debian and Ubuntu package it as
+`gcc-m68k-linux-gnu`, with the C library as `libc6-dev-m68k-cross`), and
+the C convention is the System V one that GCC and the C library follow:
+every argument on the stack, a record passed by value copied there, a
+record result written where the address the caller leaves in `a1`
+points, a floating-point result in the 68881's `fp0`, an address result
+in `a0`. Every scalar wider than a byte is aligned to 2 bytes, in a
+Convention C record and in the compiler's own record layout alike, so a
+pointer or a 64-bit integer that follows a CHARACTER begins at its third
+byte. The runtime calls the kernel directly with `trap #0`, through the
+same calls that survive 2038 as on the other 32-bit processors. LLVM's
+68000 code generator is experimental, and the compiler routes around what
+it lacks: it reaches only 16 bits from the program counter, so the code
+is placed at absolute addresses, linked as a position-dependent
+executable (`-no-pie`), and its thread-local variables are local-exec,
+each reached through an address computed apart from its uses; its
+compare-and-swap instruction loses its displacement, so the baseline is
+the 68010 and every atomic operation is a call, to `libgcc`'s `__sync`
+routines up to 32 bits and to the runtime's own beyond; it generates no
+68881 instructions, so floating-point arithmetic is `libgcc`'s, as are
+32-bit multiplication and division (the 64-bit ones are the runtime's). What
+cannot be routed around: LLVM 18 to 20 write the frame description
+of every function wrongly, so an exception cannot propagate; they read a
+comparison's result as 1 where the 68000 sets all eight bits, and may
+copy a register between a comparison and the branch that reads it, which
+clears the carry the branch tests, so a program whose control flow
+depends on such a comparison (overflow checks, unsigned comparisons,
+compare-and-swap loops, so tasking) may take the wrong branch. Until LLVM
+corrects these, a 68000 program is limited to straight-line work and
+calls to C (`repro/an_m68k_linux_program_cross_compiles_and_runs`).
+
+On FreeBSD every program is linked against the C library too, and the
+runtime reaches the kernel only through it: TEXT_IO's buffered files read
+and write through `read`, `write` and `open`, the tasking runtime's waits
+sleep on their word with `_umtx_op`, a delay sleeps to its deadline on the
+monotonic clock in `clock_nanosleep` with `TIMER_ABSTIME`, a task's stack
+size comes from
+`pthread_attr_get_np`, the processor count and the memory size come from
+`sysconf`, and a program finds its own directory with `elf_aux_info`. The
+unwinder that propagates exceptions is the system's `libgcc_s`. A program
+is built for FreeBSD on FreeBSD itself, with `cc`, or from another system
+with `--target=x86_64-unknown-freebsd` or `aarch64-unknown-freebsd`, which
+links with `zig cc`.
+
+QNX Neutrino is reached only by cross-compilation: `--target=x86_64-pc-nto-qnx710`
+or `aarch64-unknown-nto-qnx710` for the SDP 7.1, `x86_64-pc-nto-qnx800` or
+`aarch64-unknown-qnx` for the SDP 8.0 (any triple whose system word begins
+`nto` or `qnx`). The code is generated for the bare ELF target of the
+processor, which is what LLVM makes of a system it does not know. The
+runtime reaches the kernel only through the C library, as on FreeBSD:
+TEXT_IO's buffered files read and write through `read`, `write` and `open`
+with QNX's own open flags, `errno` is read through `__get_errno_ptr`, the
+tasking runtime's waits sleep on one condition variable under its own
+mutex, a delay sleeps to its deadline in `clock_nanosleep` with QNX's
+`TIMER_ABSTIME`, a task is named with `pthread_setname_np`, the stack's size comes
+from `getrlimit`, the processor count and the memory size come from
+`sysconf`, and a program finds its own path with `_cmdname`. Thread-local
+storage is kept through `__emutls_get_address` rather than in ELF
+thread-local sections, and the unwinder that propagates exceptions is
+`libgcc_s`. The program is linked by the SDP's driver for the processor,
+`qcc -Vgcc_ntox86_64` or `qcc -Vgcc_ntoaarch64le` (or `q++` with the same
+variant), given `-lm -lgcc_s`; `CC` names another, and the SDP's
+`qnxsdp-env.sh` is what puts `qcc` on `PATH`.
+
+INTEGRITY is reached only by cross-compilation, `--target=aarch64-integrity`
+or `--target=powerpc64-integrity` (any triple whose system word begins
+`integrity`, such as `aarch64-ghs-integrity`), or a `.gpj` whose
+`primaryTarget` is `arm_integrity.tgt` or `ppc_integrity.tgt`
+([F.5](#f5-project-files--p)). The code is generated for the bare ELF
+target of the processor, which is what LLVM makes of a system it does not
+know: a 64-bit ELF object, big-endian with function descriptors (the ELFv1
+ABI) on PowerPC. The program is linked by the Green Hills driver of the
+processor, `ccarm` for AArch64 and `ccppc` for PowerPC (`CC` names another,
+such as the C++ driver `cxarm` when C++ objects are linked), given the
+object, `-o` and the program's name, `-lunwind -lclang_rt.builtins` (LLVM's
+unwinder and compiler-rt built for the target, which propagate exceptions
+through the program's DWARF frame tables), and the Green Hills flags of the
+command line in `--greenhills` mode (`-bsp=`, `-os_dir=`, `-cpu=`, `-lnk=`,
+`-map`, `-map=`) or the `-bsp`, `-os_dir` and `-cpu=` lines of the project.
+The program is one virtual AddressSpace; an `[INTEGRITY Application]` entry
+of the project, which binds AddressSpaces and the kernel into an image, is
+recorded and left to the Green Hills build. A project's C and C++ sources
+are compiled by the drivers `CC` and `CXX` name, `ccarm` and `cxarm` for
+AArch64, `ccppc` and `cxppc` for PowerPC.
+
+The runtime of an INTEGRITY program calls the kernel of INTEGRITY and the
+ANSI C library, never a POSIX thread or a system call of another system:
+
+| The runtime's need | INTEGRITY's kernel calls |
+|---|---|
+| a task | `CommonCreateTaskWithArgument` at the priority `GetPriorityAndWeight` gives its creator (`CurrentTask`), named as the task is, on a stack of its `STORAGE_SIZE` or 1 MiB, then `RunTask` |
+| a task's end | `SynchronousReceive` on the Task, which returns when it exits, then `CommonCloseTask` |
+| the runtime lock | a word counting its holder and its waiters; a waiter sleeps in `WaitForSemaphore` on one semaphore only while the lock is held, and the release hands it over with `ReleaseSemaphore` |
+| a parked task | each task parks in `WaitForSemaphore` on a semaphore of its own (`CreateSemaphore`, closed with `CloseSemaphore` when it is joined); a wake releases every parked task's semaphore, and a wait with a deadline sleeps in steps of at most 1 ms instead |
+| the clock | `GetClockTime` of `HighestResStandardClock`: seconds and a 32-bit binary fraction |
+| a delay | an alarm (`SetClockAlarm`) on the task's own virtual clock (`CreateVirtualClock`, `CloseClock`), received with `SynchronousReceive`; a task with no such clock calls `Yield` until the time has come |
+| the stack's size | `GetTaskStackLimits` of `CurrentTask` |
+
+TEXT_IO and the file forms of input-output use the C library's streams
+(`fopen`, `fwrite`, … and `stdin`, `stdout`, `stderr`), and the heap is
+`malloc`. CALENDAR's clock is `HighestResStandardClock`, whose epoch is
+the one the system gives it. Thread-local storage is the ELF kind each
+Task carries, and exceptions follow the Itanium unwinder interface over
+the DWARF frame tables of the object.
+
+WebAssembly under WASI (preview 1) is reached by cross-compilation, with
+`--target=wasm32-wasi` (any triple whose system word begins `wasi`, such as
+`wasm32-wasip1` or `wasm32-unknown-wasi`). The code is generated by LLVM's
+WebAssembly target with its exception-handling instructions
+(`+exception-handling`, with `-wasm-enable-eh` handed to the code
+generator), at fixed addresses rather than position-independent, since
+WASI links one module. A pointer is 32 bits, so SYSTEM.ADDRESS, an access
+value, INTERFACES.C.SIZE_T and LONG follow the word as on the 32-bit Linux
+targets. The program's entry is spelled `__main_argc_argv`, the name the
+WASI C library's start code calls for a `main` that takes its arguments. A
+record passed to C by value follows clang's WebAssembly convention: a
+record of one scalar component is passed and returned as that component,
+any other is passed by a pointer to a copy and returned through memory the
+caller provides, and an integer narrower than a word is widened by its
+sign, or as unsigned. The program is linked by `zig cc -target wasm32-wasi`
+against the WASI C library zig carries, given `-lm` and a stack of 8 MiB
+(`-Wl,-z,stack-size=8388608`), into `<name>.wasm`; `clang
+--target=wasm32-unknown-wasi`, which needs a WASI sysroot of its own, is
+tried next, and `CC` names another. The result runs under a WASI preview 1
+runtime that carries WebAssembly's exception handling, such as node's
+`node:wasi`.
+
+TEXT_IO and the file forms of input-output use the C library's streams,
+which reach a name through the directories the runtime preopens for the
+program (node's `preopens`). WASI has no temporary directory and no
+`tmpfile`, so a temporary file is a fresh name in the current directory,
+`ta-` and sixteen hexadecimal digits of the monotonic clock, created
+exclusively and removed at once. CALENDAR reads WASI's realtime clock and
+`Ada.Real_Time` its monotonic clock, both through `clock_time_get`, and a
+delay sleeps in `poll_oneoff` on a relative deadline; the runtime imports
+both calls straight from `wasi_snapshot_preview1`. Thread-local storage is
+ordinary memory, there being one thread.
+
+Exceptions are WebAssembly's own and no table is unwound: a raise records
+the exception and throws the C++ tag (`__cpp_exception`, the one tag
+LLVM's WebAssembly back end throws), and each frame with a handler catches
+that tag in a catch pad and chooses its handler from the recorded
+exception, as on every target. A throw that nothing catches traps without
+telling the program, so the program's entry catches what every handler let
+through, reports it as unhandled and exits with status 1. An exception of
+another tag, such as the one a runtime may throw to carry out `proc_exit`,
+passes through every handler.
+
+WASI preview 1 runs a program on a single thread, and the runtime does not
+pretend otherwise: the system imposes `Max_Tasks => 0` and
+`Max_Asynchronous_Select_Nesting => 0` on every program compiled for it,
+as if each unit began with that `pragma Restrictions`, so a task creation
+(a single task, an object or component of a task type, an allocator of
+one) and an asynchronous select, whose trigger is a task of its own, are
+errors for this target alone: `a task creation violates restriction
+MAX_TASKS => 0, which the wasi system imposes since it runs a program on a
+single thread`. Protected objects, delay statements and timed calls of
+protected entries remain, and the runtime lock is a spin word nothing
+contends. `wasm64-wasi` is the same target with 64-bit pointers, the
+memory64 proposal: the compiler generates its code, but WASI preview 1 and
+its C library are 32-bit, so nothing links it yet.
+
+Bare metal ([F.4](#f4-bare-metal)) is reached by cross-compilation, with a
+triple whose system word is `none` or `elf` (`--target=aarch64-none-elf`,
+`riscv64-unknown-elf`, `x86_64-unknown-none`, and so on for every
+processor), or with `--freestanding` for the processor chosen so far. A
+program is linked into the image the command line describes: with a
+linker script and the image's objects given after `-largs` or by a
+project's `Linker` package, the linker `LD` names or else
+`ld.lld -static -nostdlib --eh-frame-hdr` (or `clang -fuse-ld=lld` for the
+triple) makes a static ELF executable; with none of them, the build stops at one
+relocatable object, the program and the part of the runtime it uses, for
+the image's own link to finish.
+
+#### Supported targets
+
+The table that opens `.github/targets.sh` in the source tree is the one statement
+of what is supported: every package of the compiler that is built, and
+every system and architecture the compiler generates code for, each with
+the way it is built and the way it is proved -- every suite run on the
+shipped binary, a program run under emulation, a program linked through the
+vendor's driver or a stand-in for it, or built and not run. A release's
+notes carry the whole table. The systems and the architectures of each:
+
+| System | `--target` system | Architectures |
+| --- | --- | --- |
+| Linux | `linux` | x86_64, aarch64, i686, armv7, riscv32, powerpc, mips, mipsel, riscv64, powerpc64, powerpc64le, mips64, mips64el, sparc64, m68k |
+| macOS | `darwin` | aarch64, x86_64 |
+| FreeBSD | `freebsd` | x86_64, aarch64, riscv64, powerpc64, powerpc64le |
+| Windows (MinGW) | `windows` | x86_64, aarch64 |
+| Windows (MSVC) | `msvc` | x86_64, aarch64 |
+| VxWorks | `vxworks` | x86_64, aarch64, powerpc64, i686, armv7, powerpc, riscv64 |
+| INTEGRITY | `integrity` | aarch64, powerpc64 |
+| QNX Neutrino | `nto` | x86_64, aarch64 |
+| bare metal | `none` | x86_64, aarch64, riscv64, i686, armv7, riscv32, powerpc64, powerpc64le, powerpc, mips64, mips64el, mips, mipsel, sparc64, m68k |
+| WASI | `wasi` | wasm32, wasm64 |
+
+This table is the file's, and a reproducer
+(`repro/the_targets_table_names_what_the_compiler_builds_for`) fails when
+the two disagree, when the compiler refuses a triple of the file, or when
+the compiler has a system or an architecture the file does not name.
+
+### F.10 Compiler options
+
+The compiler is the one program `ta`. Its command line is
+
+```
+ta [options] <input.ada ...> [-o <output>]
+ta [options] -P <project.gpr|.gpj> [-X NAME=VALUE]... [main] [-n]
+ta --bind <library-dir> <main-unit>
+ta --lsp | --dap | --debug <program> [arguments...]
+```
+
+Given source files, it compiles every unit in them, binds and links a
+main program, and leaves an executable; nothing else is left behind
+unless an option asks for it. A source file may hold any number of
+compilation units.
+
+**The language.**
+
+| Option | Effect |
+|---|---|
+| (none) | the default mode: every construct of this manual, with the relaxations of [1.1.2](#112-relaxations-of-the-default-mode) |
+| `-ada83` | the original mode: ANSI/MIL-STD-1815A alone; every later construct is an error |
+| `-ada22` | the strict mode: ISO/IEC 8652:2023 held as written; each relaxation is an error |
+
+**Code generation.**
+
+| Option | Effect |
+|---|---|
+| `-O0`, `-O1`, `-O2`, `-O3`, `-Os` | the optimization level, for the pass pipeline and for code generation; the default is `-O2` |
+| `--llvm-pass-pipeline=<passes>` | replaces the pipeline of the `-O` level by the given pass string |
+| `--ir` | writes the intermediate representation as text instead of an executable: `-o` names the file, standard output is used without it, and several inputs are compiled in parallel, one file each. The library file of each unit is written beside it (see [F.11](#f11-library-files)) |
+| `--emit-llvm` | also writes the optimized intermediate representation beside the executable, as `<output>.ll` |
+| `--target=<triple>` | compiles and links for the architecture and system the triple names instead of those of the host; a triple whose system is `none` or `elf` is bare metal ([F.4](#f4-bare-metal)) |
+| `--freestanding` | bare metal for the processor chosen so far |
+| `-g` | emits debugging information, and compiles at `-O0` unless a level is given |
+| `-ggdb` | as `-g`, with each unit marked for the Ada mode of gdb |
+| `--entry-point=<name>` | names the entry point of the program `<name>` instead of `main`, for a program that a foreign main starts |
+| `--trace-emit` | annotates each emitted line with the place in the compiler that produced it |
+
+**Checks and assertions.**
+
+| Option | Effect |
+|---|---|
+| `--suppress=<check>[,<check>...]` | omits the named checks in every unit, as pragma SUPPRESS would |
+| `--suppress=all`, `-p` | omits every check |
+| `--ignore-assertions` | starts every unit with the assertion policy `Ignore` (see [6.8](#68-preconditions-and-postconditions)) |
+
+**Warnings.** Every class of warning is enabled by default.
+
+| Option | Effect |
+|---|---|
+| `-w` | disables every warning |
+| `-W<class>`, `-Wno-<class>` | enables or disables one class: `unused-variable`, `unused-but-set-variable`, `unused-parameter`, `unused-with`, `unreachable-code`, `unaccepted-entry`, `dead-store`, `constraint-error`, `read-before-assignment`, `redundant-with`, `pragma-ignored`, `unrecognized-pragma`, `runtime-override`, `line-ending`, `deprecated-aspect`, `project-recorded` |
+
+**Sources and units.**
+
+| Option | Effect |
+|---|---|
+| `-I <dir>` | adds a directory to those searched for the source of a unit a with clause names |
+| `-o <file>` | names the executable, or the output of `--ir` |
+| `--partition <name>=<main>[:<unit>,...][@<triple>]` | builds the program as partitions, one option for each: `<main>` is the partition's main subprogram, which may be left out, each `<unit>` a remote call interface or shared passive unit assigned to it, and `<triple>` the target the partition is built for where that is not the command's; a project file states the same map ([F.5](#f5-project-files--p)); the executables are `<file>.<name>`, the name in lower case (see [10.5](#105-elaboration-of-library-units)) |
+| `--only-partition <name>` | of the partitions named, builds this one; the option may be repeated |
+| `--unit-index=<n>` | compiles only the n-th compilation unit of the first input file |
+| `--unit-map=<file>` | reads lines of the form `<unit>%s <path>` or `<unit>%b <path>`, each naming the file that holds the specification or the body of a unit |
+| `--elaboration-order` | prints the elaboration order of the main program, one unit to a line (see [10.5](#105-elaboration-of-library-units)) |
+| `--elaborated-by-library=<dir>`, `--elaborated-by-main=<dir>` | state, for the units whose library files are in the directory, whether a library elaborates them itself or the main program does; a project build passes them ([F.5](#f5-project-files--p)) |
+
+**Projects** ([F.5](#f5-project-files--p)).
+
+| Option | Effect |
+|---|---|
+| `-P <project>` | builds a `.gpr` or `.gpj` project |
+| `-X NAME=VALUE` | sets a scenario variable |
+| `-aP <dir>` | adds a directory searched for imported projects |
+| `-n` | prints the build plan and stops; `--plan-json` prints it as one JSON object |
+| `-c` | compiles only: no bind and no link |
+| `-f` | treats every source as out of date |
+| `--subdirs=<name>` | builds into `<name>` under each object and executable directory |
+| `--externals` | lists the scenario variables the project tree declares, as JSON |
+| `--progress` | prints a line before each compile of a build |
+| `--project-stdin` | reads the text of the project file from standard input |
+
+**Other compilers' options** ([F.6](#f6-dialect-compatibility---gnat---greenhills)):
+`--gnat` and `--greenhills`.
+
+**Other modes.** Each of these replaces compilation.
+
+| Option | Effect |
+|---|---|
+| `--bind <library-dir> <main-unit>` | binds a program from library files: checks the closure of units and the elaboration order and writes the binder module ([F.9](#f9-how-a-program-is-linked)) |
+| `--lsp` | serves the Language Server Protocol on standard input and output |
+| `--dap` | serves the Debug Adapter Protocol on standard input and output |
+| `--debug <program> [arguments...]` | debugs a compiled program at the terminal |
+| `--analyse`, `--symbols`, `--tokens`, `--mains` `<file> <dir>` | answer, as JSON, the diagnostics of a file, its outline, its semantic tokens, and the subprograms in it that can be main programs |
+| `--define`, `--describe`, `--signature`, `--complete` `<file> <dir> <name>` | answer, as JSON, where a name is declared, its declaration, the parameters of a subprogram, and the completions of a prefix |
+| `--dump-tree`, `--dump-rep`, `--dump-ownership` `<file> <dir>` | print the resolved syntax tree; the sizes, alignments, record layouts and enumeration codes; and the ownership of allocated objects ([4.8](#48-allocators)) |
+| `--dump-dwarf`, `--verify-dwarf` `<program>` | print and check the debugging information of an executable |
+| `--project-schema` | prints, as JSON, every project package, attribute, built-in function and `.gpj` option the compiler knows |
+| `-h`, `--help`; `--version` | print the usage, and the version |
+
+Three environment variables say where the compiler finds what it does
+not carry, beside the ones [F.9](#f9-how-a-program-is-linked) names for
+the link:
+
+| Variable | Effect |
+|---|---|
+| `TURBOADA_INCLUDE` | directories, separated as the host separates `PATH`, that the language server and the analysis modes search for the units a file names, after the file's own directory and the current one |
+| `TURBOADA_LLDB_DAP` | the debug adapter `--dap` and `--debug` drive, by name or path, in place of the newest one found on `PATH` and in the usual LLVM folders |
+| `TURBOADA_LLVM_LIB` | the LLVM library the compiler loads to write machine code, by path, in place of the one beside the compiler or on the loader's path |
+
+### F.11 Library files
+
+The program library of section [10.4](#104-the-program-library) is a set
+of *library files*, one for each compilation that keeps its output. A
+compilation by one command, from sources to an executable, reads and
+writes none: every unit of the program is compiled from its source. A
+library file is written by `--ir -o <name>.ll`, beside the output and
+named `<name>.ali`, and by a project build, in the object directory of
+the project. It is a text file, one fact to a line, and a later
+compilation, the binding step and the editor read it in place of the
+source of the unit.
+
+A compilation that reports an error writes no code, and the library file
+it writes records the compilation units that were found legal and no
+others: a unit whose own resolution and legality check told no error,
+and which names in its context clause, descends from, completes or is a
+subunit of no unit of the same compilation that did. The diagnostics are
+those the compilation would give in any case — the illegal unit is
+refused exactly as before, and the compilation fails — and no unit at
+all is recorded when the errors belong to no one unit (a unit compiled
+before a library unit its context clause names, say) or when a source
+file could not be read to its end. A library file written this way
+serves a later compilation, which may name the units it records and
+takes their code from their source, as it does for any unit whose code
+has not been compiled already.
+
+The lines a user is likely to meet are these.
+
+| Line | Records |
+|---|---|
+| `V "..."` | the version of the library file format |
+| `T "..."` | the compiler and the target the unit was compiled for |
+| `P ...` | how it was compiled; `DB` marks a unit compiled with debugging information |
+| `RN`, `RS`, `RV` | the restrictions of pragma RESTRICTIONS in force, and the restricted constructs the unit uses |
+| `U name%s` or `U name%b` | a compilation unit: its specification (`%s`) or body (`%b`), its source file, the checksum of the source, the position of the unit in the file, and marks such as `PK` (package), `SU` (subprogram), `GE` (generic), `SB` (subunit), `PU` (pure), `PR` (preelaborated), `RB` (requires a body), `EB` (elaborates its body at once) |
+| `W name%s`, `Y name%s` | a unit named in a with clause, and one named in a limited with clause |
+| `EL name` | a unit whose elaboration this compilation provides |
+| `D "file" ...` | a source file the compilation read, with its checksum |
+| `X ...` | a declaration the unit makes visible to others: its kind, name, line, type and external name, and for a subprogram its profile |
+| `XR`, `XC`, `XA`, `XB` | the layout of a visible record type and of each component, and of an array type and its bounds |
+| `TT`, `TS`, `TD` | for tagged types: the types whose descriptors the unit declares, the operations it calls by dispatching, and what it demands of the descriptors of a class ([3.10.7](#3107-representation-of-tagged-types)) |
+| `TL name TAG` or `TL name NO_TAG` | the layout the unit used for a tagged type that other units can see |
+| `SF`, `FS`, `F` | facts about subprograms that the code of other units relies on |
+
+A library file is used only if it is current. The checksums of the `D`
+lines are compared with the sources, and a unit compiled before one it
+depends on was last compiled is *obsolete*. The diagnostics are:
+
+- "library unit 'X' is obsolete: a unit its declaration depends on has
+  been recompiled since, so it must be recompiled before a compilation
+  unit may name it", at a with clause;
+
+- "parent unit 'X' of this subunit is obsolete: it must be recompiled
+  before its subunits are";
+
+- "unit 'X' is obsolete: the body of 'Y' was recompiled after it, and
+  its code was emitted against what that body promised", when the code
+  of X relied on a fact about the body of Y that the new body may not
+  keep;
+
+- "library file '...' for unit 'X' is version "...", expected "..."",
+  for a file written by another version of the compiler, and "cannot be
+  read" for a damaged one; each is cured by compiling the unit again;
+
+- at the binding step, two units that "were compiled with different
+  layouts of the type 'T'", when one was compiled where the tag of T was
+  needed and the other where it was not.
+
+A program whose units are compiled separately is built in three steps:
+each unit with `--ir`, in an order consistent with section
+[10.3](#103-order-of-compilation); the binding step, `ta --bind <dir>
+<main>`; and the link, by naming the `.ll` files on the command line of a
+last compilation. A project build ([F.5](#f5-project-files--p)) performs
+the three.
+
+### F.12 The specialized needs annexes
+
+ISO/IEC 8652:2023 defines, beside the core language, annexes that an
+implementation may provide. This section says, in one place, what this
+implementation provides of each. The library units named here are found
+as section [F.7](#f7-the-legacy-library) describes.
+
+**Systems programming (Annex C).** Provided: machine code insertions
+(`System.Machine_Code`, see [13.8](#138-machine-code-insertions));
+interrupt handlers, by `pragma Attach_Handler` and `pragma
+Interrupt_Handler` on a protected procedure, with `Ada.Interrupts` and
+`Ada.Interrupts.Names` (an interrupt is a signal of the operating
+system, delivered to the handler by a task of the run-time system, so a
+handler executes as a protected action and not at interrupt level; on
+bare metal the image supplies the delivery, see [F.4](#f4-bare-metal));
+the pragmas `Atomic`, `Volatile`, `Atomic_Components` and
+`Volatile_Components` ([9.11](#911-shared-variables));
+`Ada.Task_Identification`, `Ada.Task_Attributes` and
+`Ada.Task_Termination`; the attributes `'Identity` and `'Caller`; and
+`System.Storage_Elements` and `System.Address_To_Access_Conversions`.
+`pragma Discard_Names` is accepted for a nonderived enumeration type, a
+tagged type or an exception declared in the same region; the names are
+kept all the same, which the annex allows.
+
+**Real-time systems (Annex D).** Provided as follows.
+
+- *Priorities* ([9.8](#98-priorities)): `System.Any_Priority` is 0 ..
+  31, `System.Priority` 0 .. 30 and `System.Interrupt_Priority` 31. A
+  task inherits the priority of a task that waits on it in a rendezvous
+  or on a protected object it holds, and `Ada.Dynamic_Priorities`
+  changes a base priority.
+
+- *Dispatching.* A program that names no policy and no profile runs
+  each task as a thread of the operating system, on every processor
+  available, and priorities do not order them. A program that contains
+  `pragma Task_Dispatching_Policy` or `pragma Profile`, in any of its
+  units, is dispatched by the run-time system on one processor: the
+  task that executes is always one of the highest priority among those
+  ready, and within a priority tasks are served in the order they became
+  ready. The policies `FIFO_Within_Priorities` and
+  `Non_Preemptive_FIFO_Within_Priorities` are implemented.
+  `Round_Robin_Within_Priorities` and `EDF_Across_Priorities` are
+  accepted, by `pragma Task_Dispatching_Policy` and `pragma
+  Priority_Specific_Dispatching`, and are dispatched as
+  `FIFO_Within_Priorities`. A task is preempted where it calls the
+  run-time system — at a delay, an entry call, an accept, a protected
+  action, the creation or termination of a task — and not in the middle
+  of a computation that makes no such call.
+
+- *Locking.* `pragma Locking_Policy (Ceiling_Locking)`: a protected
+  action executes at the ceiling priority of its object, and
+  PROGRAM_ERROR is raised by a call from a task whose priority is above
+  the ceiling.
+
+- *Queuing.* `pragma Queuing_Policy (FIFO_Queuing)`, the default, and
+  `Priority_Queuing`, under which the callers of an entry are served by
+  priority and the alternatives of a selective wait likewise.
+
+- *Blocking.* Under `pragma Detect_Blocking`, and under `-ada22` whether
+  that pragma is given or not, a potentially blocking operation within a
+  protected action raises PROGRAM_ERROR. The default mode and `-ada83`
+  reject such an operation where it is written instead (see
+  [9.11](#911-shared-variables)).
+
+- *Profiles.* `pragma Profile (Ravenscar)` and `pragma Profile
+  (Jorvik)`, with the restrictions that
+  [F.1](#f1-implementation-dependent-pragmas) lists.
+
+- *Time.* `Ada.Real_Time`, a monotonic clock, with `delay until` on its
+  `Time`; `Ada.Real_Time.Timing_Events`, whose handlers are protected
+  procedures called when their time comes.
+
+- *Processors.* `System.Multiprocessors` gives the number of
+  processors.
+
+- *Control.* `Ada.Synchronous_Task_Control`,
+  `Ada.Asynchronous_Task_Control` and `Ada.Dispatching`.
+
+Not provided: `Ada.Execution_Time` and its children, the group budgets,
+`Ada.Synchronous_Barriers`, `System.Multiprocessors.Dispatching_Domains`
+and the pragmas `CPU` and `Dispatching_Domain`, `Relative_Deadline`.
+
+**Distributed systems (Annex E).** Provided for the partitions of one
+program that run on one node. Partitions meet where the system has
+files, symbolic links and local sockets, which is Linux, macOS and the
+BSD systems; on every other target a program is built and runs as
+before, and each of its partitions is alone.
+
+- *Categorization of library units* (E.2). The pragmas `Shared_Passive`,
+  `Remote_Types`, `Remote_Call_Interface`, `All_Calls_Remote` and
+  `Asynchronous` are accepted outside `-ada83`; the restrictions each
+  category places on what a unit may declare and on what it may depend
+  on are enforced, and so are the rules E.2.2 gives for the use of a
+  remote access type.
+  [10.5](#105-elaboration-of-library-units) states them.
+
+- *Partitions* (E.1). A program is divided into active partitions by
+  the `--partition` options that build it, each partition an executable
+  of its own ([10.5](#105-elaboration-of-library-units)); whoever runs
+  the program starts them, in any order. `E'Partition_ID` yields the
+  number of the partition in which the library-level declaration `E`
+  was elaborated, 1, 2 and so on in the order the partitions are named,
+  and 0 in a program without partitions; the prefix must not denote a
+  declaration of or within a declared-pure unit, of which every
+  partition elaborates its own copy. There is no passive partition: a
+  shared passive unit is assigned to an active one, and its storage
+  belongs to none.
+
+- *Shared passive units* (E.2.1). The variables of a shared passive
+  unit are one block of storage for the unit. In a partitioned program
+  the block is a file of the meeting place described below, named after
+  the unit, which every partition that holds the unit maps when it has
+  elaborated it: the first to come writes the file from the values its
+  own elaboration gave the variables, and the others take what is
+  there. Each holds a lock on the file for as long as it lives, so the
+  file partitions that have ended left is written afresh by the next to
+  come, unless it was written from another version of the unit. A
+  reference to such a variable costs what a reference to any
+  library-level variable costs. A protected action on an object of a protected type
+  declared in a shared passive unit takes a lock that the partitions
+  share: a caller that finds it held gives the processor away and tries
+  again, since one partition cannot wake a task of another, and the
+  action does not run at the ceiling priority. A variable that cannot
+  be one copy is refused when the program is built as partitions;
+  [10.5](#105-elaboration-of-library-units) says which.
+
+- *Consistency* (E.3). `U'Version` and `U'Body_Version` yield strings
+  that identify the version of the declaration and of the body of the
+  library unit `U` a partition was built from. A partition leaves in
+  the meeting place what it says of each remote call interface or
+  shared passive unit it holds, and when it is elaborated it waits for
+  each partition one of those units is assigned to and compares.
+  PROGRAM_ERROR is raised in a partition that finds another saying
+  otherwise of a unit they share, and in that other one if it is still
+  being elaborated; a partition that meets the disagreement only later,
+  at its first call, gets `Communication_Error`. A shared passive unit
+  is compared when its storage is mapped, whether the partition names
+  `System.RPC` or not, and with the storage a partition that has ended
+  left as with one that is held: PROGRAM_ERROR is raised in the
+  partition that comes to storage of another version, and storage that
+  was left is removed then. One build of all the partitions is
+  consistent or is refused; the check during execution is for
+  partitions built one at a time.
+
+- *Remote calls* (E.4). A call is executed at most once: nothing is
+  sent twice. The caller is blocked until the results arrive; if it is
+  aborted first, or leaves the call by an asynchronous transfer of
+  control, the partition executing the call is told and aborts it. The
+  calls of several tasks are carried at once, and the called partition
+  executes each in a task of its own. An exception the called
+  subprogram propagates is raised again in the caller, the same
+  exception wherever the caller can name it. Parameters and results
+  travel by the stream attributes of their types, and in a program
+  built as partitions the predefined attributes write a scalar at its
+  stream size with the least significant byte first whatever the
+  machine, so partitions of two byte orders read each other; a program
+  without partitions writes a scalar as its machine holds it. The
+  calls provided are those of a subprogram of a remote call interface
+  unit, a package, a library subprogram or an instance, those through
+  a remote access-to-subprogram value, and the dispatching calls
+  through a remote access-to-class-wide value.
+
+- *Remote access values* (E.2.2, E.4). A value of a remote access type
+  passed from one partition to another, alone or inside a composite,
+  designates there what it designated where it was taken. A value of
+  a remote access-to-subprogram type travels as the unit and the
+  ordinal of its subprogram; a partition that holds such a type holds
+  the calling stubs of every remote call interface unit of the
+  program, so a value may name a unit the partition names nowhere. A
+  value of a remote access-to-class-wide type travels as the partition
+  that holds the object and the object's key in that partition's table
+  of the objects it has sent a reference to; in another partition it
+  designates one stub object, each of whose primitives is a remote
+  call to the partition the object is in, so a dispatching call
+  through the value is that call (E.4(5)). A call with two controlling
+  operands that are not of one partition raises `Constraint_Error`
+  (E.4(19)), and a class-wide operand or result whose tag identifies a
+  type declared outside a declared pure or shared passive unit and the
+  visible part of a remote types or remote call interface unit raises
+  `Program_Error` (E.4(18)). A primitive with a controlling result has
+  no stub, and a pragma `Asynchronous` that names a remote access type
+  does not make a call through it asynchronous. An object stays in the
+  table of sent objects until it is deallocated: in a program built as
+  partitions `Unchecked_Deallocation` of a limited tagged object takes
+  it out, and its slot is given to the next object sent. The key holds
+  the slot and the number of objects that had the slot before, so a
+  reference another partition still holds to an object that is gone
+  names nothing, and a call through it raises `Program_Error` in the
+  caller rather than reaching whatever has the storage now. The stub objects
+  of a partition, one for each object of another partition it was sent
+  a reference to, are never deallocated: a remote access value is an
+  ordinary access value, and nothing says when the last copy is gone.
+
+- *The partition communication subsystem* (E.5). `System.RPC` is an
+  ordinary child of SYSTEM, a library unit of
+  [F.7](#f7-the-legacy-library), declaring what the standard fixes and
+  nothing besides. The compiler does not recognize it: the code it
+  writes for a remote call names `Do_RPC`, `Do_APC` and
+  `Establish_RPC_Receiver` as any program would, and nothing else of
+  the unit. What a call needs besides the stream — its head, and an
+  exception written on one side and raised on the other — is in a unit
+  of the implementation's own, `System.Partition_Interface`, which
+  names nothing of `System.RPC`.
+
+  The body provided serves the partitions of one program on one node.
+  They meet in the directory `turboada-KEY` of the directory the
+  environment variable `TURBOADA_PARTITIONS` names, or else `TMPDIR`,
+  or else `/tmp`, KEY being the name of the program without its
+  directory. A partition `N` leaves there `N.versions`, which it holds
+  locked while it lives, and, once it has a receiver, `N.socket`, a
+  symbolic link to the socket it listens on; `U.passive` is the storage
+  of the shared passive unit `U`. A call is sent on a connection from
+  the calling partition to the called one and its results come back on
+  it. A partition that is not there yet is waited for, at elaboration
+  and at a call alike, for the number of seconds the environment
+  variable `TURBOADA_PARTITION_WAIT` gives, 10 if it gives none; after
+  that a call to it raises `Communication_Error`, as does a call to a
+  partition that has ended, a call whose partition ends before it
+  returns, and one whose receiver propagated an exception of its own.
+  A partition of such a program ignores the signal a write to a closed
+  connection raises. A program that names a task dispatching policy is
+  served like any other: a task of the subsystem gives the processor
+  away before it waits in the operating system. A partition that
+  serves holds nothing of a client that has gone: a connection that has
+  ended is deallocated with the task that read it when the next
+  connection is made, once no call it brought is still executing, and a
+  task that has waited a second for a call to execute leaves and is
+  deallocated when the next call is handed over. In a program without
+  partitions, and in a partition on a target where partitions cannot
+  meet, a call to the partition's own number reaches the receiver it
+  established and a call to any other raises `Communication_Error` at
+  once.
+
+  A program may supply the body itself, as E.5(27) expects. A `package
+  body System.RPC` compiled with the program, or found as
+  `system-rpc.adb` in a directory `-I` names, completes the declaration
+  above and is the body the program is built with; the body the library
+  provides is not read, and every remote call of the program goes
+  through the one supplied. [F.7](#f7-the-legacy-library) states the
+  rule in general, since it is the rule for every unit of a library
+  file, and says what SYSTEM itself does instead.
+
+Not provided: partitions on different nodes, which the body provided
+does not reach, though a body the program supplies may; and a place in
+a shared passive unit's storage for what an allocator makes.
+
+**Information systems (Annex F) and numerics (Annex G).** The library
+units of these annexes that are provided are listed in
+[F.7](#f7-the-legacy-library); the accuracy requirements of Annex G are
+not claimed beyond what section
+[4.5.7](#457-accuracy-of-operations-with-real-operands) states.
+
+**High integrity systems (Annex H).** Claimed, less two pragmas of H.3.
+The restrictions of H.4 are accepted by pragma RESTRICTIONS with the
+effect [F.1](#f1-implementation-dependent-pragmas) gives each.
+`pragma Normalize_Scalars` is a configuration pragma that gives every
+scalar object left without an initial value a value of its own choosing:
+the largest the object's representation holds where that lies above the
+subtype, the smallest where it lies below, and the subtype's lower bound
+otherwise, so `'Valid` answers FALSE wherever the representation admits
+a value the subtype does not. It reaches a stand-alone object, a record
+component, an array element, an allocated object, a library-level object
+and an unassigned scalar parameter of mode out; a floating point object
+keeps the value its storage held. Copying such a parameter back makes no
+range check, which is what the pragma asks for. `pragma Reviewable` and
+`pragma Inspection_Point` are not recognized: each is accepted and
+ignored with a warning, so naming an object at an inspection point
+neither keeps it in memory nor makes it readable there. The
+documentation H.3.1 and H.3.2 require is not written.
+
+**Interface to other languages (Annex B).** Provided: the pragmas and
+aspects `Import`, `Export` and `Convention` with the conventions of
+[F.1](#f1-implementation-dependent-pragmas); `Interfaces` and
+`Interfaces.C` with its children `Strings` and `Pointers`;
+`Interfaces.COBOL` and `Interfaces.Fortran`; `pragma Unchecked_Union`;
+and the convention `CPP` for tagged types
+([13.9](#139-interface-to-other-languages)). A subprogram of convention
+`Fortran` or `COBOL` takes every parameter by reference, an elementary
+one of mode `in` included (B.5(22), B.4(96)); an array type of
+convention `Fortran` with more than one dimension is stored first index
+fastest (B.5(27)), which is also the order a component iterator and the
+stream attributes take it in; `Interfaces.Fortran.Logical` is as wide as
+`Fortran_Integer`. A Fortran `CHARACTER` argument's hidden length is not
+passed.
+
+**Example of a program under a profile:**
+
+```ada
+pragma Profile (Ravenscar);
+with System;
+package Monitor is
+  protected Shared_Count with Priority => System.Priority'Last is
+    procedure Increment;
+    entry Wait_Nonzero (Value : out Natural);
+  private
+    Count : Natural := 0;
+    Ready : Boolean := False;
+  end Shared_Count;
+
+  task Ticker with Priority => 10;
+end Monitor;
+
+with Ada.Real_Time; use Ada.Real_Time;
+package body Monitor is
+  protected body Shared_Count is
+    procedure Increment is
+    begin
+      Count := Count + 1;
+      Ready := True;
+    end Increment;
+
+    entry Wait_Nonzero (Value : out Natural) when Ready is   --  a simple
+    begin                                                    --  barrier
+      Value := Count;
+      Ready := False;
+    end Wait_Nonzero;
+  end Shared_Count;
+
+  task body Ticker is
+    Next : Time := Clock;
+  begin
+    loop
+      Shared_Count.Increment;
+      Next := Next + Milliseconds (10);
+      delay until Next;                 --  no relative delay
+    end loop;
+  end Ticker;
+end Monitor;
+```
 
 ---
 
@@ -23738,6 +30727,10 @@ particular uses of the term. Every section number is a link.
   - as an operation of an integer type [3.5.5](#355-operations-of-discrete-types)
   - in a factor [4.4](#44-expressions)
 - **Absolute value operation** — [4.5.6](#456-highest-precedence-operators)
+- **Abstract subprogram** — [3.10.4](#3104-abstract-types-and-subprograms); [12.1.3](#1213-generic-formal-subprograms)
+  *see also: abstract type, dispatching call*
+- **Abstract type** — [3.10.4](#3104-abstract-types-and-subprograms); [12.1.2](#1212-generic-formal-types)
+  *see also: interface type, tagged type*
 - **Accept alternative (of a selective wait)** — [9.7.1](#971-selective-waits)
   - for an interrupt entry [13.5.1](#1351-interrupts)
 - **Accept statement** — [9.5](#95-entries-entry-calls-and-accept-statements); [9](#9-tasks), [D](#d-glossary)
@@ -23776,6 +30769,8 @@ particular uses of the term. Every section number is a link.
   - as a generic type definition [12.1](#121-generic-declarations)
 - **Access_check**
   *see: constraint_error, suppress*
+- **Accessibility check** — [3.8.3](#383-accessibility-checks); [3.10.2](#3102-class-wide-types), [11.7](#117-suppressing-checks)
+  *see also: access type*
 - **Accuracy**
   - of a numeric operation [4.5.7](#457-accuracy-of-operations-with-real-operands)
   - of a numeric operation of a universal type [4.10](#410-universal-expressions)
@@ -23804,6 +30799,10 @@ particular uses of the term. Every section number is a link.
   *see: generic actual subprogram*
 - **Actual type**
   *see: generic actual type*
+- **Ada.Finalization (predefined library package)** — [7.7](#77-controlled-types)
+  *see also: controlled type*
+- **Ada.Tags (predefined library package)** — [3.10.6](#3106-the-package-adatags)
+  *see also: tag*
 - **Adding operator**
   *see: binary adding operator, unary adding operator*
 - **Addition operation** — [4.5.3](#453-binary-adding-operators)
@@ -23857,6 +30856,7 @@ particular uses of the term. Every section number is a link.
   - character [2.1](#21-character-set)
   - delimiter [2.2](#22-lexical-elements-separators-and-delimiters)
 - **Ancestor library unit** — [10.2](#102-subunits-of-compilation-units)
+- **Ancestor part (of an extension aggregate)** — [4.3.3](#433-extension-aggregates)
 - **And operator**
   *see: logical operator*
 - **And then control form**
@@ -23913,6 +30913,9 @@ particular uses of the term. Every section number is a link.
 - **ASCII (american standard code for information interchange)** — [2.1](#21-character-set)
 - **ASCII (predefined library package)** — [3.5.2](#352-character-types); [2.6](#26-string-literals), [C](#c-predefined-language-environment)
   *see also: graphical symbol*
+- **Aspect specification** — [13.1](#131-representation-clauses); [6.8](#68-preconditions-and-postconditions), [7.4.5](#745-type-invariants), [3.3.2](#332-subtype-declarations)
+- **Assertion policy** — [6.8](#68-preconditions-and-postconditions); [7.4.5](#745-type-invariants), [F.10](#f10-compiler-options)
+- **Assertion_Error (predefined exception)** — [6.8](#68-preconditions-and-postconditions); [3.3.2](#332-subtype-declarations), [7.4.5](#745-type-invariants)
 - **Assignment compound delimiter** — [2.2](#22-lexical-elements-separators-and-delimiters); [5.2](#52-assignment-statement)
   - in an object declaration [3.2.1](#321-object-declarations)
 - **Assignment operation** — [5.2](#52-assignment-statement); [D](#d-glossary)
@@ -24111,6 +31114,7 @@ particular uses of the term. Every section number is a link.
   - in a replacement of a string literal [2.10](#210-allowable-replacements-of-characters)
 - **Catenation operator** — [4.5](#45-operators-and-expression-evaluation); [2.6](#26-string-literals), [3.6.3](#363-the-type-string), [4.5.3](#453-binary-adding-operators), [C](#c-predefined-language-environment)
   *see also: predefined operator*
+- **Ceiling priority** — [9.8](#98-priorities); [F.12](#f12-the-specialized-needs-annexes)
 - **Character** — [2.1](#21-character-set)
   *see also: ampersand, apostrophe, basic character, colon, divide, dot, equal, exclamation mark character, graphic character, greater than, hyphen, less than, minus, other special character, parenthesis, percent, period, plus, point character, pound sterling, quotation, semicolon, sharp, space, special character, star, underline, vertical bar*
   - in a lexical element [2](#2-lexical-elements), [2.2](#22-lexical-elements-separators-and-delimiters)
@@ -24145,6 +31149,9 @@ particular uses of the term. Every section number is a link.
 - **Class of type** — [3.3](#33-types-and-subtypes); [12.1.2](#1212-generic-formal-types)
   *see also: access type, composite type, private type, scalar type, task type*
   - of a derived type [3.4](#34-derived-types)
+- **Class-wide contract** — [6.8](#68-preconditions-and-postconditions)
+- **Class-wide type** — [3.10.2](#3102-class-wide-types); [4.5.2](#452-relational-operators-and-membership-tests), [4.6](#46-type-conversions), [5.2](#52-assignment-statement), [12.3.2](#1232-matching-rules-for-formal-private-types)
+  *see also: tagged type, dispatching call*
 - **Clause**
   *see: address clause, alignment clause, component clause, context clause, enumeration representation clause, length clause, record representation clause, representation clause, use clause, with clause*
 - **CLOCK (predefined function)** — [9.6](#96-delay-statements-duration-and-time)
@@ -24204,6 +31211,8 @@ particular uses of the term. Every section number is a link.
   *see: list pragma, page pragma*
 - **Compiler optimization**
   *see: optimization, optimize pragma*
+- **Compiler options** — [F.10](#f10-compiler-options)
+  *see also: language mode*
 - **Completed block statement** — [9.4](#94-task-dependence---termination-of-tasks)
 - **Completed subprogram** — [9.4](#94-task-dependence---termination-of-tasks)
 - **Completed task** — [9.4](#94-task-dependence---termination-of-tasks); [9.9](#99-task-and-entry-attributes)
@@ -24298,6 +31307,7 @@ particular uses of the term. Every section number is a link.
   - in a static expression [4.9](#49-static-expressions-and-static-subtypes)
   - renamed [8.5](#85-renaming-declarations)
   - that is a slice [4.1.2](#412-slices)
+- **Constant data (a static aggregate)** — [4.3](#43-aggregates)
 - **Constant declaration** — [3.2.1](#321-object-declarations)
   *see also: deferred constant declaration*
   - as a full declaration [7.4.3](#743-deferred-constants)
@@ -24370,6 +31380,11 @@ particular uses of the term. Every section number is a link.
 - **Control form**
   *see: short circuit control form*
 - **CONTROLLED (predefined pragma)** — [4.8](#48-allocators); [B](#b-predefined-language-pragmas)
+- **Controlled type** — [7.7](#77-controlled-types); [3.10.7](#3107-representation-of-tagged-types), [4.3.3](#433-extension-aggregates)
+  *see also: finalization, tagged type*
+- **Controlling operand** — [3.10.3](#3103-dispatching-operations)
+  *see also: dispatching call*
+- **Convention CPP** — [13.9](#139-interface-to-other-languages); [F.1](#f1-implementation-dependent-pragmas), [3.10.7](#3107-representation-of-tagged-types)
 - **Conversion operation** — [4.6](#46-type-conversions)
   *see also: explicit conversion, implicit conversion, numeric type, subtype conversion, type conversion, unchecked conversion*
   - applied to an undefined value [3.2.1](#321-object-declarations)
@@ -24480,6 +31495,8 @@ particular uses of the term. Every section number is a link.
   - for a record type object [3.7](#37-record-types); [3.2.1](#321-object-declarations)
 - **Default initialization (for an object)** — [3.2.1](#321-object-declarations), [3.3](#33-types-and-subtypes)
   *see also: default expression, default initial value, initial value*
+- **Default mode** — [1.1.1](#111-language-modes); [1.1.2](#112-relaxations-of-the-default-mode), [F.10](#f10-compiler-options)
+  *see also: language mode*
 - **Default mode (of a file)** — [14.2.1](#1421-file-management); [14.2.3](#1423-specification-of-the-package-sequential_io), [14.2.5](#1425-specification-of-the-package-direct_io), [14.3.10](#14310-specification-of-the-package-text_io)
 - **Default_aft (fiels length) of fixed_io or float_io** — [14.3.8](#1438-input-output-for-real-types); [14.3.10](#14310-specification-of-the-package-text_io)
 - **Default_base**
@@ -24651,6 +31668,10 @@ particular uses of the term. Every section number is a link.
   *see: constraint_error, suppress*
 - **Disjunction**
   *see: logical operator*
+- **Dispatching call** — [3.10.3](#3103-dispatching-operations); [4.1.3](#413-selected-components), [4.5.2](#452-relational-operators-and-membership-tests), [12.1.3](#1213-generic-formal-subprograms)
+  *see also: class-wide type, tag*
+- **Dispatching constructor** — [3.10.6](#3106-the-package-adatags); [12.1.3](#1213-generic-formal-subprograms)
+- **Dispatching policy (of tasks)** — [9.8](#98-priorities); [F.12](#f12-the-specialized-needs-annexes)
 - **Divide**
   - character [2.1](#21-character-set)
   - delimiter [2.2](#22-lexical-elements-separators-and-delimiters)
@@ -24682,6 +31703,7 @@ particular uses of the term. Every section number is a link.
 - **Elaboration** — [3.9](#39-declarative-parts); [3.1](#31-declarations), [3.3](#33-types-and-subtypes), [D](#d-glossary), [10.1](#101-compilation-units---library-units)
   *see also: exception raised during..., order of elaboration*
   - optimized [10.6](#106-program-optimization)
+- **Elaboration check** — [10.5](#105-elaboration-of-library-units); [3.9](#39-declarative-parts), [7.7](#77-controlled-types)
 - **Elaboration has no other effect** — [3.1](#31-declarations)
 - **Elaboration of**
   - an access type definition [3.8](#38-access-types)
@@ -24839,6 +31861,7 @@ particular uses of the term. Every section number is a link.
 - **Equal**
   - character [2.1](#21-character-set)
   - delimiter [2.2](#22-lexical-elements-separators-and-delimiters)
+- **Equality of tagged types** — [4.5.2](#452-relational-operators-and-membership-tests)
 - **Equality operator** — [4.5](#45-operators-and-expression-evaluation); [4.5.2](#452-relational-operators-and-membership-tests)
   *see also: limited type, relational operator*
   - explicitly declared [4.5.2](#452-relational-operators-and-membership-tests), [6.7](#67-overloading-of-operators); [7.4.4](#744-limited-types)
@@ -25022,6 +32045,8 @@ particular uses of the term. Every section number is a link.
   - specifying the value of an index [4.1.1](#411-indexed-components)
   - with a boolean result [4.5.1](#451-logical-operators-and-short-circuit-control-forms), [4.5.2](#452-relational-operators-and-membership-tests), [4.5.6](#456-highest-precedence-operators)
 - **Extended_digit in a based literal** — [2.4.2](#242-based-literals)
+- **Extension aggregate** — [4.3.3](#433-extension-aggregates); [7.4](#74-private-type-and-deferred-constant-declarations), [7.7](#77-controlled-types)
+  *see also: type extension*
 - **External file** — [14.1](#141-external-files-and-file-objects)
   *see also: file*
 
@@ -25046,6 +32071,8 @@ particular uses of the term. Every section number is a link.
   - in an instance of direct_io [14.1](#141-external-files-and-file-objects), [14.2.1](#1421-file-management); [14.2](#142-sequential-and-direct-files), [14.2.4](#1424-direct-input-output), [14.2.5](#1425-specification-of-the-package-direct_io)
   - in an instance of sequential_io [14.1](#141-external-files-and-file-objects), [14.2.1](#1421-file-management); [14.2](#142-sequential-and-direct-files), [14.2.2](#1422-sequential-input-output), [14.2.3](#1423-specification-of-the-package-sequential_io)
   - in text_io [14.1](#141-external-files-and-file-objects), [14.2.1](#1421-file-management); [14.2](#142-sequential-and-direct-files), [14.3.3](#1433-specification-of-line-and-page-lengths), [14.3.4](#1434-operations-on-columns-lines-and-pages), [14.3.6](#1436-input-output-of-characters-and-strings), [14.3.7](#1437-input-output-for-integer-types), [14.3.8](#1438-input-output-for-real-types), [14.3.9](#1439-input-output-for-enumeration-types), [14.3.10](#14310-specification-of-the-package-text_io)
+- **Finalization (of a controlled object)** — [7.7](#77-controlled-types)
+  *see also: controlled type*
 - **FINE_DELTA**
   *see: system.fine_delta*
 - **FIRST (predefined attribute)** — [A](#a-predefined-language-attributes)
@@ -25098,6 +32125,10 @@ particular uses of the term. Every section number is a link.
   - raising an exception [14.4](#144-exceptions-in-input-output)
 - **Form feed format effector** — [2.1](#21-character-set)
 - **Form string of a file** — [14.1](#141-external-files-and-file-objects); [14.2.1](#1421-file-management), [14.2.3](#1423-specification-of-the-package-sequential_io), [14.2.5](#1425-specification-of-the-package-direct_io), [14.3.10](#14310-specification-of-the-package-text_io)
+- **Formal abstract subprogram** — [12.1.3](#1213-generic-formal-subprograms)
+- **Formal derived type** — [12.1.2](#1212-generic-formal-types); [12.3.2](#1232-matching-rules-for-formal-private-types)
+- **Formal incomplete type** — [12.1.2](#1212-generic-formal-types); [12.3.2](#1232-matching-rules-for-formal-private-types), [13.11](#1311-freezing-rules)
+- **Formal interface type** — [12.1.2](#1212-generic-formal-types); [12.3.2](#1232-matching-rules-for-formal-private-types)
 - **Formal object**
   *see: generic formal object*
 - **Formal parameter** — [6.1](#61-subprogram-declarations); [D](#d-glossary); (of an entry) [9.5](#95-entries-entry-calls-and-accept-statements); [3.2](#32-objects-and-named-numbers), [3.2.1](#321-object-declarations); (of a function) [6.5](#65-function-subprograms); (of an operator) [6.7](#67-overloading-of-operators); (of a subprogram) [6.1](#61-subprogram-declarations), [6.2](#62-formal-parameter-modes), [6.4](#64-subprogram-calls); [3.2](#32-objects-and-named-numbers), [3.2.1](#321-object-declarations),[6.3](#63-subprogram-bodies)
@@ -25137,6 +32168,7 @@ particular uses of the term. Every section number is a link.
 - **Frame** — [11.2](#112-exception-handlers)
   - and optimization [11.6](#116-exceptions-and-optimization)
   - in which an exception is raised [11.4.1](#1141-exceptions-raised-during-the-execution-of-statements), [11.4.2](#1142-exceptions-raised-during-the-elaboration-of-declarations)
+- **Freezing point** — [13.11](#1311-freezing-rules); [13.1](#131-representation-clauses), [3.10](#310-tagged-types-and-type-extensions)
 - **Full declaration**
   - of a deferred constant [7.4.3](#743-deferred-constants)
 - **Full type declaration** — [3.3.1](#331-type-declarations)
@@ -25335,6 +32367,7 @@ particular uses of the term. Every section number is a link.
 
 - **Handler**
   *see: exception handler, exception handling*
+- **Has_Same_Storage attribute** — [4.1.4](#414-attributes); [A](#a-predefined-language-attributes)
 - **Hiding (of a declaration)** — [8.3](#83-visibility)
   *see also: visibility*
   - and renaming [8.5](#85-renaming-declarations)
@@ -25578,11 +32611,15 @@ particular uses of the term. Every section number is a link.
 - **INTEGER_IO (text_io inner generic package)** — [14.3.6](#1436-input-output-of-characters-and-strings); [14.3.10](#14310-specification-of-the-package-text_io)
 - **INTERFACE (predefined pragma)** — [13.9](#139-interface-to-other-languages); [B](#b-predefined-language-pragmas)
 - **Interface to other languages** — [13.9](#139-interface-to-other-languages)
+- **Interface type** — [3.10.5](#3105-interface-types); [9.13](#913-synchronized-interfaces), [12.1.2](#1212-generic-formal-types), [13.9](#139-interface-to-other-languages)
+  *see also: progenitor, synchronized interface*
 - **Interrupt** — [13.5](#135-address-clauses)
 - **Interrupt entry** — [13.5.1](#1351-interrupts)
   *see also: address attribute*
 - **Interrupt queue**
   *see: entry queue*
+- **Invariant** — [7.4.5](#745-type-invariants)
+  *see also: type invariant*
 - **IO_EXCEPTIONS (predefined input-output package)** — [14.4](#144-exceptions-in-input-output); [C](#c-predefined-language-environment), [14](#14-input-output), [14.1](#141-external-files-and-file-objects), [14.2.3](#1423-specification-of-the-package-sequential_io), [14.2.5](#1425-specification-of-the-package-direct_io), [14.3.10](#14310-specification-of-the-package-text_io), [C](#c-predefined-language-environment)
   - specification [14.5](#145-specification-of-the-package-io_exceptions)
 - **IS_OPEN (input-output function)**
@@ -25607,6 +32644,8 @@ particular uses of the term. Every section number is a link.
   - compound delimiter [2.2](#22-lexical-elements-separators-and-delimiters)
 - **Labeled statement** — [5.1](#51-simple-and-compound-statements---sequences-of-statements)
   - in a code statement [13.8](#138-machine-code-insertions)
+- **Language mode** — [1.1.1](#111-language-modes); [1.1.2](#112-relaxations-of-the-default-mode), [F.10](#f10-compiler-options)
+  *see also: default mode, original mode, strict mode*
 - **LARGE (predefined attribute)** — [3.5.8](#358-operations-of-floating-point-types), [3.5.10](#3510-operations-of-fixed-point-types); [A](#a-predefined-language-attributes)
 - **LAST (predefined attribute)** — [A](#a-predefined-language-attributes)
   *see also: bound*
@@ -25656,6 +32695,7 @@ particular uses of the term. Every section number is a link.
   - in a conforming construct [6.3.1](#631-conformance-rules)
   - transferred by a text_io procedure [14.3](#143-text-input-output), [14.3.5](#1435-get-and-put-procedures), [14.3.9](#1439-input-output-for-enumeration-types)
 - **Lexicographic order** — [4.5.2](#452-relational-operators-and-membership-tests)
+- **Library file** — [F.11](#f11-library-files); [10.4](#104-the-program-library)
 - **Library package**
   *see: library unit, package*
   - having dependent tasks [9.4](#94-task-dependence---termination-of-tasks)
@@ -25690,6 +32730,7 @@ particular uses of the term. Every section number is a link.
   - limited record type [3.7.4](#374-operations-of-record-types)
   - operation [7.4.4](#744-limited-types); [4.5.2](#452-relational-operators-and-membership-tests)
   - parameters for explicitly declared equality operators [6.7](#67-overloading-of-operators)
+- **Limited with clause** — [10.1.1](#1011-context-clauses---with-clauses)
 - **Line** — [14.3](#143-text-input-output), [14.3.4](#1434-operations-on-columns-lines-and-pages)
 - **LINE (text_io function)** — [14.3.4](#1434-operations-on-columns-lines-and-pages); [14.3.10](#14310-specification-of-the-package-text_io)
   - raising an exception [14.4](#144-exceptions-in-input-output)
@@ -25934,6 +32975,7 @@ particular uses of the term. Every section number is a link.
   - and relational operation [4.5.2](#452-relational-operators-and-membership-tests)
   - as an operand of a catenation [4.5.3](#453-binary-adding-operators)
 - **Null component list** — [3.7](#37-record-types)
+- **Null exclusion** — [3.8](#38-access-types); [3.10.3](#3103-dispatching-operations)
 - **Null literal** — [3.8](#38-access-types), [4.2](#42-literals)
   *see also: overloading of...*
   - as a basic operation [3.3.3](#333-classification-of-operations); [3.8.2](#382-operations-of-access-types)
@@ -26111,6 +33153,8 @@ particular uses of the term. Every section number is a link.
   - for a real type [4.5.7](#457-accuracy-of-operations-with-real-operands)
   - of an enumeration type preserved by a representation clause [13.3](#133-enumeration-representation-clauses)
   - of a scalar type [3.5](#35-scalar-types)
+- **Original mode (-ada83)** — [1.1.1](#111-language-modes); [F.10](#f10-compiler-options)
+  *see also: language mode*
 - **Other effect**
   *see: elaboration has no other effect*
 - **Other special character** — [2.1](#21-character-set)
@@ -26131,6 +33175,7 @@ particular uses of the term. Every section number is a link.
 - **Overlapping scopes**
   *see: hiding, overloading*
 - **Overlapping slices in array assignment** — [5.2.1](#521-array-assignments)
+- **Overlaps_Storage attribute** — [4.1.4](#414-attributes); [A](#a-predefined-language-attributes)
 - **Overlaying of objects or program units** — [13.5](#135-address-clauses)
 - **Overloading** — [8.3](#83-visibility); [D](#d-glossary)
   *see also: designator, homograph declaration, identifier, operator symbol, scope, simple name, subprogram, visibility];*
@@ -26159,6 +33204,7 @@ particular uses of the term. Every section number is a link.
   - a subprogram [6.6](#66-parameter-and-result-type-profile---overloading-of-subprograms); [6.7](#67-overloading-of-operators)
   - a subprogram subject to an interface pragma [13.9](#139-interface-to-other-languages)
   - the expression in a case statement [5.4](#54-case-statements)
+- **Overriding indicator** — [6.1](#61-subprogram-declarations); [9.13](#913-synchronized-interfaces), [3.10.1](#3101-type-extensions)
 
 ### Index P
 
@@ -26291,6 +33337,8 @@ particular uses of the term. Every section number is a link.
 - **POSITIVE (predefined integer subtype)** — [3.6.3](#363-the-type-string); [C](#c-predefined-language-environment), [14.3.7](#1437-input-output-for-integer-types), [14.3.8](#1438-input-output-for-real-types), [14.3.9](#1439-input-output-for-enumeration-types), [14.3.10](#14310-specification-of-the-package-text_io), [C](#c-predefined-language-environment)
   - as the index type of the string type [3.6.3](#363-the-type-string)
 - **POSITIVE_COUNT (predefined integer subtype)** — [14.2.5](#1425-specification-of-the-package-direct_io), [14.3.10](#14310-specification-of-the-package-text_io); [14.2.4](#1424-direct-input-output), [14.3](#143-text-input-output), [14.3.4](#1434-operations-on-columns-lines-and-pages)
+- **Postcondition** — [6.8](#68-preconditions-and-postconditions)
+  *see also: precondition, type invariant*
 - **Potentially visible declaration** — [8.4](#84-use-clauses)
 - **Pound sterling character** — [2.1](#21-character-set)
 - **Power operator**
@@ -26307,6 +33355,8 @@ particular uses of the term. Every section number is a link.
 - **Precedence** — [4.5](#45-operators-and-expression-evaluation)
 - **Precision (numeric)**
   *see delts, digits*
+- **Precondition** — [6.8](#68-preconditions-and-postconditions)
+  *see also: postcondition*
 - **PRED (predefined attribute)** — [3.5.5](#355-operations-of-discrete-types); [A](#a-predefined-language-attributes), [13.3](#133-enumeration-representation-clauses)
 - **Predecessor**
   *see: pred attribute*
@@ -26365,6 +33415,7 @@ particular uses of the term. Every section number is a link.
   *see also: field, natural, number_base, positive, priority*
 - **Predefined type** — [8.6](#86-the-package-standard); [C](#c-predefined-language-environment)
   *see also: boolean, character, count, duration, float, integer, io_common, long_float, long_integer, priority, short_float, short_integer, string, system.address, system.name, time, universal_integer, universal_real*
+- **Predicate (of a subtype)** — [3.3.2](#332-subtype-declarations); [13.1](#131-representation-clauses)
 - **Prefix** — [4.1](#41-names); [D](#d-glossary)
   *see also: appropriate for a type, function call, name, selected component, selector*
   - in an attribute [4.1.4](#414-attributes)
@@ -26373,13 +33424,17 @@ particular uses of the term. Every section number is a link.
   - in a slice [4.1.2](#412-slices)
   - that is a function call [4.1](#41-names)
   - that is a name [4.1](#41-names)
+- **Prefixed call** — [4.1.3](#413-selected-components); [3.10.3](#3103-dispatching-operations)
 - **Primary** — [4.4](#44-expressions)
   - in a factor [4.4](#44-expressions)
   - in a static expression [4.9](#49-static-expressions-and-static-subtypes)
+- **Primitive operation (of a tagged type)** — [3.10](#310-tagged-types-and-type-extensions); [3.10.3](#3103-dispatching-operations), [3.10.1](#3101-type-extensions)
+  *see also: dispatching call*
 - **PRIORITY (predefined integer subtype)** — [9.8](#98-priorities); [C](#c-predefined-language-environment), [13.7](#137-the-package-system)
   *see also: Task priority*
 - **PRIORITY (predefined pragma)** — [9.8](#98-priorities); [B](#b-predefined-language-pragmas), [13.7](#137-the-package-system)
   *see also: Task priority*
+- **Private extension** — [7.4](#74-private-type-and-deferred-constant-declarations); [3.10.1](#3101-type-extensions)
 - **Private part (of a package)** — [7.2](#72-package-specifications-and-declarations); [7.4.1](#741-private-types), [7.4.3](#743-deferred-constants), [D](#d-glossary)
   *see also: deferred constant declaration, private type declaration*
 - **Private type** — [3.3](#33-types-and-subtypes), [7.4](#74-private-type-and-deferred-constant-declarations), [7.4.1](#741-private-types); [D](#d-glossary)
@@ -26396,6 +33451,7 @@ particular uses of the term. Every section number is a link.
   - as a generic type declaration [12.1](#121-generic-declarations)
   - as a portion of a declarative region [8.1](#81-declarative-region)
   - including the word 'limited' 7.4.4
+- **Private with clause** — [10.1.1](#1011-context-clauses---with-clauses)
 - **Procedure** — [6.1](#61-subprogram-declarations); [6](#6-subprograms), [D](#d-glossary)
   *see also: parameter and result type profile, parameter, subprogram*
   - as a main program [10.1](#101-compilation-units---library-units)
@@ -26415,6 +33471,9 @@ particular uses of the term. Every section number is a link.
 - **Processor** — [9](#9-tasks)
 - **Profile**
   *see: parameter and result type profile, parameter type profile*
+- **Profile (Ravenscar, Jorvik)** — [F.1](#f1-implementation-dependent-pragmas); [F.12](#f12-the-specialized-needs-annexes), [9.8](#98-priorities)
+- **Progenitor** — [3.10.5](#3105-interface-types); [9.13](#913-synchronized-interfaces)
+  *see also: interface type*
 - **Program** — [10](#10-program-structure-and-compilation-issues); [D](#d-glossary)
   *see also: main program*
 - **Program legality** — [1.6](#16-classification-of-errors)
@@ -26571,6 +33630,8 @@ particular uses of the term. Every section number is a link.
   - overloaded [6.7](#67-overloading-of-operators)
 - **Relative address of a component within a record**
   *see: record representation clause*
+- **Relaxation (of the default mode)** — [1.1.2](#112-relaxations-of-the-default-mode); [1.1.1](#111-language-modes)
+  *see also: strict mode*
 - **Rem operator** — [4.5.5](#455-multiplying-operators)
   *see also: multiplying operator*
 - **Remainder operation** — [4.5.5](#455-multiplying-operators)
@@ -26614,6 +33675,7 @@ particular uses of the term. Every section number is a link.
   - in text_io [14.2.1](#1421-file-management); [14.3.1](#1431-file-management), [14.3.10](#14310-specification-of-the-package-text_io)
 - **Resolution of overloading**
   *see: overloading*
+- **Restriction** — [F.1](#f1-implementation-dependent-pragmas); [F.12](#f12-the-specialized-needs-annexes)
 - **Result subtype (of a function)** — [6.1](#61-subprogram-declarations)
   - of a return expression [5.8](#58-return-statements)
 - **Result type profile**
@@ -26836,6 +33898,7 @@ particular uses of the term. Every section number is a link.
 - **Special character** — [2.1](#21-character-set)
   *see also: basic graphic character, other special character*
   - in a delimiter [2.2](#22-lexical-elements-separators-and-delimiters)
+- **Specialized needs annexes** — [F.12](#f12-the-specialized-needs-annexes); [1.1](#11-scope-of-the-standard)
 - **Specification**
   *see: declaration, discriminant specification, enumeration literal specification, generic specification, loop parameter specification, package specification, parameter specification, subprogram specification, task specification*
 - **STANDARD (predefined package)** — [8.6](#86-the-package-standard); [C](#c-predefined-language-environment)
@@ -26921,6 +33984,8 @@ particular uses of the term. Every section number is a link.
   *see: system.storage_unit*
 - **STORAGE_UNIT (predefined pragma)** — [13.7](#137-the-package-system); [B](#b-predefined-language-pragmas)
   *see also: system.storage_unit*
+- **Strict mode (-ada22)** — [1.1.1](#111-language-modes); [1.1.2](#112-relaxations-of-the-default-mode), [F.10](#f10-compiler-options)
+  *see also: language mode, relaxation*
 - **STRING (predefined type)** — [3.6.3](#363-the-type-string); [C](#c-predefined-language-environment)
   *see also: predefined type*
   - as the parameter of value attribute [3.5.5](#355-operations-of-discrete-types)
@@ -27078,8 +34143,10 @@ particular uses of the term. Every section number is a link.
 - **SUPPRESS (predefined pragma)** — [11.7](#117-suppressing-checks); [B](#b-predefined-language-pragmas), [11.1](#111-exception-declarations)
 - **Symbol**
   *see: graphical symbol, operator symbol*
+- **Synchronization aspect** — [9.13](#913-synchronized-interfaces)
 - **Synchronization of tasks**
   *see: task synchronization*
+- **Synchronized interface** — [9.13](#913-synchronized-interfaces); [3.10.5](#3105-interface-types)
 - **Syntactic category** — [1.5](#15-method-of-description-and-syntax-notation)
 - **Syntax notation** — [1.5](#15-method-of-description-and-syntax-notation)
 - **Syntax rule** — [1.5](#15-method-of-description-and-syntax-notation); [E](#e-syntax-summary)
@@ -27113,6 +34180,12 @@ particular uses of the term. Every section number is a link.
 
 - **Tabulation**
   *see: horizontal tabulation, vertical tabulation*
+- **Tag** — [3.10](#310-tagged-types-and-type-extensions); [3.10.6](#3106-the-package-adatags), [3.10.7](#3107-representation-of-tagged-types)
+  *see also: tagged type*
+- **Tag check** — [3.10.3](#3103-dispatching-operations); [4.6](#46-type-conversions), [5.2](#52-assignment-statement), [11.7](#117-suppressing-checks)
+- **Tagged type** — [3.10](#310-tagged-types-and-type-extensions); [3.10.7](#3107-representation-of-tagged-types), [7.4](#74-private-type-and-deferred-constant-declarations), [13.9](#139-interface-to-other-languages)
+  *see also: class-wide type, type extension*
+- **Target name (@)** — [5.2](#52-assignment-statement)
 - **Target statement (of a goto statement)** — [5.9](#59-goto-statements)
 - **Target type of a conversion** — [4.6](#46-type-conversions)
 - **Task** — [9](#9-tasks); [D](#d-glossary)
@@ -27281,6 +34354,9 @@ particular uses of the term. Every section number is a link.
   - of a subtype [13.1](#131-representation-clauses)
 - **Type definition** — [3.3.1](#331-type-declarations); [D](#d-glossary)
   *see also: access type definition, array type definition, derived type definition, elaboration of..., enumeration type definition, generic type definition, integer type definition, real type definition, record type definition*
+- **Type extension** — [3.10.1](#3101-type-extensions); [3.4](#34-derived-types), [4.3.3](#433-extension-aggregates), [7.4](#74-private-type-and-deferred-constant-declarations)
+  *see also: tagged type*
+- **Type invariant** — [7.4.5](#745-type-invariants); [6.8](#68-preconditions-and-postconditions)
 - **Type mark (denoting a type or subtype)** — [3.3.2](#332-subtype-declarations)
   - as a generic actual parameter [12.3](#123-generic-instantiation)
   - in an allocator [4.8](#48-allocators)
@@ -27382,6 +34458,7 @@ particular uses of the term. Every section number is a link.
   - in an identifier [2.3](#23-identifiers)
 - **Urgency of a task**
   *see: task priority*
+- **Use all type clause** — [8.4](#84-use-clauses)
 - **Use clause (to achieve direct visibility)** — [8.4](#84-use-clauses); [8.3](#83-visibility), [D](#d-glossary)
   *see also: context clause*
   - as a basic declarative item [3.9](#39-declarative-parts)
@@ -27523,6 +34600,8 @@ particular uses of the term. Every section number is a link.
 - [S.19 Representation Clauses and Pragmas](#s19-representation-clauses-and-pragmas)
 - [S.20 End Labelling](#s20-end-labelling)
 - [S.21 Compilation Unit Layout](#s21-compilation-unit-layout)
+- [S.22 Tagged Types](#s22-tagged-types)
+- [S.23 Aspects and Contracts](#s23-aspects-and-contracts)
 
 ### S.1 Scope and Conventions
 
@@ -28442,3 +35521,167 @@ Align body stubs like other declarations.
 package body CPU    is separate;
 package body System is separate;
 ```
+
+### S.22 Tagged Types
+
+**Lay out a type extension like a record.**
+
+Keep `with record` at the end of the `type` line, indent the added
+components two levels and `end record;` one level. Write an extension that
+adds nothing on one line, with `with null record`.
+
+```ada
+  type Shape is tagged record
+      X, Y : Integer := 0;
+    end record;
+
+  type Circle is new Shape with record
+      Radius : Natural := 1;
+    end record;
+
+  type Marker is new Shape with null record;
+```
+
+**Write `overriding` on every subprogram that overrides, on the line of the
+subprogram.**
+
+Leave a new primitive operation without an indicator; write `not overriding`
+only where a reader would otherwise expect an overriding. Align the
+specifications that follow one type.
+
+```ada
+  overriding function  Area (Item : Circle) return Integer;
+  overriding procedure Move (Item : in out Circle; DX, DY : Integer);
+             procedure Grow (Item : in out Circle; By : Natural);
+```
+
+**Declare the primitive operations of a type immediately after it, and
+before the next type.**
+
+A subprogram declared later in the package is still primitive, but a reader
+looks for the operations of a type beside it.
+
+**Name a class-wide parameter for what it is, and give the class in the
+profile.**
+
+Write `Shape'Class` in the profile of an operation meant for the whole class;
+do not convert to the class at each call.
+
+```ada
+  function Total_Area (Left, Right : Shape'Class) return Integer;
+```
+
+**Write an abstract subprogram and a null procedure on one line.**
+
+```ada
+  type Printable is interface;
+  function  Image (Item : Printable) return String is abstract;
+  procedure Reset (Item : in out Printable) is null;
+```
+
+**List the parent first and the interfaces after it, in alphabetical order.**
+
+```ada
+  type Printable is interface;
+  type Sized     is limited interface;
+  type Square    is new Shape and Printable and Sized with record
+      Side : Natural := 1;
+    end record;
+```
+
+**Prefer an extension aggregate when the ancestor part exists as a value or
+is all defaults.**
+
+Give the added components by name.
+
+```ada
+  Origin : constant Shape  := (X => 0, Y => 0);
+  Unit   : constant Circle := (Origin with Radius => 1);
+  Wide   : constant Circle := (Shape with Radius => 10);
+```
+
+**Convert to the parent type to call the operation an overriding replaces.**
+
+```ada
+package Styled is
+  type Shape is tagged record
+      X, Y : Integer := 0;
+    end record;
+  procedure Move (Item : in out Shape; DX, DY : Integer);
+
+  type Circle is new Shape with null record;
+  overriding procedure Move (Item : in out Circle; DX, DY : Integer);
+end Styled;
+
+package body Styled is
+  procedure Move (Item : in out Shape; DX, DY : Integer) is
+    begin
+      Item.X := Item.X + DX;
+      Item.Y := Item.Y + DY;
+    end;
+
+  overriding procedure Move (Item : in out Circle; DX, DY : Integer) is
+    begin
+      Move (Shape (Item), DX, DY);
+    end;
+end Styled;
+```
+
+### S.23 Aspects and Contracts
+
+**Write a single short aspect on the line of its declaration.**
+
+```ada
+  type Byte is range 0..255 with Size => 8;
+  procedure Halt with No_Return;
+```
+
+**Put several aspects, or a long one, on the lines after the declaration.**
+
+Begin with `with` indented one level, write one aspect to a line, and align
+the arrows. The semicolon ends the last aspect.
+
+```ada
+  procedure Push (S : in out Stack; Item : Integer)
+    with Pre  => Depth (S) < Capacity,
+         Post => Depth (S) = Depth (S)'Old + 1;
+```
+
+**State a contract in terms a caller can evaluate.**
+
+Name only functions and constants of the visible part in `Pre` and `Post`.
+Provide the query functions a contract needs, such as `Depth` above, rather
+than naming components.
+
+**Prefer an aspect to the pragma or representation clause it stands for.**
+
+Keep the pragma or the clause where the code must also compile under
+`-ada83`.
+
+```ada
+  type Word is range 0..65535 with Size => 16;
+
+  type Word_83 is range 0..65535; for Word_83'Size use 16;
+```
+
+**Write `X'Old` on the shortest prefix that names the value needed.**
+
+`Depth (S)'Old` copies one number; `S'Old` copies the stack.
+
+**Give a predicate or an invariant as a call of a named function when it does
+not fit on one line.**
+
+```ada
+  subtype Even is Integer with Predicate => Even mod 2 = 0;
+
+  type Span is private with Type_Invariant => Valid (Span);
+  function Valid (Item : Span) return Boolean;
+private
+  type Span is record
+      Low, High : Integer := 0;
+    end record;
+```
+
+**Use `pragma Assert` for what must hold inside a body, and a contract for
+what a caller must know.**
+

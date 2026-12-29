@@ -60716,14 +60716,14 @@ package Sockets is
   function Stream_Receive (s : SOCKET_T; Data : System.Address; Capacity : Natural)                 return Integer;
   function Console_Read   (Data : System.Address; Capacity : Natural)                               return Integer;
 
-  type Datagram is new Root_Stream_Type with record
-      Data : Stream_Element_Array (0 .. 1_499) := (others => 0);
-      Last : Stream_Element_Offset            := 0;
-      Next : Stream_Element_Offset            := 0;
+  type Datagram is new Standard.Root_Stream_Type with record
+      Data : Standard.Stream_Element_Array (0 .. 1_499) := (others => 0);
+      Last : Standard.Stream_Element_Offset            := 0;
+      Next : Standard.Stream_Element_Offset            := 0;
     end record;
 
-  procedure Read         (Stream : in out Datagram; Item : out Stream_Element_Array; Last : out Stream_Element_Offset);
-  procedure Write        (Stream : in out Datagram; Item : Stream_Element_Array);
+  procedure Read         (Stream : in out Datagram; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset);
+  procedure Write        (Stream : in out Datagram; Item : Standard.Stream_Element_Array);
   function  Send_To      (s : SOCKET_T; Item : Datagram; To : sockaddr_in6) return Boolean;
   procedure Receive_From (s : SOCKET_T; Item : in out Datagram; From : out sockaddr_in6);
 
@@ -61246,16 +61246,16 @@ package body Sockets is
   function Stream_Receive (s : SOCKET_T; Data : System.Address; Capacity : Natural) return Integer is
     (Integer (Narrow (Raw_recv (s, Widen (Data), Integer_64 (Capacity), Integer_64 (Extra_Flags (s))))));
 
-  procedure Read (Stream : in out Datagram; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
-    Count : constant Stream_Element_Offset := Stream_Element_Offset'Min (Item'Length, Stream.Last - Stream.Next);
+  procedure Read (Stream : in out Datagram; Item : out Standard.Stream_Element_Array; Last : out Standard.Stream_Element_Offset) is
+    Count : constant Standard.Stream_Element_Offset := Standard.Stream_Element_Offset'Min (Item'Length, Stream.Last - Stream.Next);
     begin
       Item (Item'First .. Item'First + Count - 1) := Stream.Data (Stream.Next .. Stream.Next + Count - 1);
       Stream.Next := Stream.Next + Count;
       Last        := Item'First + Count - 1;
     end;
 
-  procedure Write (Stream : in out Datagram; Item : Stream_Element_Array) is
-    Count : constant Stream_Element_Offset := Stream_Element_Offset'Min (Item'Length, Stream.Data'Last + 1 - Stream.Last);
+  procedure Write (Stream : in out Datagram; Item : Standard.Stream_Element_Array) is
+    Count : constant Standard.Stream_Element_Offset := Standard.Stream_Element_Offset'Min (Item'Length, Stream.Data'Last + 1 - Stream.Last);
     begin
       Stream.Data (Stream.Last .. Stream.Last + Count - 1) := Item (Item'First .. Item'First + Count - 1);
       Stream.Last                                         := Stream.Last + Count;
@@ -61267,7 +61267,7 @@ package body Sockets is
   procedure Receive_From (s : SOCKET_T; Item : in out Datagram; From : out sockaddr_in6) is
     Count : constant Integer := Receive_From (s, Item.Data (0)'Address, Item.Data'Length, From);
     begin
-      Item.Last := Stream_Element_Offset (Integer'Max (0, Count));
+      Item.Last := Standard.Stream_Element_Offset (Integer'Max (0, Count));
       Item.Next := 0;
     end;
 
