@@ -9595,6 +9595,47 @@ end loop Summation;
 > Under `-ada83` the construct is refused ("a parallel loop is not
 > allowed in strict mode").
 
+> **Extension — iterator filters (off under `-ada83`).**
+>
+> This paragraph describes a language extension. It is admitted by
+> default but is not part of ANSI/MIL-STD-1815A, and is rejected when the
+> compiler is invoked with `-ada83`; a program that relies on it is not a
+> legal Ada 83 program. It follows ISO/IEC 8652:2023 5.5(4.1/5).
+>
+> ```ebnf
+> loop_parameter_specification ::=
+>      defining_identifier in [reverse] discrete_subtype_definition
+>        [iterator_filter]
+>
+> iterator_filter ::= when condition
+> ```
+>
+> A loop parameter specification or an iterator specification may end
+> with an iterator filter, wherever it is written: in a loop statement, a
+> quantified expression, an iterated component association of an array or
+> container aggregate, and the value sequence of a reduction. The loop
+> parameter is visible in the condition, which is evaluated once for each
+> value the parameter takes, before anything else is done with that
+> value; the construct then goes on only with the values for which it is
+> True. A loop runs its statements for them alone, as if they were the
+> statements of an if statement whose condition is the filter. A
+> quantified expression tests its predicate on them alone, so `for all`
+> over values no filter admits is True and `for some` False. An array
+> aggregate given by an iterator is counted and filled with them alone,
+> so its length is the number of values admitted. A container aggregate
+> adds them alone, and a reduction folds them alone.
+>
+> ```ada
+> for Ith in 1 .. 10 when Ith mod 2 = 1 loop
+>    Put_Line (Ith'Image);                              --  1 3 5 7 9
+> end loop;
+> Evens : constant Arr := [for X of A when X mod 2 = 0 => X];
+> Total : constant Integer := [for X of A when X > 2 => X]'Reduce ("+", 0);
+> ```
+>
+> Under `-ada83` the filter is refused ("an iterator filter is not
+> allowed in strict mode").
+
 ### 5.6 Block Statements
 
 A block statement encloses a sequence of statements optionally preceded by a

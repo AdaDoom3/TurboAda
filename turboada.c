@@ -5365,6 +5365,7 @@ Node *Make_Value_Sequence_Reduction (Node *attribute) {
                                                 : &step->attribute.arguments;
   node->reduction.iteration.kind   = iterated->association.iteration.kind;
   node->reduction.iteration.scheme = scheme;
+  node->reduction.iteration.filter = iterated->association.iteration.filter;
   arguments->items[1]              = iterated->association.expression;
   return node;
 }
@@ -6830,6 +6831,14 @@ Node *Parse_Loop_Statement (Parser *parser, Slice name) {
   }
   Parser_Expect (parser, TK_LOOP);
   Parse_Statement_Sequence (parser, &node->loop_statement.statements);
+  Node *filter = node->loop_statement.iteration.filter;
+  if (filter) {
+    Node *guard = Statement_Under_Filter (filter, &node->loop_statement.statements,
+                                          filter->location);
+    node->loop_statement.statements       = (Node_List){ 0 };
+    node->loop_statement.iteration.filter = NULL;
+    Node_List_Push (&node->loop_statement.statements, guard);
+  }
   Parser_Expect (parser, TK_END);
   Parser_Expect (parser, TK_LOOP);
   Parser_Check_End_Name (parser, name, END_NAME_IS_REQUIRED);
@@ -7095,6 +7104,21 @@ void Parse_For_Iteration_Scheme (Parser *parser, Node *construct, Node_List *cho
     else         scheme->binary.right = Parse_Range (parser);
   }
   iteration->scheme = scheme;
+  if (Parser_At (parser, TK_WHEN)) {
+    Extension_Is_Enabled (Get_Location (parser), "an iterator filter");
+    Parser_Advance (parser);
+    iteration->filter = Parse_Expression (parser);
+  }
+}
+
+// A loop statement with an iterator filter executes its statements for the
+// values of its parameter that satisfy the filter, RM 5.5(9/5): its
+// statements are those of an if statement whose condition is the filter.
+Node *Statement_Under_Filter (Node *filter, Node_List *statements, Location at) {
+  Node *guard = Node_New (NK_IF, at);
+  guard->if_statement.condition       = filter;
+  guard->if_statement.then_statements = *statements;
+  return guard;
 }
 
 void Stamp_Pragma_Regions (Node_List *items, Location region_end, bool in_package_specification) {
@@ -26841,6 +26865,13 @@ bool Reuse_Settled_Interpretation (Node *node) {
   return true;
 }
 
+// The filter of an iterator is a condition, evaluated for each value of the
+// loop parameter, which is visible in it, RM 5.5(6.1/5).
+void Resolve_Iteration_Filter (Node *construct) {
+  Iteration *iteration = Get_Iteration (construct);
+  if (iteration and iteration->filter) Resolve_Condition (iteration->filter);
+}
+
 Type *Resolve_Quantified_Expression (Node *node) {
   if (Reuse_Settled_Interpretation (node)) return node->type;
   Type                   *type      = Is_Boolean (node->type) ? Get_Base (node->type)
@@ -26853,6 +26884,7 @@ Type *Resolve_Quantified_Expression (Node *node) {
   Enter_Statement_Scope (node, NULL);
   Seed_Context (predicate, type);
   rule->resolve (node);
+  Resolve_Iteration_Filter (node);
   Resolve_Boolean_Expression (predicate, false);
   Symbol_Manager_Pop_Scope ();
 
@@ -26883,6 +26915,7 @@ Type *Resolve_Reduction_Expression (Node *node) {
   Resolve_Expression (initial);
   Enter_Statement_Scope (node, NULL);
   rule->resolve (node);
+  Resolve_Iteration_Filter (node);
   if (not type) type = Reduction_Type_Without_Context (node);
   Require_One_Interpretation (initial, type, errors_before);
   if (type and initial->type and not Type_Covers_Strict (type, initial->type)) {
@@ -27133,6 +27166,7 @@ void Resolve_Iterated_Association (Node *item, Type *aggregate_type) {
     parameter->is_loop_parameter = true;
     Symbol_Add (parameter);
   }
+  Resolve_Iteration_Filter (item);
   Resolve_Expression (item->association.expression);
   Symbol_Manager_Pop_Scope ();
 }
@@ -32374,6 +32408,14 @@ Node *Container_Iterated_Loop (Node *item, Node *body, Location at) {
     scheme->binary.right = item->association.choices.items[0];
   }
   Node_List_Push (&loop->loop_statement.statements, body);
+  Node *filter = loop->loop_statement.iteration.filter;
+  if (filter) {
+    Node *guard = Statement_Under_Filter (filter, &loop->loop_statement.statements,
+                                          filter->location);
+    loop->loop_statement.statements       = (Node_List){ 0 };
+    loop->loop_statement.iteration.filter = NULL;
+    Node_List_Push (&loop->loop_statement.statements, guard);
+  }
   return loop;
 }
 
@@ -89764,7 +89806,35 @@ bool Plan_Unroll_And_Jam (Node *node, Unroll_And_Jam *plan) {
   return true;
 }
 
+// A filtered iteration runs its body only for the values of the loop
+// parameter that satisfy the filter: an aggregate counts and builds only
+// those components, a quantified expression tests only those values, and a
+// reduction folds only those values, RM 4.3.3(23.2/5), 4.5.8(8/5), 4.5.10.
+void Lower_Filtered_Body (Node *construct, const Loop_Body *body) {
+  const Loop_Body *inner  = body->data;
+  Node            *filter = Get_Iteration (construct)->filter;
+  Iteration_Temps  temps;
+  Emit_Iteration_Temps_Enter (&temps, filter);
+  Emit ("  ; -- the iterator filter, for this value of the loop parameter\n");
+  Value holds = Lower_Expression (filter);
+  Emit_Iteration_Temps_Exit (&temps);
+  u32 taken   = Emit_Label ();
+  u32 skipped = Emit_Label ();
+  Emit_Branch (Truth_Of (holds), taken, skipped);
+  Emit_Label_Here (taken);
+  inner->lower (construct, inner);
+  Emit_Branch_If_Needed (skipped);
+  Emit_Label_Here (skipped);
+}
+
 void Lower_Iteration (Node *construct, const Loop_Body *body) {
+  Iteration *iteration = Get_Iteration (construct);
+  if (iteration and iteration->filter and body->lower != Lower_Filtered_Body) {
+    Loop_Body filtered = { .lower = Lower_Filtered_Body, .decided = body->decided,
+                           .data = (void *) body };
+    Lower_Iteration (construct, &filtered);
+    return;
+  }
   Walk_Tree (construct, Forget_Assigned_Visit, construct);
   if (Get_Cursor_Plan (construct)) {
     Lower_Cursor_Loop (construct, body);

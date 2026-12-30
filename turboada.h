@@ -2579,7 +2579,8 @@ bool Node_List_Has_Statement (const Node_List *list);
                                   NODE_CLASS_TAKES_TYPE_FROM_CONTEXT)                           \
   _ (NK_QUANTIFIED,                                                                             \
      EDGES (KID (quantified.iteration.scheme),                                                  \
-            KID (quantified.iteration.subtype), KID (quantified.predicate)),                    \
+            KID (quantified.iteration.subtype), KID (quantified.iteration.filter),          \
+            KID (quantified.predicate)),                    \
      .classes                   = NODE_CLASS_ENCLOSES_EXPRESSIONS |                             \
                                   NODE_CLASS_TAKES_TYPE_FROM_CONTEXT |                          \
                                   NODE_CLASS_CHECKLESS,                                         \
@@ -2609,7 +2610,7 @@ bool Node_List_Has_Statement (const Node_List *list);
      .classes                   = NODE_CLASS_CHECKLESS)                                         \
   _ (NK_REDUCTION,                                                                              \
      EDGES (KID (reduction.initial), KID (reduction.iteration.scheme),                          \
-            KID (reduction.step)),                                                              \
+            KID (reduction.iteration.filter), KID (reduction.step)),                                                              \
      .classes                   = NODE_CLASS_ENCLOSES_EXPRESSIONS |                             \
                                   NODE_CLASS_TAKES_TYPE_FROM_CONTEXT,                           \
      .at.iteration              = FIELD (reduction.iteration))                                  \
@@ -4406,6 +4407,7 @@ typedef struct {
   Loop_Scheme_Kind  kind;
   Node             *scheme;
   Node             *subtype;
+  Node             *filter;      // the condition of an iterator filter, RM 5.5(4.1/5)
   bool              is_reverse;
 } Iteration;
 
@@ -4416,6 +4418,7 @@ typedef struct {
      EDGES (KIDS (association.choices), KID (association.expression),          \
             KID (association.iteration.scheme),                                \
             KID (association.iteration.subtype), KID (association.iterable),   \
+            KID (association.iteration.filter),                                \
             KID (association.key_expression)))                                 \
   _ (ASSOCIATION_ALTERNATIVE,                                                  \
      EDGES (KIDS (association.choices), KID (association.expression),          \
@@ -5160,7 +5163,7 @@ typedef struct {
 #define SHAPE_ROW(kind, edges, ...) [kind] = { edges },
 #define ASSOCIATION_ROW(purpose, edges) [NK_COUNT + purpose] = { edges },
 const Syntax_Tree_Edge
-  Syntax_Tree_Shape[NK_COUNT + ASSOCIATION_PURPOSE_COUNT][7] = {
+  Syntax_Tree_Shape[NK_COUNT + ASSOCIATION_PURPOSE_COUNT][8] = {
   NODE_KIND_LIST (SHAPE_ROW)
   ASSOCIATION_SHAPE_LIST (ASSOCIATION_ROW)
 };
@@ -5171,7 +5174,7 @@ const Syntax_Tree_Edge
 #undef KIDS
 
 const char *const
-  Syntax_Tree_Edge_Names[NK_COUNT + ASSOCIATION_PURPOSE_COUNT][7] = {
+  Syntax_Tree_Edge_Names[NK_COUNT + ASSOCIATION_PURPOSE_COUNT][8] = {
 #define KID(f)  #f
 #define KIDS(f) #f
 #define EDGE_NAME_ROW(kind, edges, ...) [kind] = { edges },
@@ -18258,6 +18261,9 @@ struct Loop_Body {
 };
 
 void Lower_Iteration           (Node *construct, const Loop_Body *body);
+void Lower_Filtered_Body       (Node *construct, const Loop_Body *body);
+Node *Statement_Under_Filter   (Node *filter, Node_List *statements, Location at);
+void Resolve_Iteration_Filter  (Node *construct);
 void Lower_Loop_Statements     (Node *loop, const Loop_Body *body);
 void Lower_Quantified_Body     (Node *quantified, const Loop_Body *body);
 void Lower_Reduction_Body      (Node *reduction, const Loop_Body *body);
