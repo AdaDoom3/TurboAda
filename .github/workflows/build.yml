@@ -146,7 +146,7 @@ jobs:
           version=$(bash .github/version.sh)
           mkdir proof
           cd proof
-          unzip -q ../builds/bin-windows-x86_64.zip
+          "$SYSTEMROOT/System32/tar.exe" -xf ../builds/bin-windows-x86_64.zip
           answer=$(./ta.exe --version | tr -d '\r' | head -1)
           [[ $answer == "ta $version" ]] ||
             { echo "::error::the package answered '$answer', not 'ta $version'"; exit 1; }
