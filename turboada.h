@@ -3929,10 +3929,6 @@ const Aspect_Alias Aspect_Alias_Table[] = {
 };
 #undef ASPECT_ALIAS_ROW
 
-// The aspects SPARK defines for GNATprove, which proves what they state and
-// the compiler does not check: GNAT accepts them and generates nothing for
-// them, and so does TurboAda, so that SPARK sources compile unchanged. The
-// aspect definition is parsed and then dropped with the aspect.
 #define VERIFICATION_ASPECT_LIST(_)                                         \
   _ (Abstract_State) _ (Always_Terminates) _ (Annotate) _ (Async_Readers)   \
   _ (Async_Writers) _ (Constant_After_Elaboration) _ (Contract_Cases)       \
@@ -4407,7 +4403,7 @@ typedef struct {
   Loop_Scheme_Kind  kind;
   Node             *scheme;
   Node             *subtype;
-  Node             *filter;      // the condition of an iterator filter, RM 5.5(4.1/5)
+  Node             *filter;
   bool              is_reverse;
 } Iteration;
 
@@ -24260,9 +24256,6 @@ void             Note_Api_Library_Unit         (Node *named, Slice spelling);
   _ ("Ada",                    "name a child unit, as in Ada.Text_IO") \
   _ ("Ada.Characters",         "there is no Latin_9")
 
-// The root units whose names the legacy library may serve: the language's
-// own, TURBOADA for this implementation's packages, and GNAT for the
-// renamings of them that let sources written for GNAT compile unchanged.
 #define LATER_ROOT_UNIT_LIST(_) _ ("ADA", true) _ ("INTERFACES", true) _ ("SYSTEM", false) \
                                 _ ("TURBOADA", true) _ ("GNAT", true)
 
@@ -36482,12 +36475,6 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  call void @__ada_stat_line(ptr @__ada_stat_label." #name "," \
     " ptr @__ada_stat." #name ")\n"
 
-// The primitives of System.Atomic_Operations (C.6.5). Each takes the address
-// of the atomic object, the addresses of its operands and the object's size
-// in storage units, 1, 2, 4 or 8: the generic bodies pass their objects'
-// addresses so one routine serves every instance, whatever its type, and the
-// size, static in every instance, folds the switch away once inlined. Every
-// operation is sequentially consistent, as C.6.5 asks of them all.
 #define ATOMIC_WIDTH_LIST(_) _ ("1", "i8") _ ("2", "i16") _ ("4", "i32") _ ("8", "i64")
 #define ATOMIC_WIDTH_SWITCH                                                      \
   "entry:\n"                                                                     \
@@ -52074,15 +52061,6 @@ const Runtime_Row Runtime_Private_Storage_Text[] = {
     "  ret void\n")
   RUNTIME_ROWS_END };
 
-// RM D.14 and D.16.1: a thread's execution time, and the processors it may
-// run on. __ada_rt_cpu_clock_of names the clock of the thread whose
-// identifier a task's control block holds (or of the calling thread, given
-// null), as a token that stays meaningful in any thread when %lasting is
-// set; -1 says the system cannot measure that thread.
-// __ada_rt_cpu_clock_read gives the nanoseconds a token's thread has run, or
-// -1 once it can no longer be read. __ada_rt_thread_set_cpus gives a thread a
-// set of processors, one bit each from bit 0 of the first byte: it answers 0
-// when done, 1 where the system has no such control and 2 when it refuses.
 #define POSIX_THREAD_CHOSEN                                \
   "  %given = icmp ne ptr %thread, null\n"                 \
   "  %own   = call iPTR @pthread_self()\n"                 \
@@ -52144,10 +52122,6 @@ const Runtime_Row Runtime_Affine_Posix_Execution_Text[] = {
     "  ret i32 %answer\n")
   RUNTIME_ROWS_END };
 
-// Darwin has no clock for another thread, so a token is the thread's Mach
-// port and the time is what the kernel's basic thread information says:
-// THREAD_BASIC_INFO (3) fills ten words, the user and then the system time
-// each a count of seconds and of microseconds.
 const Runtime_Row Runtime_Darwin_Execution_Text[] = {
   RUNTIME_DEFINED (ROUTINE, "i64", "__ada_rt_cpu_clock_of", ("ptr", "%thread", "i8", "%lasting"),
                    " nounwind", "pthread_self pthread_mach_thread_np",
@@ -52190,9 +52164,6 @@ const Runtime_Row Runtime_Darwin_Execution_Text[] = {
   NO_THREAD_CPUS_ROW
   RUNTIME_ROWS_END };
 
-// A Windows token is a thread handle. The calling thread's own is a pseudo
-// handle that means whichever thread uses it, so one that must last is a
-// duplicate (DUPLICATE_SAME_ACCESS is 2). Times count 100 ns intervals.
 const Runtime_Row Runtime_Windows_Execution_Text[] = {
   RUNTIME_DEFINED (ROUTINE, "i64", "__ada_rt_cpu_clock_of", ("ptr", "%thread", "i8", "%lasting"),
                    " nounwind", "GetCurrentThread GetCurrentProcess DuplicateHandle",

@@ -20770,7 +20770,7 @@ package body Ada.Strings.Text_Buffers.Unbounded is
       return Text;
     end;
   function From_One (Text : Wide_Wide_String) return Wide_Wide_String is
-    (Text);  -- To_Wide_Wide_String already starts at 1
+    (Text);
   function Get (Buffer : in out Buffer_Type) return String is
     (Ada.Characters.Conversions.To_String (From_One (Take (Buffer))));
   function Wide_Get (Buffer : in out Buffer_Type) return Wide_String is
@@ -22155,7 +22155,7 @@ package body Ada.Numerics.Big_Numbers.Big_Integers is
       R (N) := Unsigned_32 (Carry);
       return R;
     end;
-  function Subtract (A, B : Limb_Array) return Limb_Array is   -- A >= B
+  function Subtract (A, B : Limb_Array) return Limb_Array is
     R      : Limb_Array (0 .. A'Length - 1);
     Borrow : Unsigned_64 := 0;
     T      : Unsigned_64;
@@ -22360,7 +22360,7 @@ package body Ada.Numerics.Big_Numbers.Big_Integers is
       end;
     function From_Big_Integer (Arg : Valid_Big_Integer) return Int is
       A     : constant Limb_Array := Mag (Arg);
-      Value : Int'Base := 0;   -- the negated magnitude, which always fits
+      Value : Int'Base := 0;
       begin
         if Arg < To_Big_Integer (Int'First) or else Arg > To_Big_Integer (Int'Last) then
           raise Constraint_Error with "the big integer is outside the range of the type";
@@ -22777,7 +22777,7 @@ package body Ada.Numerics.Big_Numbers.Big_Reals is
       begin
         if Arg = 0.0 then return To_Real (0); end if;
         Exp   := Num'Exponent (Arg) - Mantissa;
-        Whole := Num'Scaling (abs Num'Base (Arg), -Exp);   -- an integer below 2**Mantissa
+        Whole := Num'Scaling (abs Num'Base (Arg), -Exp);
         while Whole /= 0.0 loop
           Chunk := Whole - Num'Base'Truncation (Whole / 2.0 ** 32) * 2.0 ** 32;
           Value := Value + Place * Longs.To_Big_Integer (Long_Long_Integer (Chunk));
@@ -22838,7 +22838,7 @@ package body Ada.Numerics.Big_Numbers.Big_Reals is
       P, Q   : Big_Integer;
       Whole  : Big_Integer;
       begin
-        P1 := Big (0);  Q1 := Big (1);   -- the convergents p(-1)/q(-1) = 1/0, p(-2)/q(-2) = 0/1
+        P1 := Big (0);  Q1 := Big (1);
         P0 := Big (1);  Q0 := Big (0);
         for Step in 1 .. 200 loop
           Whole := X.Num / X.Den;

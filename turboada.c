@@ -4064,9 +4064,6 @@ Overriding_Indicator Stated_Overriding_Indicator (const Node *declaration) {
          : declaration->subprogram_specification.overriding;
 }
 
-// GNAT's 'Unrestricted_Access is 'Unchecked_Access that asks neither an
-// aliased view nor a variable of its prefix; the attribute keeps the name it
-// was written with, which Attribute_Is_Unrestricted reads.
 Attribute_Kind Attribute_Kind_From_Name (Slice designator) {
   if (Slices_Match (designator, S ("UNRESTRICTED_ACCESS"))) return ATTRIBUTE_UNCHECKED_ACCESS;
   for (int kind = ATTRIBUTE_UNKNOWN + 1; kind < ATTRIBUTE_KIND_COUNT; kind++)
@@ -7111,9 +7108,6 @@ void Parse_For_Iteration_Scheme (Parser *parser, Node *construct, Node_List *cho
   }
 }
 
-// A loop statement with an iterator filter executes its statements for the
-// values of its parameter that satisfy the filter, RM 5.5(9/5): its
-// statements are those of an if statement whose condition is the filter.
 Node *Statement_Under_Filter (Node *filter, Node_List *statements, Location at) {
   Node *guard = Node_New (NK_IF, at);
   guard->if_statement.condition       = filter;
@@ -7717,8 +7711,6 @@ Node *Parse_Generic_Instantiation (Parser *parser, Location location, Token_Kind
   return node;
 }
 
-// RM 6.8: the body of an expression function is an expression in
-// parentheses, or an aggregate in square brackets.
 Node *Parse_Expression_Function_Return (Parser *parser, Node *node) {
   Location location = Get_Location (parser);
   Extension_Is_Enabled (location, "an expression function");
@@ -7818,10 +7810,6 @@ Node *Parse_Package_Specification (Parser *parser, Location location, Slice name
   return node;
 }
 
-// RM 7.2 lets a package body carry an aspect specification before IS, but
-// no aspect that TurboAda implements applies to one: only the verification
-// aspects, such as SPARK_Mode and Refined_State, which are dropped as they
-// are parsed.
 void Refuse_Package_Body_Aspects (const Node_List *aspects) {
   for (u32 i = 0; i < aspects->count; i++) {
     Slice spelling = aspects->items[i]->association.choices.items[0]->string_value.text;
@@ -8763,8 +8751,6 @@ Compilation_Unit_Outline Skim_Compilation_Unit (Skimmer *skimmer) {
         shared = shared or (header != TK_EOF and not regions.count);
         break;
       case TK_IS:
-        // ABSTRACT is not a reserved word of the lexer, which reads it in
-        // its context: "is abstract" ends a declaration, as "is null" does.
         if (next == TK_IDENTIFIER and Slices_Match (skimmer->text, S ("abstract")))
           next = TK_ABSTRACT;
         if (header != TK_EOF and not regions.count and leading == header) {
@@ -9271,10 +9257,6 @@ bool Declared_In_Sight_Of_Other_Units (const Symbol *declared) {
   return true;
 }
 
-// A unit of the runtime library is compiled into every module that uses
-// it, each module settling its tags as its program needs them: the library
-// files' tag layouts reconcile them, so keeping this module's output gives
-// no other module a view of its tagged types.
 bool Declared_In_A_Runtime_Library_Unit (const Symbol *declared) {
   const Symbol *unit = Library_Unit_Holding ((Symbol *) declared);
   return unit and unit->location.file
@@ -11973,10 +11955,6 @@ bool Type_Has_Shared_Part (Type *type, Shared_Access_Kind at_least) {
                                                      .context = &at_least }) != NULL;
 }
 
-// An access-to-subprogram value is a pair of addresses, the code and its
-// environment; it is read and updated indivisibly as one integer of twice the
-// address width where the target has atomics that wide: every 32-bit target
-// with 64-bit atomics, x86-64 (by CMPXCHG16B) and AArch64.
 bool Target_Has_Pointer_Pair_Atomics (void) {
   u32 pair = 2 * Target_Pointer_Bits ();
   if (pair <= Target.architecture->atomic_bits) return true;
@@ -13064,8 +13042,6 @@ void Mark_Package_Level_Objects (Node_List *declarations) {
   }
 }
 
-// A package-level object, with the cells a renaming of it keeps the renamed
-// address in: another unit reaches them all as globals.
 void Mark_Object_Package_Level (Symbol *object) {
   object->is_package_level = true;
   Symbol *slots[] = { Renaming_Field (object, address_slot),
@@ -13074,10 +13050,6 @@ void Mark_Object_Package_Level (Symbol *object) {
     if (slots[i] and slots[i] != object) slots[i]->is_package_level = true;
 }
 
-// 6.2(3/3): an explicitly aliased formal is passed by reference whatever its
-// type. An elementary formal of mode in is otherwise passed by copy, so its
-// being aliased changes how it is passed; 6.3.1 makes every view of the
-// profile agree on it.
 bool Aliased_In_Formal_Is_By_Reference (Parameter_Mode_Kind mode, bool is_aliased, Type *type) {
   return mode == MODE_IN and is_aliased and type
          and (Has_Scalar_Representation (type) or Is_Access (type));
@@ -13089,8 +13061,6 @@ bool Formal_Is_By_Reference (const Parameter_Info *formal) {
                                                            formal->parameter_type));
 }
 
-// A formal of a subprogram's profile, as the profile says it is passed: a
-// parameter symbol made for something else (a loop's element, say) is not one.
 bool Formal_Symbol_Is_Aliased_In_By_Reference (Symbol *parameter) {
   if (not parameter or not parameter->is_aliased or Get_Parameter_Mode (parameter) != MODE_IN)
     return false;
@@ -13403,9 +13373,6 @@ bool Hidden_By_The_Visibility_Cutoff (Symbol *symbol, Scope *scope) {
           scope == Semantics->cutoff_applies_to_scope) and
          symbol->creation_sequence > Semantics->visibility_cutoff and
          not Scope_Encloses (Semantics->cutoff_exempt_scope, scope) and
-         // A child library unit enters its parent's region when a with clause
-         // loads it, which may be after the place the cutoff marks: whether a
-         // with clause makes it visible here is the with clause's question.
          not Is_Child_Library_Unit (symbol);
 }
 
@@ -26865,8 +26832,6 @@ bool Reuse_Settled_Interpretation (Node *node) {
   return true;
 }
 
-// The filter of an iterator is a condition, evaluated for each value of the
-// loop parameter, which is visible in it, RM 5.5(6.1/5).
 void Resolve_Iteration_Filter (Node *construct) {
   Iteration *iteration = Get_Iteration (construct);
   if (iteration and iteration->filter) Resolve_Condition (iteration->filter);
@@ -35691,8 +35656,6 @@ bool Aspect_Item_Names_A_Subprogram (const Node *declaration, const Node *item) 
   return false;
 }
 
-// C.6(6.1/5): the six aspects of shared variable control may be specified
-// on a formal type, and then the actual must have them (C.6(12.1/5)).
 bool Aspect_May_Be_Given_On_A_Formal_Type (Aspect_Kind kind, u32 classes) {
   if (not (classes & ASPECT_BEARER_GENERIC_FORMAL) or not (classes & ASPECT_ON_TYPE)) return false;
   switch (kind) {
@@ -36714,8 +36677,6 @@ void Elaborate_Package_Specification (Symbol *package, Node *specification,
   Package_Part saved_part    = Semantics->package_part;
   int          errors_before = Error_Count;
   Node        *compilation   = Semantics->compilation_unit;
-  // A child unit is one from the start of its declarations: what they declare
-  // is seen from other units through it, not through its parent.
   if (package and compilation and compilation->kind == NK_COMPILATION_UNIT
       and compilation->compilation_unit.unit == specification
       and compilation->compilation_unit.parent_unit
@@ -44391,8 +44352,6 @@ u32 Version_Of_Unit_Named (Slice name, Compilation_Unit_Shape shape, u32 depth) 
   return version;
 }
 
-// GNAT's attributes of a package: the prefix names the package itself, which
-// must be the predefined one.
 bool Prefix_Names_The_Predefined_Package (Node *attribute, const char *package) {
   Node   *prefix  = attribute->attribute.prefix;
   Resolve_Name (prefix, NAME_AS_ENTITY);
@@ -44407,7 +44366,6 @@ bool Prefix_Names_The_Predefined_Package (Node *attribute, const char *package) 
   return false;
 }
 
-// Standard'Address_Size: the number of bits in an address, a static value.
 Type *Resolve_Address_Size_Attribute (Node *attribute) {
   if (not Extension_Is_Enabled (attribute->location, "'Address_Size")
       or not Prefix_Names_The_Predefined_Package (attribute, "STANDARD")) {
@@ -44419,9 +44377,6 @@ Type *Resolve_Address_Size_Attribute (Node *attribute) {
   return attribute->type;
 }
 
-// System'To_Address (X): the address whose bits are those of the integer X,
-// which may be negative or as large as the largest address, as C's cast of an
-// integer to a pointer gives; static when X is.
 Type *Resolve_To_Address_Attribute (Node *attribute) {
   if (not Extension_Is_Enabled (attribute->location, "'To_Address")
       or not Prefix_Names_The_Predefined_Package (attribute, "SYSTEM")) {
@@ -48892,11 +48847,6 @@ const Restricted_Name_Entity *Find_Restriction (Restricted_Name_Rule rule, Type 
                                     : &Restricted_Names.items[search.found];
 }
 
-// Whether a name written at WHERE comes while the restriction on the entity
-// holds: after the declaration that restricts it and before its full
-// declaration. Lines compare only within one source; a name in another source
-// than the full declaration is restricted only in the source that restricts
-// it, as a spec is, whose private part a package body follows.
 bool Restriction_Holds_At (const Restricted_Name_Entity *entry, Location where) {
   if (entry->full_declaration.line == UINT32_MAX)
     return where.file != entry->restricted_from.file
@@ -50410,10 +50360,6 @@ bool Search_Own_Name (Node *node, const Own_Name_Search *search) {
   if (found and search->extent == HIDING_ONLY_BY_SELECTION
       and not search->within_a_selector and node->kind != NK_SELECTED)
     found = false;
-  // Since Ada 95, RM 8.3(16) hides the declaration itself, not another
-  // entity of its name: an expanded name already resolved to a type, an
-  // object or a package, as P.Field in "function Field return P.Field",
-  // denotes no subprogram. Ada 83 hid every declaration of the designator.
   if (found and Language_Extensions
       and node->kind == NK_SELECTED and node->symbol and not search->declared
       and search->designator.operator_token == TK_EOF
@@ -57713,10 +57659,6 @@ I1 Emit_In_Range (const Type *type, Value tested, Value low_value, Value high_va
   return Emit_And_I1 (at_least, at_most);
 }
 
-// The image a thread-local object starts from in every thread, when it is
-// declared with an initial value: Thread_Local_Storage_Admits only takes one
-// that has a static image, as elaboration code would set the main thread's
-// copy and none of the others.
 const char *Thread_Local_Initial_Image (Symbol *symbol) {
   Node *made = symbol->declaration;
   if (not symbol->is_thread_local or not made or made->kind != NK_OBJECT_DECLARATION
@@ -59532,9 +59474,6 @@ Shared_Access_Kind Shared_Access_For_Representation (Shared_Access_Kind shared,
            ? SHARED_ACCESS_VOLATILE : shared;
 }
 
-// The two addresses of a pair, the first at the lower address on a
-// little-endian target, are the halves of one integer twice as wide, read or
-// written by one atomic instruction.
 Value Emit_Atomic_Pair_Load (u32 address, Representation representation) {
   u32  half  = Target_Pointer_Bits ();
   u32  whole = 2 * half;
@@ -61241,12 +61180,6 @@ void Emit_Choice_Parameter (Symbol *parameter) {
   Emit_Capture_Occurrence (Emit_Symbol_Address (parameter));
 }
 
-// A result is built in the space its caller sets aside, which the caller can
-// size only when the result type has a size of its own or default
-// discriminants to measure it by. A limited type sized by discriminants it
-// gives no defaults to is returned instead as a value is, copied from where
-// the function builds it, unless a part of it cannot be copied: a task, a
-// protected object or a limited controlled object.
 bool Type_Is_Built_In_Place (const Type *type) {
   if (not type or Is_Class_Wide (type)) return false;
   bool sized = Has_Static_Size (type)
@@ -66292,9 +66225,6 @@ void Bind_By_Reference_Actual (Symbol *symbol, u32 slot,
     actual_address               = Lower_Composite_Address (peeled);
   }
 
-  // 6.2(3/3): an explicitly aliased formal is passed by reference whatever
-  // its type, so the callee's view is the actual itself: a copy would turn an
-  // indivisible update of an atomic actual into a read and a later write.
   bool passes_the_object = symbol->parameters[slot].is_aliased and actual_address != 0 and
                            not actual_conversion;
   bool copy_semantics = formal_type and not passes_the_object and
@@ -78866,8 +78796,6 @@ const char *Spell_Interface_Table (Type *type, Type *interface) {
   Interface_Table_Pair *known = cg->module.interface_tables.items;
   u32                   count = cg->module.interface_tables.count;
   u32                   at    = 0;
-  // Two views of one type, or a subtype of the interface, have one table: its
-  // global is named by the types' names.
   while (at < count and (known[at].type != pair.type or known[at].interface != pair.interface)
          and not (Slices_Match (Tagged_Type_Name (known[at].type), of)
                   and Slices_Match (Tagged_Type_Name (known[at].interface), named)))
@@ -79347,8 +79275,6 @@ void Emit_Class_Wide_Controlled_Operation (Type *type, Value value,
 
 void Emit_Tagged_Transfer_Rule (Type *type, Transfer_Kind kind, u32 target, u32 source) {
   if (not Type_Carries_Its_Tag (type)) return;
-  // A value of an interface's class is reached through the object it views,
-  // whose own tag leads its storage; the copy goes past that word.
   if (Class_Wide_Is_Fat (type)) {
     if (kind == TRANSFER_INITIALIZE_KIND)
       Emit ("  store ptr %s, ptr %s  ; a class-wide object takes its value's tag\n",
@@ -89806,10 +89732,6 @@ bool Plan_Unroll_And_Jam (Node *node, Unroll_And_Jam *plan) {
   return true;
 }
 
-// A filtered iteration runs its body only for the values of the loop
-// parameter that satisfy the filter: an aggregate counts and builds only
-// those components, a quantified expression tests only those values, and a
-// reduction folds only those values, RM 4.3.3(23.2/5), 4.5.8(8/5), 4.5.10.
 void Lower_Filtered_Body (Node *construct, const Loop_Body *body) {
   const Loop_Body *inner  = body->data;
   Node            *filter = Get_Iteration (construct)->filter;
@@ -96076,8 +95998,6 @@ void Lower_Library_Global_Object (Node               *node,
   }
   if (symbol->is_exported) Note_Exported_Definition (symbol);
 
-  // The unit's own module keeps its constants for the modules that name them;
-  // a copy made where the unit is loaded may be dropped when unused.
   Linkage constant_linkage = not cg->module.generating_loaded_unit
                              or (symbol->defining_scope and
                                  Scope_Holds_A_Separate_Stub (symbol->defining_scope))
@@ -96141,9 +96061,6 @@ void Lower_Library_Global_Object (Node               *node,
     integer_value    = Normalized_Scalar_Value (shape->type);
     has_static_value = true;
   }
-  // Each thread starts from the image of a thread-local object, so its
-  // initial value is always written there: no elaboration code could reach
-  // the copies of the threads still to come.
   const char *static_image =
     initializer and not has_static_value and
     (shape->is_record or shape->is_constrained_array or symbol->is_thread_local) and
@@ -101126,8 +101043,6 @@ void Lower_Protected_Declaration (Node *node) {
   if (not Symbol_Emission_Of (unit)->collection_record_defined) {
     Symbol_Emission_Of (unit)->collection_record_defined = true;
     Emit_Protected_Entry_Table (node, unit);
-    // A body in a subunit of an enclosing package is compiled apart: the
-    // protected operations it defines are named here, not defined.
     if (Protected_Body_Lies_In_A_Subunit (unit) and not cg->function.current_function
         and node->kind == NK_PROTECTED_SPECIFICATION)
       Note_Protected_Operations_Called_Across (node);
@@ -101280,8 +101195,6 @@ void Emit_Protected_Entry_Index_Binding (Node *item, Symbol *entry) {
   Emit ("\n");
 }
 
-// Whether the body of a protected unit is compiled apart from its
-// declaration: it is a subunit, or lies in the body of a package that is one.
 bool Protected_Body_Lies_In_A_Subunit (const Symbol *unit) {
   for (const Symbol *at = unit; at;
        at = at->defining_scope ? at->defining_scope->owner : NULL) {
@@ -106653,10 +106566,6 @@ bool Body_Elaboration_Forced_Before (Slice callee, Slice caller) {
   return false;
 }
 
-// An order a library recorded for its own units gives way first when weak
-// edges form a cycle: libraries built apart record orders that disagree, and
-// what a body compiled elsewhere elaborates with it must still come before
-// what depends on it.
 u32 *Pending_Predecessors (Elaboration_Vertex *vertex, Elaboration_Edge_Kind kind) {
   return Elaboration_Edge_Is_Strong[kind] ? &vertex->pending.strong
          : kind == EDGE_RECORDED_ORDER    ? &vertex->pending.recorded
@@ -106696,10 +106605,6 @@ void Offer_Elaboration_Candidate (u32 number) {
   }
 }
 
-// Whether a vertex waits on itself through vertices still to elaborate: when
-// no candidate is free, some edge of such a cycle has to give way, and it
-// should be one of the cycle's own, not one a vertex merely waiting on the
-// cycle has.
 bool Vertex_Waits_On_Itself (u32 start, u32 *marks, u32 stamp) {
   Vector_Of (u32) stack = { 0 };
   const Elaboration_Vertex *first = Elaboration_Vertex_Numbered (start);
@@ -106780,9 +106685,6 @@ void Await_Vertex (u32 number, u32 stamp) {
     Await_Vertex (vertex->predecessors.items[i], stamp);
 }
 
-// A body compiled elsewhere that some library elaborates may have come into
-// the graph only through that library's recorded order: its own library file
-// still says which specifications it depends on.
 void Wire_External_Body_Dependences () {
   for (u32 number = 1; number <= Library_Elaboration.vertices.count; number++) {
     const Elaboration_Vertex *body = Elaboration_Vertex_Numbered (number);
@@ -108638,11 +108540,6 @@ bool Formal_Access_Profile_Admits (Node *formal, Symbol *wanted, Symbol *given,
                                        SUBPROGRAM_MATCH_DESIGNATED, No_Location);
 }
 
-// C.6(12.1/5): an aspect of shared variable control given on a formal type
-// is a requirement of the actual. Atomic is the stronger of the two kinds of
-// shared access, so an atomic actual meets Volatile. Independent is not
-// recorded for a type, so the actual for a formal that names it is not
-// checked.
 void Validate_Formal_Shared_Access (Node *formal, Type *actual, Location location) {
   Node_List *aspects = &formal->generic_type_parameter.aspects;
   Slice      name    = formal->generic_type_parameter.name;
@@ -110997,9 +110894,6 @@ void Adopt_Loaded_Body (Slice unit_name, Node *compilation_unit) {
   Queue_Loaded_Body (compilation_unit);
 }
 
-// Whether a package declares a generic unit, in its own declarations or in
-// those of a package nested in it: the body of the library unit then holds the
-// generic's body, which an instance anywhere needs.
 bool Package_Declares_A_Generic_Unit (Node *specification) {
   if (not specification or specification->kind != NK_PACKAGE_SPECIFICATION) return false;
   Node_List *parts[2] = { &specification->package_specification.visible_declarations,
@@ -111231,9 +111125,6 @@ bool Catalogued_Body_Is_Out_Of_Date (Slice name) {
   return false;
 }
 
-// The subunits of a body, loaded with it. QUEUED says whether their code is
-// this compilation's to emit; a body compiled elsewhere has its subunits read
-// only for the bodies of the generic units they hold, which an instance needs.
 void Load_Subunit_Bodies (Slice parent_name, Node *body) {
   Load_Subunit_Bodies_Queued (parent_name, body, true);
 }
@@ -111671,11 +111562,6 @@ bool Context_Awaits_A_Unit_Of_This_Compilation (Node *compilation_unit) {
   return false;
 }
 
-// The subunits of a body are loaded and resolved with it (Load_Subunit_Bodies),
-// so a with clause of one of them, such as a subunit of P that withs P.C while
-// P.C is compiled, holds back the body as one of its own would. The subunits
-// are read here only for their context clauses, quietly: they are parsed
-// again, and any error reported, when they are loaded.
 bool Subunits_Await_A_Unit_Of_This_Compilation (Slice parent_name, Node *body) {
   Node_List *declarations = Get_Body_Declarations (body);
   for (u32 i = 0; declarations and i < declarations->count; i++) {
