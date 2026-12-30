@@ -103630,7 +103630,119 @@ const char *Spell_Target_Words (const char *text, u32 word_bits) {
 size_t Write_Target_Words (FILE *destination, const char *text, size_t length) {
   Output_Clear (&cg->scratch.lowered);
   Lower_Target_Words (&cg->scratch.lowered, text, length, Target_Pointer_Bits ());
-  return fwrite (cg->scratch.lowered.text, 1, cg->scratch.lowered.length, destination);
+  if (not Target.system->merges_through_comdats)
+    return fwrite (cg->scratch.lowered.text, 1, cg->scratch.lowered.length, destination);
+  Output_Clear (&cg->scratch.merged);
+  Give_Comdats_In_Text (&cg->scratch.merged, cg->scratch.lowered.text,
+                        cg->scratch.lowered.length);
+  return fwrite (cg->scratch.merged.text, 1, cg->scratch.merged.length, destination);
+}
+
+bool Text_Starts_With_A_Word (const char *at, const char *end, const char *const *words,
+                              u32 count) {
+  for (u32 i = 0; i < count; i++) {
+    size_t length = strlen (words[i]);
+    if ((size_t) (end - at) >= length and memcmp (at, words[i], length) == 0) return true;
+  }
+  return false;
+}
+
+const char *Comdat_Place_In_A_Routine (const char *open, const char *end) {
+  const char *at     = open;
+  int         depth  = 0;
+  bool        quoted = false;
+  for (; at < end and *at != '\n'; at++) {
+    if (*at == '"') quoted = not quoted;
+    else if (quoted) continue;
+    else if (*at == '(') depth++;
+    else if (*at == ')' and --depth == 0) break;
+  }
+  if (at >= end or *at != ')') return NULL;
+  for (at++; at < end and *at != '\n'; at++) {
+    if (*at == '"') quoted = not quoted;
+    if (quoted or *at != ' ') continue;
+    if (Text_Starts_With_A_Word (at, end, (const char *const[]){ " comdat" }, 1)) return NULL;
+    if (Text_Starts_With_A_Word (at, end, Words_After_A_Routines_Comdat,
+                                 Count_Of (Words_After_A_Routines_Comdat)))
+      return at;
+  }
+  return NULL;
+}
+
+const char *Comdat_Place_In_An_Object (const char *at, const char *end) {
+  const char *place  = NULL;
+  const char *ended  = at;
+  int         depth  = 0;
+  bool        quoted = false;
+  bool        stored = false;
+  for (; at < end; at++) {
+    char letter = *at;
+    if (letter == '"') quoted = not quoted;
+    if (quoted) continue;
+    if (letter == ';') {
+      while (at < end and *at != '\n') at++;
+      if (at >= end) return NULL;
+      letter = '\n';
+    }
+    if (letter == '\n') {
+      if (depth > 0) continue;
+      return stored ? place ? place : ended : NULL;
+    }
+    if (depth == 0 and not stored) {
+      if (Text_Starts_With_A_Word (at, end, (const char *const[]){ "alias ", "ifunc " }, 2))
+        return NULL;
+      stored = Text_Starts_With_A_Word (at, end, Words_Of_An_Objects_Storage,
+                                        Count_Of (Words_Of_An_Objects_Storage));
+    }
+    if (letter == '(' or letter == '[' or letter == '{') depth++;
+    else if (letter == ')' or letter == ']' or letter == '}') depth--;
+    else if (letter == ',' and depth == 0 and not place) {
+      if (Text_Starts_With_A_Word (at, end, (const char *const[]){ ", comdat" }, 1)) return NULL;
+      if (Text_Starts_With_A_Word (at, end, Words_After_An_Objects_Comdat,
+                                   Count_Of (Words_After_An_Objects_Comdat)))
+        place = at;
+    }
+    if (letter != ' ' and letter != '\t') ended = at + 1;
+  }
+  return NULL;
+}
+
+void Give_Comdats_In_Text (Output_Buffer *into, const char *text, size_t length) {
+  const char *end     = text + length;
+  const char *written = text;
+  for (const char *line = text; line < end;) {
+    const char *next    = memchr (line, '\n', (size_t) (end - line));
+    const char *stop    = next ? next : end;
+    bool        routine = Text_Starts_With_A_Word (line, end,
+                                                   (const char *const[]){ "define " }, 1);
+    const char *named   = routine ? memchr (line, GLOBAL_SIGIL, (size_t) (stop - line))
+                        : *line == GLOBAL_SIGIL ? line : NULL;
+    const char *after   = named ? named + 1 : NULL;
+    if (after and after < stop and *after == '"') {
+      after = memchr (after + 1, '"', (size_t) (stop - after - 1));
+      after = after ? after + 1 : NULL;
+    } else
+      while (after and after < stop and *after != '(' and *after != ' ') after++;
+    const char *linkage = routine ? line + strlen ("define ") : after;
+    while (linkage and not routine and linkage < stop and (*linkage == ' ' or *linkage == '='))
+      linkage++;
+    const char *place = after and linkage
+                        and Text_Starts_With_A_Word (linkage, stop, Replaceable_Linkage_Words,
+                                                     Count_Of (Replaceable_Linkage_Words))
+                          ? routine ? Comdat_Place_In_A_Routine (after, end)
+                                    : Comdat_Place_In_An_Object (linkage, end)
+                          : NULL;
+    if (place) {
+      Output_Write (into, written, (size_t) (line - written));
+      Output_Format (into, COMDAT_DECLARATION_FORMAT, (int) (after - named - 1), named + 1);
+      Output_Write (into, line, (size_t) (place - line));
+      Output_Write (into, routine ? " comdat" : ", comdat", strlen (", comdat") - routine);
+      written = place;
+      next    = memchr (place, '\n', (size_t) (end - place));
+    }
+    line = next ? next + 1 : end;
+  }
+  Output_Write (into, written, (size_t) (end - written));
 }
 
 void Note_Apart_Range (u64 at, u64 length) {
@@ -103872,7 +103984,7 @@ void Code_Generator_Finish () {
     &cg->function.frame,     &cg->function.prologue, &cg->function.body,
     &cg->debug.metadata,     &cg->scratch.emit,      &cg->scratch.call,
     &cg->scratch.assignment, &cg->scratch.stemmed,   &cg->scratch.name,
-    &cg->scratch.lowered };
+    &cg->scratch.lowered,    &cg->scratch.merged };
   for (u32 i = 0; i < Count_Of (buffers); i++) Output_Release (buffers[i]);
   Output_Release (&Emitted.operands);
   free (cg->ir.register_spellings.spellings);
@@ -113621,8 +113733,15 @@ int Build_Partitions (const Driver_Request *request, const char *const *sources,
   for (u32 i = 0; i < Distribution.partitions.count and status == 0; i++) {
     const Partition *partition = &Distribution.partitions.items[i];
     if (not Partition_Is_Built (i + 1) and Distribution.surveyed) continue;
-    char *executable = Format_Alloc ("%s.%s", request->output, partition->name);
-    for (char *letter = executable + strlen (request->output); *letter; letter++)
+    Slice  suffix = Slice_Of_Text (Partition_Platform (partition).system->linker.executable_suffix);
+    Slice  output = Slice_Of_Text (request->output);
+    size_t stem   = output.length > suffix.length and suffix.length
+                    and Slices_Match_Folded ((Slice){ output.data + output.length - suffix.length,
+                                                      suffix.length }, suffix, 0)
+                      ? output.length - suffix.length : output.length;
+    char *executable = Format_Alloc ("%.*s.%s%.*s", (int) stem, request->output, partition->name,
+                                     (int) suffix.length, suffix.data);
+    for (char *letter = executable + stem; *letter; letter++)
       *letter = (char) tolower ((unsigned char) *letter);
     FILE *claimed = NULL;
     char *ir_path = Host_Claim_Unique (executable, ".native.ll", &claimed);

@@ -373,7 +373,10 @@ partitions must reach each other starts \`scenario partitions', and is not
 applicable on a host where the partitions of a program have nowhere to
 meet (Windows).  One that builds for a processor the host's LLVM may not
 generate code for calls \`generates_code_or_unavailable LOG' on the log of
-a build that failed, and is unavailable when that is why.
+a build that failed, and is unavailable when that is why.  A shell script
+that stands in for a tool the compiler starts by name is made with
+\`stand_in SCRIPT': on Windows, where a program is an .exe, it gets one
+beside it that hands its arguments to the script.
 
 Benchmark modes, reached as \`$SELF bench MODE'.  The programs are embedded
 in this script; bench/README.md describes the harness.
@@ -897,6 +900,40 @@ partitions_meet(){ [ "$TA_HOST" != windows ]; }
 generates_code_or_unavailable(){
     ! grep -q 'libLLVM found but it was built without' "$1" ||
         { echo "N/A: $(grep -m1 -o 'libLLVM found but it was built without[^(]*' "$1")"; exit 77; }
+}
+
+stand_in(){
+    local script=$1
+    chmod +x "$script"
+    [ "$TA_HOST" = windows ] || return 0
+    cat > "$script.launcher.c" <<'LAUNCHER'
+#include <process.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+int main (int argc, char **argv) {
+  static char script[4096];
+  char      **passed = calloc ((size_t) argc + 3, sizeof *passed);
+  DWORD       length = GetModuleFileNameA (NULL, script, sizeof script - 1);
+  if (!passed || length < 5 || length >= sizeof script - 1) return 126;
+  script[length - 4] = 0;
+  for (char *at = script; *at; at++) if (*at == '\\') *at = '/';
+  passed[0] = "bash";
+  passed[1] = script;
+  for (int i = 1; i < argc; i++) {
+    char *quoted = argv[i];
+    if (!*quoted || strpbrk (quoted, " \t")) {
+      quoted = malloc (strlen (argv[i]) + 3);
+      if (!quoted) return 126;
+      strcat (strcat (strcpy (quoted, "\""), argv[i]), "\"");
+    }
+    passed[i + 1] = quoted;
+  }
+  return (int) _spawnvp (_P_WAIT, "bash", (const char *const *) passed);
+}
+LAUNCHER
+    "${TA_CC:-cc}" -O1 -w -o "$script.exe" "$script.launcher.c" ||
+        { echo "N/A: no C compiler here builds the program that starts a stand-in script"; exit 77; }
 }
 
 scenario(){
@@ -1439,7 +1476,7 @@ judge_project(){
         fi
     fi
     if [ "$TA_HOST" = windows ]; then
-        sed -i "s/^\(Linked '.*\)\.exe'\$/\1'/" "$dir/actual"
+        sed -i "s/^\(Linked '.*\)\.exe'\$/\1'/; s/^\(Compiled '.*' -> '.*\)\.exe'\$/\1'/" "$dir/actual"
     fi
     if [ "${TA_ACCEPT:-0}" = 1 ]; then
         if [ "$kind" = build ] && [ -f "$cases/$case.known" ]; then

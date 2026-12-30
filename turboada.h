@@ -15154,6 +15154,7 @@ typedef struct {
   Output_Buffer stemmed;
   Output_Buffer name;
   Output_Buffer lowered;
+  Output_Buffer merged;
 } Emission_Workspaces;
 
 typedef struct {
@@ -22375,6 +22376,15 @@ const Target_Word Target_Words[] = {
 #undef TARGET_WORD_ROW
 };
 
+#define COMDAT_DECLARATION_FORMAT "$%.*s = comdat any\n"
+
+const char *const Replaceable_Linkage_Words[] = {
+  "linkonce_odr ", "linkonce ", "weak_odr ", "weak " };
+const char *const Words_After_A_Routines_Comdat[] = {
+  " align ", " gc ", " prefix ", " prologue ", " personality ", " !", " {" };
+const char *const Words_After_An_Objects_Comdat[] = { ", align ", ", section ", ", !" };
+const char *const Words_Of_An_Objects_Storage[]   = { "global ", "constant " };
+
 const Target_Word *Target_Word_Spelled     (Slice spelling);
 const Target_Word *Next_Target_Word        (const char *text, size_t length, size_t *at,
                                             size_t *start);
@@ -22383,6 +22393,11 @@ void               Lower_Target_Words      (Output_Buffer *into, const char *tex
                                             u32 word_bits);
 const char        *Spell_Target_Words      (const char *text, u32 word_bits);
 size_t             Write_Target_Words      (FILE *destination, const char *text, size_t length);
+bool               Text_Starts_With_A_Word (const char *at, const char *end,
+                                            const char *const *words, u32 count);
+const char        *Comdat_Place_In_A_Routine (const char *open, const char *end);
+const char        *Comdat_Place_In_An_Object (const char *at, const char *end);
+void               Give_Comdats_In_Text    (Output_Buffer *into, const char *text, size_t length);
 void        Write_Module_With_Reachable_Runtime  (FILE *destination, size_t zone_begin,
                                                   size_t zone_end);
 void        Note_Elaboration_Roots               ();
