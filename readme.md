@@ -9,7 +9,6 @@
 ## News
 *Notable changes between releases:*
 ### v1.8
-NOTE: *Still in process of stabilization - releases incoming*
 - New targets added including *x86*, *MIPS*, *SPARC*, *VxWorks*, etc
 - Full Ada 2022 support:
   - "Zero-overhead" tagged types

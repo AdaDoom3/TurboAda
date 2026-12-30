@@ -25985,7 +25985,8 @@ are recorded.
 > those of the projects it names, are the program; each partition is
 > compiled whole from them, as `--partition` compiles it, and written to
 > the executable directory as *project*`.`*partition*, the partition's
-> name in lower case, or as `-o` says. The project's `Main` and the
+> name in lower case and before the suffix an executable has on the
+> system (`.exe` on Windows), or as `-o` says. The project's `Main` and the
 > switches of its `Compiler`, `Builder`, `Binder` and `Linker` packages
 > take no part in such a build, a source in another language is refused,
 > and `--only-partition` chooses among the partitions as it does without
@@ -27106,7 +27107,7 @@ compilation units.
 |---|---|
 | `-I <dir>` | adds a directory to those searched for the source of a unit a with clause names |
 | `-o <file>` | names the executable, or the output of `--ir` |
-| `--partition <name>=<main>[:<unit>,...][@<triple>]` | builds the program as partitions, one option for each: `<main>` is the partition's main subprogram, which may be left out, each `<unit>` a remote call interface or shared passive unit assigned to it, and `<triple>` the target the partition is built for where that is not the command's; a project file states the same map ([F.5](#f5-project-files--p)); the executables are `<file>.<name>`, the name in lower case (see [10.5](#105-elaboration-of-library-units)) |
+| `--partition <name>=<main>[:<unit>,...][@<triple>]` | builds the program as partitions, one option for each: `<main>` is the partition's main subprogram, which may be left out, each `<unit>` a remote call interface or shared passive unit assigned to it, and `<triple>` the target the partition is built for where that is not the command's; a project file states the same map ([F.5](#f5-project-files--p)); the executables are `<file>.<name>`, the name in lower case and followed by the suffix an executable has on the target (`<file>.<name>.exe` on Windows; a `<file>` that ends in that suffix gives it up to the name) (see [10.5](#105-elaboration-of-library-units)) |
 | `--only-partition <name>` | of the partitions named, builds this one; the option may be repeated |
 | `--unit-index=<n>` | compiles only the n-th compilation unit of the first input file |
 | `--unit-map=<file>` | reads lines of the form `<unit>%s <path>` or `<unit>%b <path>`, each naming the file that holds the specification or the body of a unit |
