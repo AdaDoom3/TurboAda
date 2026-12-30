@@ -3620,6 +3620,12 @@ typedef enum {
   _ (VERSION,           ATTRIBUTE_PREFIX_ANY,                                                      \
      TYPE_CLASS_ANY,                       PREFIX_ENTITY_ANY,                                      \
      PREFIX_ENTITY_VALUE,      ATTRIBUTE_RESULT_STRING)                                            \
+  _ (TO_ADDRESS,        ATTRIBUTE_PREFIX_ANY,                                                      \
+     TYPE_CLASS_ANY,                       PREFIX_ENTITY_ANY,                                      \
+     PREFIX_ENTITY_SUBPROGRAM, ATTRIBUTE_RESULT_ADDRESS)                                           \
+  _ (ADDRESS_SIZE,      ATTRIBUTE_PREFIX_ANY,                                                      \
+     TYPE_CLASS_ANY,                       PREFIX_ENTITY_ANY,                                      \
+     PREFIX_ENTITY_VALUE,      ATTRIBUTE_RESULT_UNIVERSAL_INTEGER)                                 \
   _ (BODY_VERSION,      ATTRIBUTE_PREFIX_ANY,                                                      \
      TYPE_CLASS_ANY,                       PREFIX_ENTITY_ANY,                                      \
      PREFIX_ENTITY_VALUE,      ATTRIBUTE_RESULT_STRING)
@@ -3786,10 +3792,14 @@ typedef enum {
      ASPECT_ROUTE_PRAGMA,                ASPECT_ON_ANY_ENTITY)                                     \
   _ (UNREFERENCED,         ASPECT_ARGUMENT_BOOLEAN,    ASPECT_IMPLEMENTATION_DEFINED,              \
      ASPECT_ROUTE_PRAGMA,                ASPECT_ON_ANY_ENTITY)                                     \
+  _ (THREAD_LOCAL_STORAGE, ASPECT_ARGUMENT_BOOLEAN,    ASPECT_IMPLEMENTATION_DEFINED,              \
+     ASPECT_ROUTE_PRAGMA,                ASPECT_ON_OBJECT)                                         \
   _ (PURE,                 ASPECT_ARGUMENT_BOOLEAN,    ASPECT_LANGUAGE_DEFINED,                    \
      ASPECT_ROUTE_PRAGMA,                ASPECT_ON_PACKAGE | ASPECT_ON_SUBPROGRAM)                 \
   _ (PREELABORATE,         ASPECT_ARGUMENT_BOOLEAN,    ASPECT_LANGUAGE_DEFINED,                    \
      ASPECT_ROUTE_PRAGMA,                ASPECT_ON_PACKAGE | ASPECT_ON_SUBPROGRAM)                 \
+  _ (ELABORATE_BODY,       ASPECT_ARGUMENT_BOOLEAN,    ASPECT_LANGUAGE_DEFINED,                    \
+     ASPECT_ROUTE_PRAGMA,                ASPECT_ON_PACKAGE)                                        \
   _ (PRIORITY,             ASPECT_ARGUMENT_EXPRESSION, ASPECT_LANGUAGE_DEFINED,                    \
      ASPECT_ROUTE_UNIT_EXPRESSION,       ASPECT_ON_TASK | ASPECT_ON_PROTECTED_UNIT |               \
                                          ASPECT_ON_SUBPROGRAM)                                     \
@@ -3918,8 +3928,32 @@ const Aspect_Alias Aspect_Alias_Table[] = {
 };
 #undef ASPECT_ALIAS_ROW
 
+// The aspects SPARK defines for GNATprove, which proves what they state and
+// the compiler does not check: GNAT accepts them and generates nothing for
+// them, and so does TurboAda, so that SPARK sources compile unchanged. The
+// aspect definition is parsed and then dropped with the aspect.
+#define VERIFICATION_ASPECT_LIST(_)                                         \
+  _ (Abstract_State) _ (Always_Terminates) _ (Annotate) _ (Async_Readers)   \
+  _ (Async_Writers) _ (Constant_After_Elaboration) _ (Contract_Cases)       \
+  _ (Depends) _ (Effective_Reads) _ (Effective_Writes)                      \
+  _ (Exceptional_Cases) _ (Exit_Cases) _ (Extensions_Visible) _ (Ghost)     \
+  _ (Global) _ (Initial_Condition) _ (Initializes) _ (No_Caching)           \
+  _ (Part_Of) _ (Program_Exit) _ (Refined_Depends) _ (Refined_Global)       \
+  _ (Refined_Post) _ (Refined_State) _ (Relaxed_Initialization)             \
+  _ (Side_Effects) _ (SPARK_Mode) _ (Subprogram_Variant)                    \
+  _ (Volatile_Function)
+
+#define VERIFICATION_ASPECT_ROW(name) S (#name),
+const Slice Verification_Aspect_Table[] = {
+  VERIFICATION_ASPECT_LIST (VERIFICATION_ASPECT_ROW)
+};
+#undef VERIFICATION_ASPECT_ROW
+
 Aspect_Kind         Aspect_Kind_From_Name     (Slice designator);
 const Aspect_Alias *Aspect_Alias_Named        (Slice designator);
+bool                Aspect_Is_For_Verification (Slice designator);
+bool                Aspect_May_Be_Given_On_A_Formal_Type (Aspect_Kind kind, u32 classes);
+void                Refuse_Package_Body_Aspects (const Node_List *aspects);
 const char         *Aspect_Designators_Phrase (u64 kinds);
 
 typedef struct Aspect_Origin {
@@ -4072,7 +4106,7 @@ typedef enum {
   _ (PRECONDITION,             EXTENSION,              IN_SUBPROGRAM_BODY,                        \
      CONDITION,              PLAIN,    Resolve_Pragma_Contract,             PRE)                  \
   _ (THREAD_LOCAL_STORAGE,     EXTENSION,              ANYWHERE,                                  \
-     LOCAL_NAME,             PLAIN,    Resolve_Pragma_Thread_Local_Storage, NONE)                 \
+     LOCAL_NAME,             PLAIN,    Resolve_Pragma_Thread_Local_Storage, THREAD_LOCAL_STORAGE) \
   _ (UNCHECKED_UNION,          EXTENSION,              ANYWHERE,                                  \
      REPRESENTED_NAME,       PLAIN,    Resolve_Pragma_Unchecked_Union,      UNCHECKED_UNION)      \
   _ (WEAK_EXTERNAL,            EXTENSION,              ANYWHERE,                                  \
@@ -6848,6 +6882,7 @@ bool                  Tag_Is_Left_Out                  (const Type *type);
 bool                  Tag_Is_Pinned                    (const Type *top);
 void                  Pin_Tag_Of                       (const Type *top);
 bool                  Declared_In_Sight_Of_Other_Units (const Symbol *declared);
+bool                  Declared_In_A_Runtime_Library_Unit (const Symbol *declared);
 bool                  Other_Modules_See                (const Type *type);
 void                  Need_Tags_A_Subunit_Sees         (Location stub);
 void                  Settle_Tag_Presence              (Node *declaration, Type *type);
@@ -7823,8 +7858,12 @@ bool Parameter_Is_By_Reference (Parameter_Mode_Kind mode);
 
 Parameter_Mode_Kind Get_Parameter_Mode (Symbol *symbol);
 
+void Mark_Object_Package_Level (Symbol *object);
 void Mark_Package_Level_Objects (Node_List *declarations);
 
+bool Aliased_In_Formal_Is_By_Reference (Parameter_Mode_Kind mode, bool is_aliased, Type *type);
+bool Formal_Is_By_Reference (const Parameter_Info *formal);
+bool Formal_Symbol_Is_Aliased_In_By_Reference (Symbol *parameter);
 bool Parameter_Passed_By_Reference          (Parameter_Mode_Kind mode, Type *type);
 bool Parameter_Needs_Constrained_Flag       (Parameter_Mode_Kind mode, Type *type);
 bool Parameter_Reserves_A_Discriminant_Word (const Symbol *symbol);
@@ -9883,6 +9922,8 @@ u32                  Version_Of_Source               (u16 file);
 u32                  Version_Of_Unit_Named           (Slice name, Compilation_Unit_Shape shape,
                                                       u32 depth);
 Type                *Resolve_Version_Attribute       (Node *attribute);
+Type                *Resolve_To_Address_Attribute    (Node *attribute);
+Type                *Resolve_Address_Size_Attribute  (Node *attribute);
 bool                 Declared_At_The_Library_Level   (const Symbol *denoted);
 void                 Specify_Default_Value           (Node *node, Type *target_type);
 Symbol              *Current_Instance_Named          (Slice name, Location at);
@@ -11723,6 +11764,7 @@ bool               Subprogram_Is_Declared_Imported     (const Symbol *entity);
 void               Resolve_Pragma_Weak_External        (Node *node);
 void               Resolve_Pragma_Discard_Names        (Node *node);
 bool               Thread_Local_Storage_Admits         (Symbol *entity);
+const char        *Thread_Local_Initial_Image          (Symbol *symbol);
 bool               Object_Lives_Once_Per_Program       (const Symbol *entity);
 
 bool Pragma_Is_Admitted            (Node *node, const Pragma_Properties *pragma);
@@ -12800,6 +12842,7 @@ typedef struct {
   Location             where;
   u32                  found;
 } Restriction_Search;
+bool                Restriction_Holds_At     (const Restricted_Name_Entity *entry, Location where);
 void                Earliest_Restriction     (Restriction_Search *search, const void *identity);
 Constituent_Verdict Private_Restriction_Step (const Type *type, const Constituent_Walk *walk);
 const Restricted_Name_Entity *Restriction_On_Constant_Name (const Node *node);
@@ -13719,6 +13762,8 @@ typedef struct {
   _ (ATTRIBUTE_PARTITION_ID,      .gate = ATTRIBUTE_NAMED_GATE)                                \
   _ (ATTRIBUTE_VERSION,           .gate = ATTRIBUTE_NAMED_GATE)                                \
   _ (ATTRIBUTE_BODY_VERSION,      .gate = ATTRIBUTE_NAMED_GATE)                                \
+  _ (ATTRIBUTE_TO_ADDRESS,        .gate = ATTRIBUTE_NAMED_GATE)                                \
+  _ (ATTRIBUTE_ADDRESS_SIZE,      .gate = ATTRIBUTE_NAMED_GATE)                                \
   _ (ATTRIBUTE_STORAGE_POOL,      .gate = ATTRIBUTE_NAMED_GATE)                                \
   _ (ATTRIBUTE_STREAM_SIZE,       .gate = "the stream attributes")                             \
   _ (ATTRIBUTE_OBJECT_SIZE,       .gate = ATTRIBUTE_NAMED_GATE)                                \
@@ -16512,6 +16557,8 @@ bool                      Lowering_Builds_In_Place      ();
 bool                      Type_Is_Built_In_Place        (const Type *type);
 Constituent_Verdict       Built_In_Place_Step           (const Type *type,
                                                          const Constituent_Walk *walk);
+Constituent_Verdict       Uncopyable_Part_Step          (const Type *type,
+                                                         const Constituent_Walk *walk);
 Constituent_Verdict       Immutably_Limited_Part_Step   (const Type *type,
                                                          const Constituent_Walk *walk);
 bool                      Function_Builds_In_Place      (const Symbol *function);
@@ -16572,6 +16619,7 @@ void Emit_Constrained_Slot_Reference (Symbol *symbol);
 u32  Emit_Actual_Constrained_Flag    (Node *actual);
 u32  Emit_Actual_Constraint_Word     (Node *actual, Type *formal_type);
 u32  Emit_Name_Capacity              (Node *name, Type *type);
+bool Protected_Body_Lies_In_A_Subunit (const Symbol *unit);
 bool Symbol_Names_A_Subunit          (const Symbol *symbol);
 bool Has_Stable_Library_Name         (const Symbol *symbol);
 void Note_Separate_Boundary_Callee   (Symbol *symbol);
@@ -17484,6 +17532,7 @@ typedef struct {
   _ (ATTRIBUTE_MAX_SIZE_IN_STORAGE_ELEMENTS,                             \
      Lower_Largest_Allocation_Attribute)                                 \
   _ (ATTRIBUTE_ADDRESS,            Lower_Address_Attribute)              \
+  _ (ATTRIBUTE_TO_ADDRESS,         Lower_To_Address_Attribute)           \
   _ (ATTRIBUTE_POS,                Lower_Pos_Attribute)                  \
   _ (ATTRIBUTE_VAL,                Lower_Val_Attribute)                  \
   _ (ATTRIBUTE_SUCC,               Lower_Step_Attribute)                 \
@@ -17533,6 +17582,7 @@ Value             Emit_Sized_Subtype_Bits      (const Attribute_Context *context
 Value             Emit_Run_Time_Element_Bits   (Node *prefix, Type *sized_type,
                                                 Representation arithmetic_representation);
 Value             Lower_Address_Attribute      (const Attribute_Context *context);
+Value             Lower_To_Address_Attribute   (const Attribute_Context *context);
 Value             Lower_Pos_Attribute          (const Attribute_Context *context);
 Value             Lower_Val_Attribute          (const Attribute_Context *context);
 Value             Lower_Step_Attribute         (const Attribute_Context *context);
@@ -19264,7 +19314,8 @@ const bool Pragma_Is_The_Implementations_Own[PRAGMA_KIND_COUNT] = {
 
 #define IMPLEMENTATION_ATTRIBUTE_LIST(_)                                      \
   _ (ASM_INPUT)  _ (ASM_OUTPUT) _ (RANGE_LENGTH) _ (MANTISSA)   _ (EMAX)       \
-  _ (SAFE_EMAX)  _ (EPSILON)    _ (LARGE)        _ (SAFE_SMALL) _ (SAFE_LARGE)
+  _ (SAFE_EMAX)  _ (EPSILON)    _ (LARGE)        _ (SAFE_SMALL) _ (SAFE_LARGE)   \
+  _ (TO_ADDRESS) _ (ADDRESS_SIZE)
 
 #define IMPLEMENTATION_ATTRIBUTE_ROW(name) [ATTRIBUTE_##name] = true,
 const bool Attribute_Is_The_Implementations_Own[ATTRIBUTE_KIND_COUNT] = {
@@ -22924,6 +22975,7 @@ _Static_assert (
   _ (dynamic_loading)                                                     \
   _ (task_float_setup)                                                    \
   _ (task_name)                                                           \
+  _ (execution)                                                           \
   _ (files)                                                               \
   _ (directories)                                                         \
   _ (shared_storage)
@@ -23018,6 +23070,7 @@ void Emit_Runtime_Group (u8 group, const Runtime_Profile *profile);
   _ (CORE,    NONE,   RUNTIME_PART (environment))                         \
   _ (CORE,    NONE,   RUNTIME_PART (memory_pages))                        \
   _ (CORE,    NONE,   RUNTIME_PART (dynamic_loading))                     \
+  _ (CORE,    NONE,   RUNTIME_PART (execution))                           \
   _ (CORE,    NONE,   RUNTIME_TEXT (Runtime_Tagged_Text))                 \
   _ (TASKING, NONE,   RUNTIME_TEXT (Runtime_Tasking_Banner_Text))         \
   _ (TASKING, NONE,   RUNTIME_TEXT (Runtime_Delay_Text))                  \
@@ -23607,6 +23660,7 @@ typedef struct {
   struct {
     u32 strong;
     u32 weak;
+    u32 recorded;
   }                            pending;
   Vector_Of (Elaboration_Edge) successors;
   Vector_Of (u32)              predecessors;
@@ -23614,7 +23668,7 @@ typedef struct {
 
 typedef struct {
   u32  vertex;
-  bool freely_elaborable;
+  u8   rank;
 } Elaboration_Candidate;
 
 typedef struct {
@@ -23658,9 +23712,12 @@ bool                Body_Elaboration_Forced_Before (Slice callee, Slice caller);
 u32 *Pending_Predecessors        (Elaboration_Vertex *vertex, Elaboration_Edge_Kind kind);
 bool Candidate_Precedes          (Elaboration_Candidate left, Elaboration_Candidate right);
 void Offer_Elaboration_Candidate (u32 number);
+bool Vertex_Waits_On_Itself (u32 start, u32 *marks, u32 stamp);
+u32  Take_Cycle_Breaking_Candidate ();
 u32  Take_Elaboration_Candidate  ();
 void Elaborate_Vertex            (u32 number);
 void Await_Vertex                (u32 number, u32 stamp);
+void Wire_External_Body_Dependences ();
 void Defer_To_External_Bodies    ();
 bool Compute_Elaboration_Order   ();
 
@@ -24195,13 +24252,13 @@ bool             Names_An_Api_Library_Unit     (Slice name);
 void             Note_Api_Library_Unit         (Node *named, Slice spelling);
 #define UNPROVIDED_CHILDREN_LIST(_)                                \
   _ ("Ada",                    "name a child unit, as in Ada.Text_IO") \
-  _ ("Ada.Characters",         "there is no Latin_9")              \
-  _ ("Ada.Strings",            "there are no text buffers")        \
-  _ ("Ada.Numerics",           "there are no real and complex arrays") \
-  _ ("Ada.Real_Time",          "there are no execution-time clocks")   \
-  _ ("System.Multiprocessors", "there are no dispatching domains")
+  _ ("Ada.Characters",         "there is no Latin_9")
 
-#define LATER_ROOT_UNIT_LIST(_) _ ("ADA", true) _ ("INTERFACES", true) _ ("SYSTEM", false)
+// The root units whose names the legacy library may serve: the language's
+// own, TURBOADA for this implementation's packages, and GNAT for the
+// renamings of them that let sources written for GNAT compile unchanged.
+#define LATER_ROOT_UNIT_LIST(_) _ ("ADA", true) _ ("INTERFACES", true) _ ("SYSTEM", false) \
+                                _ ("TURBOADA", true) _ ("GNAT", true)
 
 bool             Unit_Came_After_1983          (Slice name);
 Runtime_Library *Runtime_Library_Declaring     (Slice name, bool body);
@@ -24266,6 +24323,7 @@ void        Unit_Source_Map_Load   (const char *path);
 Unit_Source Unit_Source_Map_Source (Slice unit, bool body);
 Unit_Source Lookup_Path            (Slice name);
 Unit_Source Lookup_Path_Body       (Slice name);
+bool Package_Declares_A_Generic_Unit (Node *specification);
 bool  Specification_Declares_A_Generic_Unit (Node *compilation_unit);
 
 void  Adopt_Loaded_Body (Slice unit_name,
@@ -24298,7 +24356,9 @@ void  Load_Child_Library_Unit                (Slice name, Unit_Source given);
 void  Mark_Exported_Objects_Package_Level    (Symbol *package);
 bool  Compilation_Holds_A_Subunit_Of         (Slice name);
 void  Load_Library_Unit_Body                 (const Library_Unit_Load *load);
-bool  Body_Awaits_A_Unit_Of_This_Compilation (Node *body_compilation_unit);
+bool  Context_Awaits_A_Unit_Of_This_Compilation (Node *compilation_unit);
+bool  Subunits_Await_A_Unit_Of_This_Compilation (Slice parent_name, Node *body);
+bool  Body_Awaits_A_Unit_Of_This_Compilation (Slice name, Node *body_compilation_unit);
 void  Resolve_Library_Body                   (Slice name, Node *body_compilation_unit,
                                               bool code_already_compiled);
 void  Resolve_Deferred_Library_Bodies        (void);
@@ -24320,6 +24380,7 @@ void  ALI_Wire_Dependency_Elaborations    (ALI_Cache_Entry *entry,
 void  Note_Precompiled_Elaboration        (Slice name);
 bool  Catalogued_Body_Is_Out_Of_Date      (Slice name);
 void Load_Subunit_Bodies (Slice parent_name, Node *body);
+void Load_Subunit_Bodies_Queued (Slice parent_name, Node *body, bool queued);
 void  Load_Stub_Subunit_Closures          (Slice name);
 Symbol *Install_Predefined_Declarations (const char *text,
                                          const char *origin);
@@ -24581,6 +24642,9 @@ Dialect_Switch_Result Dialect_Apply_Check_Level (Dialect_Kind dialect,
   _ ("-gnatec=",      PREFIX, UNSUPPORTED,   NONE,            NULL)           \
   _ ("-gnatem=",      PREFIX, UNSUPPORTED,   NONE,            NULL)           \
   _ ("-gnateT=",      PREFIX, UNSUPPORTED,   NONE,            NULL)           \
+  _ ("-Og",           EXACT,  MAPPED,        OPTIMIZATION,    "-O1")           \
+  _ ("-Ofast",        EXACT,  MAPPED,        OPTIMIZATION,    "-O3")           \
+  _ ("-Oz",           EXACT,  MAPPED,        OPTIMIZATION,    "-Os")           \
   _ ("-gnatw",        PREFIX, MAPPED,        WARNING_LETTERS, NULL)           \
   _ ("-gnaty",        PREFIX, UNSUPPORTED,   NONE,            NULL)           \
   _ ("-gnatV",        PREFIX, UNSUPPORTED,   NONE,            NULL)           \
@@ -24632,7 +24696,7 @@ const Dialect_Flag_Properties Ghs_Flag_Table[] = {
 #undef DIALECT_FLAG_ROW
 enum { GNAT_FLAG_COUNT = sizeof Gnat_Flag_Table / sizeof *Gnat_Flag_Table };
 enum { GHS_FLAG_COUNT  = sizeof Ghs_Flag_Table  / sizeof *Ghs_Flag_Table  };
-_Static_assert (GNAT_FLAG_COUNT == 30, "GNAT_FLAG_LIST row count");
+_Static_assert (GNAT_FLAG_COUNT == 33, "GNAT_FLAG_LIST row count");
 _Static_assert (GHS_FLAG_COUNT  == 17, "GHS_FLAG_LIST row count");
 
 typedef enum {
@@ -25960,6 +26024,7 @@ typedef struct {
   .spelling              = "x86_64",                                  \
   .alias                 = "amd64",                                   \
   .llvm_backend          = "X86",                                     \
+  .baseline_features     = "+cx16",                                   \
   .byte_order            = BYTE_ORDER_LITTLE,                         \
   .scalar_alignments     = NATURAL_SCALAR_ALIGNMENTS,                 \
   .atomic_bits           = 64,                                        \
@@ -26978,6 +27043,10 @@ enum { TARGET_TRIPLE_WORD_LIMIT = 5 };
            202,  202,   98,  422,  422,  422,  221,  422, 5194, 6422, 4422,  142,  422)            \
   column (_, sched_getaffinity, WORDS,                                                             \
            204,  204,  123,  123,  242,  242,  223,  223, 5196, 6196, 4240,  260,  312)            \
+  column (_, sched_setaffinity, WORDS,                                                             \
+           203,  203,  122,  122,  241,  241,  222,  222, 5195, 6195, 4239,  261,  311)            \
+  column (_, gettid,            WORDS,                                                             \
+           186,  186,  178,  178,  224,  224,  207,  207, 5178, 6178, 4222,  143,  221)            \
   column (_, clock_gettime,     WORDS,                                                             \
            228,  228,  113,  403,  403,  403,  246,  403, 5222, 6403, 4403,  257,  403)            \
   column (_, exit_group,        WORDS,                                                             \
@@ -36407,6 +36476,55 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  call void @__ada_stat_line(ptr @__ada_stat_label." #name "," \
     " ptr @__ada_stat." #name ")\n"
 
+// The primitives of System.Atomic_Operations (C.6.5). Each takes the address
+// of the atomic object, the addresses of its operands and the object's size
+// in storage units, 1, 2, 4 or 8: the generic bodies pass their objects'
+// addresses so one routine serves every instance, whatever its type, and the
+// size, static in every instance, folds the switch away once inlined. Every
+// operation is sequentially consistent, as C.6.5 asks of them all.
+#define ATOMIC_WIDTH_LIST(_) _ ("1", "i8") _ ("2", "i16") _ ("4", "i32") _ ("8", "i64")
+#define ATOMIC_WIDTH_SWITCH                                                      \
+  "entry:\n"                                                                     \
+  "  switch i64 %size, label %w8 [ i64 1, label %w1\n"                           \
+  "                                i64 2, label %w2\n"                           \
+  "                                i64 4, label %w4 ]\n"
+#define ATOMIC_RMW_CASE(operation, bytes, type)                                  \
+  "\nw" bytes ":\n"                                                              \
+  "  %v" bytes " = load " type ", ptr %value, align " bytes "\n"                 \
+  "  %o" bytes " = atomicrmw " operation " ptr %item, " type " %v" bytes         \
+    " seq_cst, align " bytes "\n"                                                \
+  "  store " type " %o" bytes ", ptr %old, align " bytes "\n"                    \
+  "  ret void\n"
+#define ATOMIC_RMW_XCHG(bytes, type) ATOMIC_RMW_CASE ("xchg", bytes, type)
+#define ATOMIC_RMW_ADD(bytes, type)  ATOMIC_RMW_CASE ("add", bytes, type)
+#define ATOMIC_RMW_SUB(bytes, type)  ATOMIC_RMW_CASE ("sub", bytes, type)
+#define ATOMIC_READ_MODIFY_WRITE(name, cases)                                    \
+  RUNTIME_DEFINED (ROUTINE, "void", name,                                        \
+                   ("ptr", "%item", "ptr", "%value", "ptr", "%old", "i64", "%size"), \
+                   " nounwind", "",                                              \
+  ATOMIC_WIDTH_SWITCH                                                            \
+  ATOMIC_WIDTH_LIST (cases))
+#define ATOMIC_CMPXCHG_CASE(bytes, type)                                         \
+  "\nw" bytes ":\n"                                                              \
+  "  %e" bytes " = load " type ", ptr %prior, align " bytes "\n"                 \
+  "  %d" bytes " = load " type ", ptr %desired, align " bytes "\n"               \
+  "  %p" bytes " = cmpxchg ptr %item, " type " %e" bytes ", " type " %d" bytes   \
+    " seq_cst seq_cst, align " bytes "\n"                                        \
+  "  %was" bytes " = extractvalue { " type ", i1 } %p" bytes ", 0\n"             \
+  "  %ok" bytes " = extractvalue { " type ", i1 } %p" bytes ", 1\n"              \
+  "  store " type " %was" bytes ", ptr %prior, align " bytes "\n"                \
+  "  %r" bytes " = zext i1 %ok" bytes " to i32\n"                                \
+  "  ret i32 %r" bytes "\n"
+#define ATOMIC_OPERATIONS_RUNTIME                                                \
+  ATOMIC_READ_MODIFY_WRITE ("__ada_atomic_exchange", ATOMIC_RMW_XCHG)            \
+  ATOMIC_READ_MODIFY_WRITE ("__ada_atomic_fetch_add", ATOMIC_RMW_ADD)            \
+  ATOMIC_READ_MODIFY_WRITE ("__ada_atomic_fetch_subtract", ATOMIC_RMW_SUB)       \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_atomic_compare_exchange",              \
+                   ("ptr", "%item", "ptr", "%prior", "ptr", "%desired", "i64", "%size"), \
+                   " nounwind", "",                                              \
+  ATOMIC_WIDTH_SWITCH                                                            \
+  ATOMIC_WIDTH_LIST (ATOMIC_CMPXCHG_CASE))
+
 #define OWNERSHIP_STATS_RUNTIME                                                                    \
   RUNTIME_ROW (OBJECT, "__ada_stats_on", "i8", "",                                                 \
   "; Ownership statistics. They are counted only when TURBOADA_OWNERSHIP_STATS\n"                  \
@@ -38480,6 +38598,8 @@ typedef struct {
   _ (ANY, "memchr", "declare ptr ", " (ptr, i32, iPTR)")                                        \
   _ (ANY, "snprintf", "declare i32 ", " (ptr, iPTR, ptr, ...)")                                 \
   _ (ANY, "strlen", "declare iPTR ", " (ptr nocapture)")                                        \
+  _ (ANY, "strerror", "declare iPTR ", " (i32)")                                                \
+  _ (ANY, "abort", "declare void ", " ()")                                                      \
   _ (UCRT, "__acrt_iob_func", "declare ptr ", " (i32)")                                         \
   _ (POSIX, "__stdinp", "", " = external global ptr")                                           \
   _ (POSIX, "__stdoutp", "", " = external global ptr")                                          \
@@ -38514,6 +38634,9 @@ typedef struct {
   _ (WIN32, "WaitForSingleObject", "declare i32 ", " (ptr, i32)")                               \
   _ (WIN32, "CloseHandle", "declare i32 ", " (ptr)")                                            \
   _ (WIN32, "GetCurrentThread", "declare ptr ", " ()")                                          \
+  _ (WIN32, "GetThreadTimes", "declare i32 ", " (ptr, ptr, ptr, ptr, ptr)")                     \
+  _ (WIN32, "DuplicateHandle", "declare i32 ", " (ptr, ptr, ptr, ptr, i32, i32, i32)")          \
+  _ (WIN32, "SetThreadAffinityMask", "declare iPTR ", " (ptr, iPTR)")                           \
   _ (WIN32, "SetThreadDescription", "declare i32 ", " (ptr, ptr)")                              \
   _ (WIN32, "GetSystemTimeAsFileTime", "declare void ", " (ptr)")                               \
   _ (WIN32, "Sleep", "declare void ", " (i32)")                                                 \
@@ -38587,6 +38710,10 @@ typedef struct {
   _ (POSIX, "__get_errno_ptr", "declare ptr ", " ()")                                           \
   _ (POSIX, "_umtx_op", "declare i32 ", " (ptr, i32, iPTR, ptr, ptr)")                          \
   _ (POSIX, "pthread_self", "declare iPTR ", " ()")                                             \
+  _ (POSIX, "pthread_getcpuclockid", "declare i32 ", " (iPTR, ptr)")                            \
+  _ (POSIX, "pthread_setaffinity_np", "declare i32 ", " (iPTR, iPTR, ptr)")                     \
+  _ (POSIX, "pthread_mach_thread_np", "declare i32 ", " (iPTR)")                                \
+  _ (POSIX, "thread_info", "declare i32 ", " (i32, i32, ptr, ptr)")                             \
   _ (POSIX, "pthread_get_stacksize_np", "declare iPTR ", " (iPTR)")                             \
   _ (POSIX, "pthread_setname_np", "declare i32 ", " (iPTR, ptr)")                               \
   _ (POSIX, "taskIdSelf", "declare iPTR ", " ()")                                               \
@@ -41216,6 +41343,76 @@ const Runtime_Row Pure_Platform_Text[] = {
     "$$60, %eax\\0A\\09syscall\\0A\\09hlt\\0A1:\\0A\\09.cfi_restore_state\\0A\\09retq\", "
     "\"~{memory}\"()\n"
     "  unreachable\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "i64", "__ada_rt_cpu_clock_of", ("ptr", "%thread",
+                    "i8", "%lasting"), " nounwind", "__ada_sys_gettid",
+    "; The kernel's clock of one thread's time is CPUCLOCK_SCHED (2) with the\n"
+    "; per-thread bit (4), under the complement of the thread's id. A thread\n"
+    "; that has ended reads as id 0, whose clock the kernel refuses.\n"
+    "entry:\n"
+    "  %given = icmp ne ptr %thread, null\n"
+    "  br i1 %given, label %named, label %own\n"
+    "\n"
+    "named:\n"
+    "  %theirs = load atomic i32, ptr %thread acquire, align 4\n"
+    "  br label %clock\n"
+    "\n"
+    "own:\n"
+    "  %asked = " LINUX_SYSTEM_CALL (gettid, "0", "0", "0", "0", "0", "0") "\n"
+    "  %mine  = trunc i64 %asked to i32\n"
+    "  br label %clock\n"
+    "\n"
+    "clock:\n"
+    "  %tid     = phi i32 [ %theirs, %named ], [ %mine, %own ]\n"
+    "  %flipped = xor i32 %tid, -1\n"
+    "  %shifted = shl i32 %flipped, 3\n"
+    "  %id      = or i32 %shifted, 6\n"
+    "  %token   = sext i32 %id to i64\n"
+    "  ret i64 %token\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "i64", "__ada_rt_cpu_clock_read", ("i64", "%token"),
+                   " nounwind", "__ada_sys_clock_gettime",
+    "entry:\n"
+    "  %ts     = alloca [16 x i8], align 8\n"
+    "  %at     = ptrtoint ptr %ts to i64\n"
+    "  %rc     = " LINUX_SYSTEM_CALL (clock_gettime, "%token", "%at", "0", "0", "0", "0") "\n"
+    "  %failed = icmp slt i64 %rc, 0\n"
+    "  br i1 %failed, label %refused, label %read\n"
+    "\n"
+    "read:\n"
+    "  %sec    = load i64, ptr %ts\n"
+    "  %nsp    = getelementptr i8, ptr %ts, i64 8\n"
+    "  %ns     = load i64, ptr %nsp\n"
+    "  %whole  = mul i64 %sec, " TEXT_OF (NANOSECONDS_PER_SECOND) "\n"
+    "  %total  = add i64 %whole, %ns\n"
+    "  ret i64 %total\n"
+    "\n"
+    "refused:\n"
+    "  ret i64 -1\n")
+  RUNTIME_DEFINED (STRONG_ROUTINE, "i32", "__ada_rt_thread_set_cpus", ("ptr", "%thread",
+                    "ptr", "%mask", "i64", "%bytes"), " nounwind", "__ada_sys_sched_setaffinity",
+    "; Thread id 0 names the calling thread, so a thread that has ended is refused\n"
+    "; here rather than passed on.\n"
+    "entry:\n"
+    "  %given = icmp ne ptr %thread, null\n"
+    "  br i1 %given, label %named, label %set\n"
+    "\n"
+    "named:\n"
+    "  %theirs = load atomic i32, ptr %thread acquire, align 4\n"
+    "  %ended  = icmp eq i32 %theirs, 0\n"
+    "  br i1 %ended, label %refused, label %set\n"
+    "\n"
+    "set:\n"
+    "  %tid     = phi i32 [ 0, %entry ], [ %theirs, %named ]\n"
+    "  %pid     = sext i32 %tid to i64\n"
+    "  %at      = ptrtoint ptr %mask to i64\n"
+    "  %rc      = " LINUX_SYSTEM_CALL (sched_setaffinity, "%pid", "%bytes", "%at", "0", "0", "0") "\n"
+    "  %failed  = icmp slt i64 %rc, 0\n"
+    "  br i1 %failed, label %refused, label %done\n"
+    "\n"
+    "done:\n"
+    "  ret i32 0\n"
+    "\n"
+    "refused:\n"
+    "  ret i32 2\n")
   RUNTIME_DEFINED (STRONG_ROUTINE, "void", "__ada_rt_thread_settle", ("ptr", "%record"),
                    " nounwind", "",
     "entry:\n"
@@ -45027,6 +45224,75 @@ const Runtime_Row Runtime_Task_Identity_Text[] = {
     "  %complete = icmp ne i8 %state, " TEXT_OF (ACTIVATION_STATE_PENDING) "\n"
     "  %answer   = zext i1 %complete to i8\n"
     "  ret i8 %answer\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_task_cpu_clock", ("ptr", "%tcb", "i8", "%lasting"),
+                   " nounwind",
+                   "__ada_environment_task_marker __ada_current_task __ada_rt_cpu_clock_of",
+    "; RM D.14: the clock of a task's thread, as __ada_rt_cpu_clock_of names it.\n"
+    "; Only the environment task itself can name its own thread, so another task\n"
+    "; asking for it is told -4, and one asking for a task whose thread has not\n"
+    "; started is told -3.\n"
+    "entry:\n"
+    "  %current = call ptr @__ada_current_task()\n"
+    "  %own     = icmp eq ptr %tcb, %current\n"
+    "  br i1 %own, label %self, label %other\n"
+    "\n"
+    "self:\n"
+    "  %mine = call i64 @__ada_rt_cpu_clock_of(ptr null, i8 %lasting)\n"
+    "  ret i64 %mine\n"
+    "\n"
+    "other:\n"
+    "  %environment = icmp eq ptr %tcb, @__ada_environment_task_marker\n"
+    "  br i1 %environment, label %elsewhere, label %block\n"
+    "\n"
+    "elsewhere:\n"
+    "  ret i64 -4\n"
+    "\n"
+    "block:\n"
+    "  %thread_at = " TASK_FIELD ("%tcb", THREAD_IDENTIFIER) "\n"
+    "  %thread    = load ptr, ptr %thread_at\n"
+    "  %unstarted = icmp eq ptr %thread, null\n"
+    "  br i1 %unstarted, label %idle, label %measure\n"
+    "\n"
+    "idle:\n"
+    "  ret i64 -3\n"
+    "\n"
+    "measure:\n"
+    "  %theirs = call i64 @__ada_rt_cpu_clock_of(ptr %thread, i8 %lasting)\n"
+    "  ret i64 %theirs\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_task_set_cpus", ("ptr", "%tcb", "ptr", "%mask",
+                    "i64", "%bytes"), " nounwind",
+                   "__ada_environment_task_marker __ada_current_task __ada_rt_thread_set_cpus",
+    "; RM D.16.1: the processors a task's thread may run on. As for the clock,\n"
+    "; another task cannot reach the environment task's thread (answer 1), and\n"
+    "; a task whose thread has not started is answered 3.\n"
+    "entry:\n"
+    "  %current = call ptr @__ada_current_task()\n"
+    "  %own     = icmp eq ptr %tcb, %current\n"
+    "  br i1 %own, label %self, label %other\n"
+    "\n"
+    "self:\n"
+    "  %mine = call i32 @__ada_rt_thread_set_cpus(ptr null, ptr %mask, i64 %bytes)\n"
+    "  ret i32 %mine\n"
+    "\n"
+    "other:\n"
+    "  %environment = icmp eq ptr %tcb, @__ada_environment_task_marker\n"
+    "  br i1 %environment, label %elsewhere, label %block\n"
+    "\n"
+    "elsewhere:\n"
+    "  ret i32 1\n"
+    "\n"
+    "block:\n"
+    "  %thread_at = " TASK_FIELD ("%tcb", THREAD_IDENTIFIER) "\n"
+    "  %thread    = load ptr, ptr %thread_at\n"
+    "  %unstarted = icmp eq ptr %thread, null\n"
+    "  br i1 %unstarted, label %idle, label %set\n"
+    "\n"
+    "idle:\n"
+    "  ret i32 3\n"
+    "\n"
+    "set:\n"
+    "  %theirs = call i32 @__ada_rt_thread_set_cpus(ptr %thread, ptr %mask, i64 %bytes)\n"
+    "  ret i32 %theirs\n")
   RUNTIME_ROWS_END };
 
 const Runtime_Row Runtime_Priority_Text[] = {
@@ -45310,25 +45576,38 @@ const Runtime_Row Runtime_Dispatching_Text[] = {
     "  %policy     = load i8, ptr @__ada_dispatching_policy\n"
     "  %dispatched = icmp ne i8 %policy, 0\n"
     "  ret i1 %dispatched\n")
+  RUNTIME_ROW (OBJECT, "__ada_processors_counted", "i32", "",
+    "@__ada_processors_counted = linkonce_odr global i32 0\n")
   RUNTIME_ROUTINE (ROUTINE, "__ada_partition_processors", "i32 ()",
-                   "__ada_dispatching __ada_processors_online",
+                   "__ada_dispatching __ada_processors_online __ada_processors_counted",
     "; RM D.16: the processors the partition's tasks run on. Dispatched as on one\n"
     "; processor, the partition has one whatever the machine has. Otherwise it has\n"
     "; as many as the system lets the program run on, and one where the system\n"
-    "; cannot tell.\n"
+    "; cannot tell. The system counts the processors the asking thread may run\n"
+    "; on, which a dispatching domain narrows, so the first count is kept: the\n"
+    "; number does not change while the partition runs.\n"
     "define linkonce_odr i32 @__ada_partition_processors() nounwind {\n"
     "entry:\n"
     "  %dispatched = call i1 @__ada_dispatching()\n"
-    "  br i1 %dispatched, label %done, label %count\n"
+    "  br i1 %dispatched, label %done, label %cached\n"
+    "\n"
+    "cached:\n"
+    "  %kept    = load atomic i32, ptr @__ada_processors_counted monotonic, align 4\n"
+    "  %known   = icmp ne i32 %kept, 0\n"
+    "  br i1 %known, label %done, label %count\n"
     "\n"
     "count:\n"
     "  %online  = call i32 @__ada_processors_online()\n"
     "  %told    = icmp sgt i32 %online, 1\n"
     "  %counted = select i1 %told, i32 %online, i32 1\n"
+    "  %swap    = cmpxchg ptr @__ada_processors_counted, i32 0, i32 %counted monotonic monotonic\n"
+    "  %first   = extractvalue { i32, i1 } %swap, 1\n"
+    "  %before  = extractvalue { i32, i1 } %swap, 0\n"
+    "  %settled = select i1 %first, i32 %counted, i32 %before\n"
     "  br label %done\n"
     "\n"
     "done:\n"
-    "  %processors = phi i32 [ 1, %entry ], [ %counted, %count ]\n"
+    "  %processors = phi i32 [ 1, %entry ], [ %kept, %cached ], [ %settled, %count ]\n"
     "  ret i32 %processors\n")
   RUNTIME_ROUTINE (ROUTINE, "__ada_dispatch_seize", "void ()",
                    "__ada_dispatch_lock __ada_rt_yield",
@@ -51789,6 +52068,198 @@ const Runtime_Row Runtime_Private_Storage_Text[] = {
     "  ret void\n")
   RUNTIME_ROWS_END };
 
+// RM D.14 and D.16.1: a thread's execution time, and the processors it may
+// run on. __ada_rt_cpu_clock_of names the clock of the thread whose
+// identifier a task's control block holds (or of the calling thread, given
+// null), as a token that stays meaningful in any thread when %lasting is
+// set; -1 says the system cannot measure that thread.
+// __ada_rt_cpu_clock_read gives the nanoseconds a token's thread has run, or
+// -1 once it can no longer be read. __ada_rt_thread_set_cpus gives a thread a
+// set of processors, one bit each from bit 0 of the first byte: it answers 0
+// when done, 1 where the system has no such control and 2 when it refuses.
+#define POSIX_THREAD_CHOSEN                                \
+  "  %given = icmp ne ptr %thread, null\n"                 \
+  "  %own   = call iPTR @pthread_self()\n"                 \
+  "  %named = ptrtoint ptr %thread to iPTR\n"              \
+  "  %which = select i1 %given, iPTR %named, iPTR %own\n"
+
+#define POSIX_CPU_CLOCK_ROWS                                                                    \
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_rt_cpu_clock_of", ("ptr", "%thread", "i8", "%lasting"), \
+                   " nounwind", "pthread_self pthread_getcpuclockid",                           \
+    "entry:\n"                                                                                  \
+    "  %clock  = alloca i32, align 4\n"                                                         \
+    POSIX_THREAD_CHOSEN                                                                         \
+    "  %rc     = call i32 @pthread_getcpuclockid(iPTR %which, ptr %clock)\n"                    \
+    "  %failed = icmp ne i32 %rc, 0\n"                                                          \
+    "  %id     = load i32, ptr %clock\n"                                                        \
+    "  %wide   = sext i32 %id to i64\n"                                                         \
+    "  %token  = select i1 %failed, i64 -1, i64 %wide\n"                                        \
+    "  ret i64 %token\n")                                                                       \
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_rt_cpu_clock_read", ("i64", "%token"), " nounwind",    \
+                   "clock_gettime",                                                             \
+    "entry:\n"                                                                                  \
+    "  %ts     = alloca " TIMESPEC_STORAGE ", align 8\n"                                        \
+    "  %id     = trunc i64 %token to i32\n"                                                     \
+    "  %rc     = call i32 @clock_gettime(i32 %id, ptr %ts)\n"                                   \
+    "  %failed = icmp ne i32 %rc, 0\n"                                                          \
+    "  br i1 %failed, label %refused, label %read\n"                                            \
+    "\n"                                                                                        \
+    "read:\n"                                                                                   \
+    "  %secp  = " TIMESPEC_FIELD ("%ts", SECONDS) "\n"                                          \
+    "  %sec   = load i64, ptr %secp\n"                                                          \
+    "  %nsp   = " TIMESPEC_FIELD ("%ts", NANOSECONDS) "\n"                                      \
+    TIMESPEC_LOAD_NANOSECONDS ("%ns", "%nsp")                                                   \
+    "  %whole = mul i64 %sec, " TEXT_OF (NANOSECONDS_PER_SECOND) "\n"                           \
+    "  %total = add i64 %whole, %ns\n"                                                          \
+    "  ret i64 %total\n"                                                                        \
+    "\n"                                                                                        \
+    "refused:\n"                                                                                \
+    "  ret i64 -1\n")
+
+#define NO_THREAD_CPUS_ROW                                                                      \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_rt_thread_set_cpus", ("ptr", "%thread", "ptr", "%mask", \
+                    "i64", "%bytes"), " nounwind", "",                                          \
+    "  ret i32 1\n")
+
+const Runtime_Row Runtime_Posix_Execution_Text[] = {
+  POSIX_CPU_CLOCK_ROWS
+  NO_THREAD_CPUS_ROW
+  RUNTIME_ROWS_END };
+
+const Runtime_Row Runtime_Affine_Posix_Execution_Text[] = {
+  POSIX_CPU_CLOCK_ROWS
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_rt_thread_set_cpus", ("ptr", "%thread", "ptr", "%mask",
+                    "i64", "%bytes"), " nounwind", "pthread_self pthread_setaffinity_np",
+    POSIX_THREAD_CHOSEN
+    "  %size    = truncPTR i64 %bytes to iPTR\n"
+    "  %rc      = call i32 @pthread_setaffinity_np(iPTR %which, iPTR %size, ptr %mask)\n"
+    "  %refused = icmp ne i32 %rc, 0\n"
+    "  %answer  = select i1 %refused, i32 2, i32 0\n"
+    "  ret i32 %answer\n")
+  RUNTIME_ROWS_END };
+
+// Darwin has no clock for another thread, so a token is the thread's Mach
+// port and the time is what the kernel's basic thread information says:
+// THREAD_BASIC_INFO (3) fills ten words, the user and then the system time
+// each a count of seconds and of microseconds.
+const Runtime_Row Runtime_Darwin_Execution_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_rt_cpu_clock_of", ("ptr", "%thread", "i8", "%lasting"),
+                   " nounwind", "pthread_self pthread_mach_thread_np",
+    POSIX_THREAD_CHOSEN
+    "  %port  = call i32 @pthread_mach_thread_np(iPTR %which)\n"
+    "  %token = zext i32 %port to i64\n"
+    "  ret i64 %token\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_rt_cpu_clock_read", ("i64", "%token"), " nounwind",
+                   "thread_info",
+    "entry:\n"
+    "  %info   = alloca [10 x i32], align 4\n"
+    "  %count  = alloca i32, align 4\n"
+    "  store i32 10, ptr %count\n"
+    "  %port   = trunc i64 %token to i32\n"
+    "  %rc     = call i32 @thread_info(i32 %port, i32 3, ptr %info, ptr %count)\n"
+    "  %failed = icmp ne i32 %rc, 0\n"
+    "  br i1 %failed, label %refused, label %read\n"
+    "\n"
+    "read:\n"
+    "  %uup    = getelementptr i32, ptr %info, i64 1\n"
+    "  %ssp    = getelementptr i32, ptr %info, i64 2\n"
+    "  %sup    = getelementptr i32, ptr %info, i64 3\n"
+    "  %us     = load i32, ptr %info\n"
+    "  %uu     = load i32, ptr %uup\n"
+    "  %ss     = load i32, ptr %ssp\n"
+    "  %su     = load i32, ptr %sup\n"
+    "  %us64   = sext i32 %us to i64\n"
+    "  %uu64   = sext i32 %uu to i64\n"
+    "  %ss64   = sext i32 %ss to i64\n"
+    "  %su64   = sext i32 %su to i64\n"
+    "  %secs   = add i64 %us64, %ss64\n"
+    "  %micros = add i64 %uu64, %su64\n"
+    "  %whole  = mul i64 %secs, " TEXT_OF (NANOSECONDS_PER_SECOND) "\n"
+    "  %part   = mul i64 %micros, 1000\n"
+    "  %total  = add i64 %whole, %part\n"
+    "  ret i64 %total\n"
+    "\n"
+    "refused:\n"
+    "  ret i64 -1\n")
+  NO_THREAD_CPUS_ROW
+  RUNTIME_ROWS_END };
+
+// A Windows token is a thread handle. The calling thread's own is a pseudo
+// handle that means whichever thread uses it, so one that must last is a
+// duplicate (DUPLICATE_SAME_ACCESS is 2). Times count 100 ns intervals.
+const Runtime_Row Runtime_Windows_Execution_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_rt_cpu_clock_of", ("ptr", "%thread", "i8", "%lasting"),
+                   " nounwind", "GetCurrentThread GetCurrentProcess DuplicateHandle",
+    "entry:\n"
+    "  %copy   = alloca ptr, align 8\n"
+    "  %given  = icmp ne ptr %thread, null\n"
+    "  br i1 %given, label %named, label %own\n"
+    "\n"
+    "named:\n"
+    "  %handle = ptrtoint ptr %thread to i64\n"
+    "  ret i64 %handle\n"
+    "\n"
+    "own:\n"
+    "  %pseudo = call ptr @GetCurrentThread()\n"
+    "  %keep   = icmp ne i8 %lasting, 0\n"
+    "  br i1 %keep, label %duplicate, label %brief\n"
+    "\n"
+    "brief:\n"
+    "  %moment = ptrtoint ptr %pseudo to i64\n"
+    "  ret i64 %moment\n"
+    "\n"
+    "duplicate:\n"
+    "  %process = call ptr @GetCurrentProcess()\n"
+    "  %ok      = call i32 @DuplicateHandle(ptr %process, ptr %pseudo, ptr %process, ptr %copy"
+      ", i32 0, i32 0, i32 2)\n"
+    "  %failed  = icmp eq i32 %ok, 0\n"
+    "  %real    = load ptr, ptr %copy\n"
+    "  %kept    = ptrtoint ptr %real to i64\n"
+    "  %token   = select i1 %failed, i64 -1, i64 %kept\n"
+    "  ret i64 %token\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_rt_cpu_clock_read", ("i64", "%token"), " nounwind",
+                   "GetThreadTimes",
+    "entry:\n"
+    "  %times  = alloca [4 x i64], align 8\n"
+    "  %handle = inttoptr i64 %token to ptr\n"
+    "  %exit   = getelementptr i64, ptr %times, i64 1\n"
+    "  %kernel = getelementptr i64, ptr %times, i64 2\n"
+    "  %user   = getelementptr i64, ptr %times, i64 3\n"
+    "  %ok     = call i32 @GetThreadTimes(ptr %handle, ptr %times, ptr %exit, ptr %kernel"
+      ", ptr %user)\n"
+    "  %failed = icmp eq i32 %ok, 0\n"
+    "  br i1 %failed, label %refused, label %read\n"
+    "\n"
+    "read:\n"
+    "  %k      = load i64, ptr %kernel\n"
+    "  %u      = load i64, ptr %user\n"
+    "  %ticks  = add i64 %k, %u\n"
+    "  %total  = mul i64 %ticks, 100\n"
+    "  ret i64 %total\n"
+    "\n"
+    "refused:\n"
+    "  ret i64 -1\n")
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_rt_thread_set_cpus", ("ptr", "%thread", "ptr", "%mask",
+                    "i64", "%bytes"), " nounwind", "GetCurrentThread SetThreadAffinityMask",
+    "  %given  = icmp ne ptr %thread, null\n"
+    "  %pseudo = call ptr @GetCurrentThread()\n"
+    "  %which  = select i1 %given, ptr %thread, ptr %pseudo\n"
+    "  %word   = load iPTR, ptr %mask\n"
+    "  %before = call iPTR @SetThreadAffinityMask(ptr %which, iPTR %word)\n"
+    "  %failed = icmp eq iPTR %before, 0\n"
+    "  %answer = select i1 %failed, i32 2, i32 0\n"
+    "  ret i32 %answer\n")
+  RUNTIME_ROWS_END };
+
+const Runtime_Row Runtime_No_Execution_Text[] = {
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_rt_cpu_clock_of", ("ptr", "%thread", "i8", "%lasting"),
+                   " nounwind", "",
+    "  ret i64 -1\n")
+  RUNTIME_DEFINED (ROUTINE, "i64", "__ada_rt_cpu_clock_read", ("i64", "%token"), " nounwind", "",
+    "  ret i64 -1\n")
+  NO_THREAD_CPUS_ROW
+  RUNTIME_ROWS_END };
+
 #define WORD_WAIT_LOCK (ADA_WORD_WAIT_SIGNALED ? Runtime_Futex_Lock_Text : NULL)
 
 const Runtime_Profile Posix_Runtime_Profile = {
@@ -51800,6 +52271,7 @@ const Runtime_Profile Posix_Runtime_Profile = {
   .synchronisation   = Runtime_Pthread_Lock_Text,
   .processors_online = RUNTIME_ROWS (C_LIBRARY_PROCESSORS_ONLINE_TEXT),
   .task_block        = RUNTIME_ROWS (POSIX_TASK_BLOCK_TEXT),
+  .execution         = Runtime_Posix_Execution_Text,
   .environment       = RUNTIME_ROWS (POSIX_ENVIRONMENT_TEXT),
   .memory_pages      = Runtime_Posix_Memory_Pages_Text,
   .dynamic_loading   = RUNTIME_ROWS (POSIX_DYNAMIC_LOADING_TEXT),
@@ -51831,10 +52303,12 @@ const Runtime_Profile System_Call_Profiles[] = {
 
 const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
   [THREAD_EXTENSIONS_GNU]        = {
+    .execution         = Runtime_Affine_Posix_Execution_Text,
     .task_name         = RUNTIME_ROWS (RUNTIME_MORE ("strlen pthread_self pthread_setname_np",
                                                      RUNTIME_TASK_NAMING (PTHREAD_TASK_NAME_TEXT)))
   },
   [THREAD_EXTENSIONS_DARWIN]     = {
+    .execution         = Runtime_Darwin_Execution_Text,
     .sleep             = Runtime_C_Library_Sleep_Text,
     .stack_query       = RUNTIME_ROWS (RUNTIME_MORE ("pthread_self pthread_get_stacksize_np "
                                                      "__stk_limit", DARWIN_STACK_QUERY)),
@@ -51843,6 +52317,7 @@ const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
                                                      RUNTIME_TASK_NAMING (DARWIN_TASK_NAME_TEXT)))
   },
   [THREAD_EXTENSIONS_FREEBSD]    = {
+    .execution         = Runtime_Affine_Posix_Execution_Text,
     .word_wait         = RUNTIME_ROWS (UMTX_FUTEX_TEXT),
     .stack_query       = RUNTIME_ROWS (RUNTIME_MORE (
                            "pthread_attr_init pthread_self pthread_attr_get_np "
@@ -51853,6 +52328,7 @@ const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
                                                      RUNTIME_TASK_NAMING (PTHREAD_TASK_NAME_TEXT)))
   },
   [THREAD_EXTENSIONS_INTEGRITY]  = {
+    .execution         = Runtime_No_Execution_Text,
     .threads           = Runtime_Integrity_Threads_Text,
     .clock             = Runtime_Integrity_Clock_Text,
     .sleep             = Runtime_Integrity_Sleep_Text,
@@ -51864,6 +52340,7 @@ const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
     .shared_storage    = Runtime_Private_Storage_Text
   },
   [THREAD_EXTENSIONS_VXWORKS]    = {
+    .execution         = Runtime_No_Execution_Text,
     .sleep             = Runtime_C_Library_Sleep_Text,
     .memory            = Runtime_Untold_Memory_Text,
     .stack_query       = RUNTIME_ROWS (RUNTIME_MORE ("taskIdSelf taskInfoGet __stk_limit",
@@ -51874,6 +52351,7 @@ const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
     .shared_storage    = Runtime_Private_Storage_Text
   },
   [THREAD_EXTENSIONS_BARE_METAL] = {
+    .execution         = Runtime_No_Execution_Text,
     .threads           = Runtime_Bare_Metal_Threads_Text,
     .clock             = Runtime_Bare_Metal_Clock_Text,
     .sleep             = Runtime_Bare_Metal_Sleep_Text,
@@ -51884,6 +52362,7 @@ const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
     .shared_storage    = Runtime_Private_Storage_Text
   },
   [THREAD_EXTENSIONS_WASI]       = {
+    .execution         = Runtime_No_Execution_Text,
     .threads           = Runtime_Wasi_Threads_Text,
     .clock             = Runtime_Wasi_Clock_Text,
     .sleep             = Runtime_Wasi_Sleep_Text,
@@ -51894,6 +52373,7 @@ const Runtime_Profile Thread_Profiles[THREAD_EXTENSIONS_COUNT] = {
     .shared_storage    = Runtime_Private_Storage_Text
   },
   [THREAD_EXTENSIONS_WINDOWS]    = {
+    .execution         = Runtime_Windows_Execution_Text,
     .threads           = Runtime_Windows_Threads_Text,
     .clock             = Runtime_Windows_Clock_Text,
     .sleep             = Runtime_Windows_Sleep_Text,

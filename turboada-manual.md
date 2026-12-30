@@ -10482,6 +10482,18 @@ either of these checks fails.
 > designate an object of another subtype. A generic formal type is refused
 > there as a type with a constrained partial view is: its actual may have
 > one.
+>
+> Such a parameter is passed by reference whatever its type and mode, as
+> ISO/IEC 8652:2023 6.2(3/3) requires: the formal is the actual itself for
+> the whole of the call, not a copy that is read before the call and
+> written back after it, so an assignment to the formal is seen through
+> the actual at once, and an indivisible update of an atomic formal is one
+> of the actual. A parameter of mode `in` of an elementary type is no
+> exception: its `'Address` and `'Access` are the actual's, so a value
+> built from them, `(Value'Address, 4)`, still designates the actual after
+> the call returns. Every call agrees on it, whether direct, through an
+> access-to-subprogram value, a renaming, a generic actual subprogram or a
+> dispatching call.
 
 #### 6.4.2 Default Parameters
 
@@ -10560,11 +10572,14 @@ function Dot_Product (Left, Right : Vector) return Real is
 >
 > A function whose body would consist of a single return statement may be
 > written as an expression function: its specification, the reserved word
-> `is`, and the returned expression in parentheses.
+> `is`, and the returned expression in parentheses, or an aggregate in
+> square brackets, which needs none (Ada 2022, 6.8):
+> `function Pair return String is ['A', 'B'];`.
 >
 > ```ebnf
 > expression_function_declaration ::=
 >     function_specification is (expression);
+>   | function_specification is aggregate;
 > ```
 >
 > An expression function is a basic declaration, not a body. It may
@@ -18621,9 +18636,11 @@ is not accepted by the implementation is ignored).
 > declaration written without IS. In a package specification, a subprogram
 > body, and a task specification written with IS, it precedes the word IS:
 > `package P with Pure is`, `procedure P with Inline is`, `task T with
-> Priority => 3 is`. A component declaration, a package body, a task body
-> and a generic subprogram declaration take no aspect specification, since
-> no aspect below applies to them.
+> Priority => 3 is`. A package body may be written with one before its
+> IS, `package body P with SPARK_Mode is`, but only the SPARK aspects
+> below apply to it. A component declaration, a task body and a generic
+> subprogram declaration take no aspect specification, since no aspect
+> below applies to them.
 >
 > Each aspect applies to the declared entity `E`; for an object
 > declaration that declares several objects, to each of them. Where the
@@ -18703,12 +18720,37 @@ is not accepted by the implementation is ignored).
 > of the list is refused, as naming a declaration that follows the
 > freezing point.
 >
+> The aspects SPARK defines for its prover, GNATprove, are accepted
+> wherever they are written and then ignored, as GNAT ignores them when it
+> compiles: `SPARK_Mode`, `Global`, `Depends`, `Annotate`, `Abstract_State`,
+> `Initializes`, `Initial_Condition`, `Part_Of`, `Refined_State`,
+> `Refined_Global`, `Refined_Depends`, `Refined_Post`, `Ghost`,
+> `Contract_Cases`, `Subprogram_Variant`, `Always_Terminates`,
+> `Exceptional_Cases`, `Exit_Cases`, `Program_Exit`, `Side_Effects`,
+> `Extensions_Visible`, `Volatile_Function`, `Relaxed_Initialization`,
+> `Async_Readers`, `Async_Writers`, `Effective_Reads`, `Effective_Writes`,
+> `Constant_After_Elaboration` and `No_Caching`. Their definitions are
+> parsed but not resolved or checked, so a SPARK program compiles
+> unchanged; what they state is proved by GNATprove, not checked when the
+> program runs.
+>
 > Within one aspect specification each aspect may be given at most once,
 > `Import` and `Export` may not both be given, and `External_Name` may
 > only accompany one of them. An aspect mark must name an aspect of the
 > kind of entity declared. No language-defined aspect may be given on a
 > renaming declaration or a generic formal parameter declaration
-> (`Unreferenced`, which is implementation-defined, may). An aspect given
+> (`Unreferenced`, which is implementation-defined, may), except that a
+> formal type may take the six aspects of shared variable control of
+> ISO/IEC 8652:2023 C.6: `Atomic`, `Volatile`, `Independent`,
+> `Atomic_Components`, `Volatile_Components` and `Independent_Components`.
+> Each is then a requirement of the actual: an actual for a formal that is
+> `Atomic` must be atomic, one for a formal that is `Volatile` must be
+> volatile or atomic, and likewise for the components of an array type;
+> the instantiation is refused with `the generic formal type 'T' is
+> Atomic, so its actual must be Atomic too`. `Independent` and
+> `Independent_Components` are accepted on a formal type and do not
+> constrain the actual, since this compiler does not record them for a
+> type. An aspect given
 > in an aspect specification may not be given again for the same entity by
 > a pragma or a representation clause; the later pragma or clause is
 > rejected.
@@ -22769,7 +22811,7 @@ definitions given elsewhere of the remaining language-defined pragmas.
 > | `No_Return (procedure, ...)` | states that the procedure never returns normally | [13.1](#131-representation-clauses) |
 > | `Precondition (condition)`, `Postcondition (condition)` | the contract of the subprogram whose body declares them | [6.8](#68-preconditions-and-postconditions) |
 > | `Profile (profile)`, `Restrictions (restriction, ...)` | restrict the constructs a program may use; admitted under `-ada83` as well | [F.1](#f1-implementation-dependent-pragmas) |
-> | `Thread_Local_Storage (object)` | gives each task its own copy of a library-level variable | |
+> | `Thread_Local_Storage (object)` | gives each task its own copy of a library-level variable; also an aspect, `with Thread_Local_Storage`. A copy starts from the object's initial value, which must then be static, since no elaboration code runs for the copy of a task created later | |
 > | `Unchecked_Union (type)` | a record with a variant part laid out as a C union, without a stored discriminant | [F.1](#f1-implementation-dependent-pragmas) |
 > | `Unreferenced (name, ...)` | states that the entities are deliberately unused, and silences the warnings about them | [F.1](#f1-implementation-dependent-pragmas) |
 > | `Unsuppress (check [, name])` | withdraws a permission that pragma Suppress gave | [11.7](#117-suppressing-checks) |
@@ -26123,7 +26165,7 @@ first row that matches decides, and it has one of four dispositions:
 
 | Disposition | Effect | GNAT | Green Hills |
 |---|---|---|---|
-| mapped | the flag lands on the behavior of this compiler | `-gnatp`: every check omitted, as `--suppress=all`; `-gnatw<letters>`: the warning classes below; `-cargs`, `-bargs`, `-largs`: the sections below | `-check=none`: every check omitted, `-check=all`: nothing, any other level: unsupported; `-G`: `-g`; `-Onone`, `-Ogeneral`, `-Ospeed`, `-Osize`, `-Omax`: `-O0`, `-O2`, `-O3`, `-Os`, `-O3` |
+| mapped | the flag lands on the behavior of this compiler | `-gnatp`: every check omitted, as `--suppress=all`; `-Og`, `-Ofast`, `-Oz`: `-O1`, `-O3`, `-Os`; `-gnatw<letters>`: the warning classes below; `-cargs`, `-bargs`, `-largs`: the sections below | `-check=none`: every check omitted, `-check=all`: nothing, any other level: unsupported; `-G`: `-g`; `-Onone`, `-Ogeneral`, `-Ospeed`, `-Osize`, `-Omax`: `-O0`, `-O2`, `-O3`, `-Os`, `-O3` |
 | accepted | the flag means something to the other toolchain and nothing here, and is read without effect | `-gnato`, `-gnatE`, `-gnatn`, `-gnatN`, `-gnatf`, `-gnatq`, `-gnatv`, `-gnat83`, `-gnata`, `-fstack-check` | `--long_long`, `-ada83` |
 | toolchain | the flag belongs to the toolchain's own link: it is handed to the link when the target links through that toolchain's driver ([F.9](#f9-how-a-program-is-linked)), and is otherwise unsupported | | `-cpu=`, `-bsp=`, `-os_dir=`, `-lnk=`, `-map`, `-map=` |
 | unsupported | the flag asks for what this compiler does not do; a warning names it and it is skipped, never an error | `-gnatg`, `-gnatl`, `-gnatQ`, `-gnat95`, `-gnat05`, `-gnat12`, `-gnat2005`, `-gnat2012`, `-gnat2022`, `-gnatec=`, `-gnatem=`, `-gnateT=`, `-gnaty…`, `-gnatV…`, and any other `-gnat…` | `--no_long_long`, `-ada95` |
@@ -26154,6 +26196,23 @@ acted on as [F.5](#f5-project-files--p) states under *Binder switches* —
 `-l`, `-M<name>`, `-aO`, `-aI` and `-I` act, `-static` and `-x` are what is
 done anyway — and any other warns, `'-shared' is a GNAT binder flag this
 compiler does not support; skipped`; `-cargs` returns to compiler options.
+
+A program written for GNAT may also use three of its attributes, in every
+mode:
+
+| Attribute | Prefix | Yields |
+|---|---|---|
+| `X'Unrestricted_Access` | an object, aliased or not, or a subprogram | the value `X'Unchecked_Access` yields, without the rule that X be aliased: a formal parameter passed by reference, or a variable, may be designated; the program must not use the value after X ceases to exist |
+| `System'To_Address (N)` | the package System | the address whose integer value is N, as `System.Storage_Elements.To_Address` does; N of any integer type, static or not; a static N outside the range of addresses is reduced modulo it, so `System'To_Address (-1)` is the highest address |
+| `Standard'Address_Size` | the package Standard | the number of bits in an address, a static universal integer, `System.Word_Size` on every target here |
+
+An object of an access-to-subprogram type, two words here (the code and
+its environment), may be `Atomic` where the target reads and writes two
+words at once: a 32-bit target whose atomic instructions reach 64 bits,
+x86-64, whose 16-byte compare-and-exchange every processor this compiler
+targets has, and AArch64. It is read and written as one indivisible pair,
+never one word of one value and one of another; elsewhere `Atomic` on such
+an object is refused as on any object too large to be indivisible.
 
 ### F.7 The legacy library
 
@@ -26248,7 +26307,7 @@ The units it provides, and what each leaves out:
 | `System.Storage_Pools` | 13.11: `Root_Storage_Pool`, a limited tagged type of STANDARD that a pool type extends with a record extension, as a controlled type extends `Controlled`. A `'Storage_Pool` clause or aspect names a variable of such a type; the allocators of the access type and of every type derived from it call the pool type's `Allocate`, `Unchecked_Deallocation` calls its `Deallocate` with the same size and alignment — the alignment of the designated subtype, and at least a word where the block holds more than the object (array bounds, a class-wide or finalized value, a coextension) — and `T'Storage_Pool` denotes the variable. For an access type with no pool, `T'Storage_Pool` denotes the standard storage pool: one variable of `Standard_Storage_Pool`, an extension of the root that STANDARD declares, whose `Allocate` and `Deallocate` are the allocator's own and whose `Storage_Size` is the largest storage count. A pool clause that names it leaves the type on the standard pool | `Storage_Size` of the pool type is not what `T'Storage_Size` returns |
 | `System.Storage_Pools.Subpools` | 13.11.4: `Root_Storage_Pool_With_Subpools`, `Root_Subpool` and `Subpool_Handle` are declarations of STANDARD that the package renames, as `Root_Storage_Pool` is; `Create_Subpool`, `Allocate_From_Subpool` and `Deallocate_Subpool` are abstract, and `Default_Subpool_For_Pool`, `Allocate`, `Deallocate`, `Storage_Size`, `Pool_Of_Subpool` and `Set_Pool_Of_Subpool` are concrete. `Set_Pool_Of_Subpool` records the pool and opens the subpool's list of live objects; it raises Program_Error if the subpool already belongs to a pool. An allocator that names a subpool ([4.8](#48-allocators)) calls `Allocate_From_Subpool`, and the objects of a subpool are finalized when the subpool is deallocated | the `Pre'Class` contracts of 13.11.4; a pool object is not finalized by deallocating its subpools, so a subpool outlives its pool unless the program deallocates it |
 | `Ada.Unchecked_Deallocate_Subpool` | 13.11.5: the procedure finalizes the objects allocated from the subpool, in the reverse of the order they were allocated, then calls the pool type's `Deallocate_Subpool`, which is what reclaims their storage; a null handle is left alone | — |
-| `System.Multiprocessors` | D.16: `CPU_Range` is `0 .. Integer'Last`, `Not_A_Specific_CPU` 0 and `CPU` the rest; `Number_Of_CPUs` is the number of processors the partition's tasks run on. A partition under a task dispatching policy or a profile, or with `Ada.Asynchronous_Task_Control` in it, is dispatched as on one processor, so the count is 1 on any machine; otherwise it is the number of processors the system lets the program run on (on Linux the set bits of its affinity mask, elsewhere what the C library's `sysconf` or Windows' `GetActiveProcessorCount` gives), and 1 on bare metal, WASI and INTEGRITY, and wherever the system cannot tell | the `CPU` aspect and pragma, and `Dispatching_Domains` |
+| `System.Multiprocessors` | D.16: `CPU_Range` is `0 .. Integer'Last`, `Not_A_Specific_CPU` 0 and `CPU` the rest; `Number_Of_CPUs` is the number of processors the partition's tasks run on, counted once, the first time it is asked, and the same for the rest of the run. A partition under a task dispatching policy or a profile, or with `Ada.Asynchronous_Task_Control` in it, is dispatched as on one processor, so the count is 1 on any machine; otherwise it is the number of processors the system lets the program run on (on Linux the set bits of its affinity mask, elsewhere what the C library's `sysconf` or Windows' `GetActiveProcessorCount` gives), and 1 on bare metal, WASI and INTEGRITY, and wherever the system cannot tell | the `CPU` aspect and pragma |
 | `System.RPC` | E.5: the declaration the standard fixes and nothing besides — `Partition_ID`, which is `0 .. 100`, `Communication_Error`, `Params_Stream_Type` derived from `Ada.Streams.Root_Stream_Type`, `Read` and `Write` of it, `Do_RPC`, `Do_APC`, `RPC_Receiver` and `Establish_RPC_Receiver`. What a `Params_Stream_Type` holds is declared in a unit of its own, so the declaration asks a body for nothing the standard does not declare. The body provided is the partition communication subsystem of [F.12](#f12-the-specialized-needs-annexes): it carries calls between the partitions of one program on one node, and in a program without partitions a call to partition 0 reaches the receiver the program established, an asynchronous one in a task of the subsystem, and a call to any other partition raises `Communication_Error`. A program that supplies a body of its own is built with that one instead | a subsystem that reaches another node; the body provided meets other partitions through the files, the links and the local sockets of a POSIX system, and where a target has none of them each partition is alone |
 | `Interfaces` | B.2: `Integer_8` to `Integer_64`, `Unsigned_8` to `Unsigned_64` with their sizes given, `Shift_Left`, `Shift_Right`, `Shift_Right_Arithmetic`, `Rotate_Left` and `Rotate_Right` for each unsigned type, `IEEE_Float_32` and `IEEE_Float_64` | the shifts are ordinary functions, not intrinsic ones |
 | `Interfaces.C` | B.3: `int`, `short`, `long`, `long_long`, `signed_char`, `unsigned`, `unsigned_short`, `unsigned_long`, `unsigned_long_long`, `unsigned_char`, `plain_char`, `ptrdiff_t`, `size_t`, `C_float`, `double`, `long_double`, `C_bool` (a byte), `char`, `nul`, `char_array`, `Is_Nul_Terminated`, the `To_C` and `To_Ada` functions and procedures, `Terminator_Error`; `long` and `unsigned_long` are `SYSTEM.C_LONG_BITS` wide, 32 bits on Windows and 64 elsewhere | `wchar_t`, `char16_t`, `char32_t` and their arrays; `char` is derived from CHARACTER, so a byte above 127 reads as `'?'` |
@@ -26279,12 +26338,10 @@ binary operator function imported that way is the predefined operator of
 its operands' full type, whether it is called as an operator, by name or
 through a renaming.
 
-Nothing else of annex A is provided: no `Wide_` or `Wide_Wide_` form of
-any string unit, no `Ada.Strings.UTF_Encoding`, `Ada.Strings.Text_Buffers`
-or `Ada.Characters.Conversions`, no real and complex arrays of annex G,
-and no other child of
-`Ada.Text_IO`. A with clause naming any of
-these is refused with the reason.
+The units of the legacy library ([F.7](#f7-the-legacy-library)) add the
+wide string units, the text buffers, the big numbers and the real and
+complex arrays of annex G. A with clause naming a child of `Ada` that
+neither library provides is refused with the reason.
 
 **Edited output.** `Ada.Text_IO.Editing` is the child `Text_IO.Editing` of
 TEXT_IO, F.3.3 entire: the private type `Picture`, `Valid`, `To_Picture`,
@@ -26557,6 +26614,123 @@ they change, `Merge` in place, the locks released when a callback
 raises, a vector inserted into itself, four tasks hammering `Task_Safe`
 sequences and four more hammering `Task_Safe` maps and sets, and
 instantiations that name only `Element_Type`.
+
+The file also holds `TurboAda.OS_Lib`, the operating system services of
+GNAT's `GNAT.OS_Lib` in the same names and profiles, and a library unit
+`GNAT.OS_Lib` that renames it, so a source written for GNAT that withs
+and uses `GNAT.OS_Lib` compiles unchanged. It provides `String_Access`
+and `Free`; `Directory_Separator` and `Path_Separator`; `File_Descriptor`
+with `Standin`, `Standout`, `Standerr` and `Invalid_FD`; `Open_Read`,
+`Open_Read_Write`, `Open_Append`, `Create_File`, `Read`, `Write`,
+`Close`, `File_Length`, `Delete_File` and `Rename_File`;
+`Is_Regular_File`, `Is_Directory` and `Is_Absolute_Path`; `Getenv` and
+`Setenv`; `Errno_Message`; and `OS_Exit` and `OS_Abort`. The descriptors 0,
+1 and 2 are the standard input, output and error that `Ada.Text_IO`
+uses, and `Write` flushes, so lines written through either appear in the
+order they were written. A descriptor this package opens is its own, not
+the operating system's: it means nothing to a C function. `Errno_Message`
+calls the C library's `strerror`, so a program that calls it links
+against the C library where a program without it need not. Neither
+`TURBOADA` nor `GNAT` is a name the standard reserves, so a program that
+declares a library unit of either name has its own, as for any unit of
+this file; `gnat_os_lib_renames_turboada_os_lib` in `repro/` exercises
+the renaming.
+
+It holds `System.Atomic_Operations` and its children of ISO/IEC 8652:2023
+C.6.5 as well: `Exchange`, `Test_And_Set`, `Integer_Arithmetic` and
+`Modular_Arithmetic`, with the operations and the generic formals the
+standard gives them, but neither `Nonblocking`, which this compiler does
+not implement, nor `Convention => Intrinsic`: each operation is an Ada
+subprogram, whose `'Access` may be taken. Every operation is one
+sequentially consistent instruction on the object, of 8, 16, 32 or 64
+bits, which is every size these packages' formal types can have, so
+`Is_Lock_Free` is True of every object these packages take; an object of
+any other size, which only an unchecked view could pass, raises
+Program_Error. The sum and the difference of `Integer_Arithmetic` are the
+machine's: a result outside the range of the type wraps in the object's
+storage rather than raising Constraint_Error, as no check can come
+between the read and the write of one indivisible update. Those of
+`Modular_Arithmetic` are reduced by the modulus; a modulus that is not
+2 raised to the object's size in bits is reduced by a loop of
+compare-and-exchange rather than one instruction.
+`system_atomic_operations_update_indivisibly` in `repro/` has eight tasks
+count through them at once.
+
+The wide forms of the string units are here: `Ada.Strings.Wide_Hash` and
+`Wide_Wide_Hash`, their case-insensitive forms and the `Hash` of each
+wide fixed, bounded and unbounded package, the `Equal_Case_Insensitive`
+of each, `Ada.Wide_Text_IO.Text_Streams`
+and `Ada.Wide_Wide_Text_IO.Text_Streams`, `Ada.Wide_Text_IO.Complex_IO`
+and `Ada.Wide_Wide_Text_IO.Complex_IO`, and the instances
+`Ada.Integer_Wide_Text_IO`, `Ada.Float_Wide_Text_IO` and their
+`Wide_Wide_` forms.
+
+`Ada.Strings.Text_Buffers`, `.Unbounded` and `.Bounded` are those of
+ISO/IEC 8652:2023 A.4.12. A buffer holds its text as wide wide
+characters and gives it back as `String`, `Wide_String`,
+`Wide_Wide_String` or UTF-8; a bounded buffer that is full drops what
+comes after and says so through `Text_Truncated`. This compiler does not
+implement the `Put_Image` aspect, so `'Image` of a type does not write
+through a buffer; the packages are for the programs that call them.
+
+`Ada.Numerics.Big_Numbers.Big_Integers` and `.Big_Reals` are those of
+A.5.6 and A.5.7. A big integer is a controlled sign and magnitude of
+32-bit digits, divided by Knuth's algorithm D, and a big real a quotient
+of two in lowest terms; both take literals through `Integer_Literal` and
+`Real_Literal`, convert to and from strings in any base from 2 to 16,
+and raise Program_Error when an operand is not valid. `Float_Conversions`
+converts exactly into a big real and rounds to nearest out of one, and
+`Fixed_Conversions` converts by the type's small.
+
+`Ada.Numerics.Generic_Real_Arrays` and `Generic_Complex_Arrays` are those
+of G.3.1 and G.3.2, with their instances `Real_Arrays`, `Complex_Arrays`
+and the `Long_` and `Long_Long_` forms. `Solve`, `Inverse` and
+`Determinant` eliminate with partial pivoting and raise Constraint_Error
+for a singular matrix; `Eigenvalues` and `Eigensystem` use Jacobi
+rotations, of the real matrix or of the real form of a Hermitian one,
+giving the values in decreasing order, and raise Argument_Error for a
+matrix that is not symmetric or not Hermitian.
+
+`Ada.Synchronous_Barriers` is that of D.10.1, and
+`Ada.Dispatching.Non_Preemptive` that of D.2.4.
+
+`Ada.Execution_Time` is that of D.14: the execution time of a task is
+the processor time its thread has used, as the system counts it to the
+nanosecond: the thread's CPU clock on Linux and the BSD systems,
+`thread_info` on macOS and `GetThreadTimes` (in units of 100
+nanoseconds) on Windows. A task not yet activated has used none; on bare
+metal, WASI, VxWorks and INTEGRITY `Clock` raises Program_Error. The time
+spent handling interrupts is not measured apart, so
+`Interrupt_Clocks_Supported` is False, `Clock_For_Interrupts` raises
+Program_Error, and so does `Ada.Execution_Time.Interrupts.Clock`, whose
+`Supported` is False. `Ada.Execution_Time.Timers` (D.14.1) and
+`Ada.Execution_Time.Group_Budgets` (D.14.2) check the times they watch
+every millisecond while a handler is set, through a timing event, so a
+handler runs up to a millisecond of real time after the execution time it
+was set for, in the task that serves the timing events; a handler may set
+its timer again. A timer or a budget lets go of a task that has ended.
+
+`Ada.Dispatching.EDF` (D.2.6) keeps each task's deadline, relative
+deadline and last release, and `Ada.Synchronous_Task_Control.EDF`
+(D.10) sets a deadline when a suspension object releases its task, but
+tasks are dispatched by priority, not by deadline.
+`Ada.Dispatching.Round_Robin` (D.2.5) keeps a quantum for each priority;
+`Is_Round_Robin` is True of every priority when the policy is
+`Round_Robin_Within_Priorities` and of none otherwise, and `Set_Quantum`
+and `Actual_Quantum` raise `Dispatching_Policy_Error` for a priority that
+is not, but no task is preempted at the end of its quantum.
+
+`System.Multiprocessors.Dispatching_Domains` is that of D.16.1. Each
+processor belongs to one domain, the system's at first, and a domain
+created takes its processors from the system's, which must keep one.
+`Assign_Task` and `Set_CPU` give the task's thread the processors of its
+domain, or the one processor chosen, through `sched_setaffinity` on
+Linux, `pthread_setaffinity_np` on the GNU and FreeBSD systems and
+`SetThreadAffinityMask`, for the first 64 processors, on Windows; on the other systems, among them
+macOS, the domains are kept and reported but the system places the
+threads. A task is assigned while it runs: one not yet activated keeps
+the processors it starts with, as the environment task does when another
+task assigns it.
 
 ### F.8 The API library
 
@@ -27305,14 +27479,20 @@ kept all the same, which the annex allows.
   procedures called when their time comes.
 
 - *Processors.* `System.Multiprocessors` gives the number of
-  processors.
+  processors, and `System.Multiprocessors.Dispatching_Domains` divides
+  them into domains (see the legacy library, [F.7](#f7-the-legacy-library)).
+
+- *Execution time.* `Ada.Execution_Time`, `.Timers`, `.Group_Budgets`
+  and `.Interrupts`, and the deadlines of `Ada.Dispatching.EDF` and
+  `Ada.Synchronous_Task_Control.EDF`, described with the legacy library.
 
 - *Control.* `Ada.Synchronous_Task_Control`,
   `Ada.Asynchronous_Task_Control` and `Ada.Dispatching`.
 
-Not provided: `Ada.Execution_Time` and its children, the group budgets,
-`Ada.Synchronous_Barriers`, `System.Multiprocessors.Dispatching_Domains`
-and the pragmas `CPU` and `Dispatching_Domain`, `Relative_Deadline`.
+Not provided: the pragmas and aspects `CPU`, `Dispatching_Domain` and
+`Relative_Deadline`, and dispatching by deadline or by quantum: the
+policies `EDF_Within_Priorities` and `Round_Robin_Within_Priorities`
+dispatch as `FIFO_Within_Priorities` does.
 
 **Distributed systems (Annex E).** Provided for the partitions of one
 program that run on one node. Partitions meet where the system has
