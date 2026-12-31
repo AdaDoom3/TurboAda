@@ -45999,10 +45999,12 @@ void Resolve_Declaration (Node *node) {
       Open_Limited_View (symbol);
       symbol->scope = Semantics->current_scope;
       Unit_Of (symbol)->home = Semantics->current_scope;
-      if (Semantics->compilation_unit
-          and Semantics->compilation_unit->compilation_unit.unit == node)
-        View_Limited_Descendants (symbol, Semantics->compilation_unit);
-      Elaborate_Package_Specification (symbol, node, (Package_Elaboration){ .private_part = true });
+      bool library_unit = Semantics->compilation_unit
+                          and Semantics->compilation_unit->compilation_unit.unit == node;
+      if (library_unit) View_Limited_Descendants (symbol, Semantics->compilation_unit);
+      Elaborate_Package_Specification (symbol, node,
+                                       (Package_Elaboration){ .private_part       = true,
+                                                              .mark_package_level = library_unit });
       Symbol_Manager_Pop_Scope ();
       break;
     }
@@ -65789,7 +65791,9 @@ void Note_Separate_Boundary_Callee (Symbol *symbol) {
       symbol->convention == CONVENTION_INTRINSIC) return;
 
   if (not Has_Stable_Library_Name (symbol) and
-      not Is_Global (symbol)) return;
+      not Is_Global (symbol) and
+      not (symbol->protected_owner and
+           Protected_Body_Lies_In_A_Subunit (symbol->protected_owner))) return;
   Append_Separate_Callee (symbol);
 }
 
@@ -78662,7 +78666,15 @@ bool Compilation_Declares_The_Type (Type *type) {
   Symbol *declared = Described_Form_Of (type)->defining_symbol;
   Symbol *home     = Library_Unit_Holding (declared);
   return Location_In_This_Compilation (declared->location) or
+         Compilation_Instantiates_The_Scope_Of (declared, home) or
          (home != declared and Compilation_Compiles_Library_Unit (Unit_Full_Name (home)));
+}
+
+bool Compilation_Instantiates_The_Scope_Of (Symbol *declared, Symbol *home) {
+  for (Symbol *at = declared->defining_scope ? declared->defining_scope->owner : NULL;
+       at and at != home; at = at->defining_scope ? at->defining_scope->owner : NULL)
+    if (at->kind == SYMBOL_PACKAGE and Location_In_This_Compilation (at->location)) return true;
+  return false;
 }
 
 bool Module_Writes_The_Descriptor (Type *type) {
@@ -106298,6 +106310,10 @@ bool ALI_Take_Cache_Line (void *context, char **field, u32 count) {
       if (count > 1)
         Vector_Push (entry->elaborates, Copy_String (field[1]));
       break;
+    case ALI_LINE_ST:
+      if (count > 1)
+        Vector_Push (entry->stubs, Copy_String (field[1]));
+      break;
     case ALI_LINE_W:
     case ALI_LINE_Y:
     case ALI_LINE_Z:
@@ -110877,10 +110893,12 @@ void Resolve_Context_Use_Clauses (Node *context) {
 void Load_Subunit_Closures (Catalog_Entry *parent,
                             u32            ancestor_body_vertex) {
   for (u32 i = 0; i < parent->stubs.count; i++) {
-    Catalog_Entry *subunit_entry = Catalog_Find (Qualify_Name (parent->unit_name,
-                                                               parent->stubs.items[i].name),
-                                                 CATALOG_UNIT_SUBUNIT);
-    if (not subunit_entry) continue;
+    Slice          subunit_name  = Qualify_Name (parent->unit_name, parent->stubs.items[i].name);
+    Catalog_Entry *subunit_entry = Catalog_Find (subunit_name, CATALOG_UNIT_SUBUNIT);
+    if (not subunit_entry) {
+      Load_Compiled_Subunit_Closure (subunit_name, ancestor_body_vertex);
+      continue;
+    }
     for (u32 j = 0; j < subunit_entry->with_units.count; j++) {
       Slice dependence_name   = subunit_entry->with_units.items[j].name;
       Load_Package_Spec (dependence_name, Lookup_Path (dependence_name));
@@ -111160,9 +111178,36 @@ void Load_Subunit_Bodies_Queued (Slice parent_name, Node *body, bool queued) {
   }
 }
 
+void Load_Compiled_Subunit_Closure (Slice subunit_name, u32 ancestor_body_vertex) {
+  char            *path  = ALI_Find (subunit_name);
+  ALI_Cache_Entry *entry = path ? ALI_Read (path) : NULL;
+  if (not entry) return;
+  for (u32 i = 0; i < entry->withs.count; i++) {
+    Slice dependence_name = Slice_Of_Text (entry->withs.items[i]);
+    Load_Package_Spec (dependence_name, Lookup_Path (dependence_name));
+    u32 dependence_specification = Elaboration_Vertex_Of (dependence_name, UNIT_SPECIFICATION);
+    Add_Elaboration_Edge (dependence_specification, ancestor_body_vertex, EDGE_WITH);
+  }
+  Load_Compiled_Stub_Closures (subunit_name, ancestor_body_vertex);
+}
+
+void Load_Compiled_Stub_Closures (Slice parent_name, u32 ancestor_body_vertex) {
+  char            *path  = ALI_Find (parent_name);
+  ALI_Cache_Entry *entry = path ? ALI_Read (path) : NULL;
+  if (not entry) return;
+  for (u32 i = 0; i < entry->stubs.count; i++)
+    Load_Compiled_Subunit_Closure (Qualify_Name (parent_name,
+                                                 Slice_Of_Text (entry->stubs.items[i])),
+                                   ancestor_body_vertex);
+}
+
 void Load_Stub_Subunit_Closures (Slice name) {
   Catalog_Entry *own_body = Catalog_Find (name, CATALOG_UNIT_BODY);
-  if (not own_body or not own_body->stubs.count) return;
+  if (not own_body) {
+    Load_Compiled_Stub_Closures (name, Elaboration_Vertex_Of (name, UNIT_BODY));
+    return;
+  }
+  if (not own_body->stubs.count) return;
   Load_Subunit_Closures (own_body, Elaboration_Vertex_Of (name, UNIT_BODY));
 }
 

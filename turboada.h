@@ -21768,6 +21768,7 @@ bool               Module_Names                         (const char *name);
 bool               Some_Tree_Demands                    (Tagged_Capability capability);
 bool               Module_Reads_The_Registry            ();
 bool               Compilation_Declares_The_Type        (Type *type);
+bool               Compilation_Instantiates_The_Scope_Of (Symbol *declared, Symbol *home);
 bool               Module_Writes_The_Descriptor         (Type *type);
 bool               Module_Writes_The_Cell               (Type *type,
                                                          Tagged_Capability capability);
@@ -23322,6 +23323,7 @@ typedef struct ALI_Cache_Entry_Forward {
   bool                   names_a_limited_view;
   Vector_Of (char *)     withs;
   Vector_Of (char *)     elaborates;
+  Vector_Of (char *)     stubs;
   Vector_Of (ALI_Export) exports;
 } ALI_Cache_Entry;
 
@@ -24399,6 +24401,8 @@ void  Check_Loaded_Unit_With_Clauses (Node *unit);
 void  Resolve_Context_Use_Clauses   (Node *context);
 void  Load_Subunit_Closures         (Catalog_Entry *parent,
                                      u32            ancestor_body_vertex);
+void  Load_Compiled_Subunit_Closure (Slice subunit_name, u32 ancestor_body_vertex);
+void  Load_Compiled_Stub_Closures   (Slice parent_name, u32 ancestor_body_vertex);
 enum { Read_Block_Bytes = 1 << 16 };
 
 char *Read_Stream       (FILE *stream, size_t limit, size_t *out_size);
