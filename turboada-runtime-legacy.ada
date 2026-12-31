@@ -3935,7 +3935,10 @@ package body Ada.Characters.Generic_Handling is
     (Class (Item) in Lowercase | Uppercase | Letter);
   function Is_Lower (Item : Character_Type) return Boolean is (Class (Item) = Lowercase);
   function Is_Upper (Item : Character_Type) return Boolean is (Class (Item) = Uppercase);
-  function Is_Digit (Item : Character_Type) return Boolean is (Class (Item) = Decimal);
+  -- Qualified: Ada.Decimal is a sibling, which an instance must not see by
+  -- this name, but which the compiler lets a client's with clause reach.
+  function Is_Digit (Item : Character_Type) return Boolean is
+    (Class (Item) = Ada.Characters.Unicode.Decimal);
   function Is_Hexadecimal_Digit (Item : Character_Type) return Boolean is
     (Is_Digit (Item)
      or else Character_Type'Pos (Item) in Character'Pos ('A') .. Character'Pos ('F')
@@ -14924,38 +14927,38 @@ package body Ada.Numerics.Generic_Elementary_Functions is
   subtype Double is Long_Long_Float;
   Two_Pi : constant Double := 2.0 * Pi;
   package Double_Precision is
-    function Sqrt  (X    : Double) return Double;
-    function Log   (X    : Double) return Double;
-    function Exp   (X    : Double) return Double;
-    function Pow   (X, Y : Double) return Double;
-    function Sin   (X    : Double) return Double;
-    function Cos   (X    : Double) return Double;
-    function Tan   (X    : Double) return Double;
-    function Asin  (X    : Double) return Double;
-    function Acos  (X    : Double) return Double;
-    function Atan2 (Y, X : Double) return Double;
-    function Sinh  (X    : Double) return Double;
-    function Cosh  (X    : Double) return Double;
-    function Tanh  (X    : Double) return Double;
-    function Asinh (X    : Double) return Double;
-    function Acosh (X    : Double) return Double;
-    function Atanh (X    : Double) return Double;
-    pragma Import (C, Sqrt,  "sqrt");
-    pragma Import (C, Log,   "log");
-    pragma Import (C, Exp,   "exp");
-    pragma Import (C, Pow,   "pow");
-    pragma Import (C, Sin,   "sin");
-    pragma Import (C, Cos,   "cos");
-    pragma Import (C, Tan,   "tan");
-    pragma Import (C, Asin,  "asin");
-    pragma Import (C, Acos,  "acos");
-    pragma Import (C, Atan2, "atan2");
-    pragma Import (C, Sinh,  "sinh");
-    pragma Import (C, Cosh,  "cosh");
-    pragma Import (C, Tanh,  "tanh");
-    pragma Import (C, Asinh, "asinh");
-    pragma Import (C, Acosh, "acosh");
-    pragma Import (C, Atanh, "atanh");
+    function C_Sqrt  (X    : Double) return Double;
+    function C_Log   (X    : Double) return Double;
+    function C_Exp   (X    : Double) return Double;
+    function C_Pow   (X, Y : Double) return Double;
+    function C_Sin   (X    : Double) return Double;
+    function C_Cos   (X    : Double) return Double;
+    function C_Tan   (X    : Double) return Double;
+    function C_Asin  (X    : Double) return Double;
+    function C_Acos  (X    : Double) return Double;
+    function C_Atan2 (Y, X : Double) return Double;
+    function C_Sinh  (X    : Double) return Double;
+    function C_Cosh  (X    : Double) return Double;
+    function C_Tanh  (X    : Double) return Double;
+    function C_Asinh (X    : Double) return Double;
+    function C_Acosh (X    : Double) return Double;
+    function C_Atanh (X    : Double) return Double;
+    pragma Import (C, C_Sqrt,  "sqrt");
+    pragma Import (C, C_Log,   "log");
+    pragma Import (C, C_Exp,   "exp");
+    pragma Import (C, C_Pow,   "pow");
+    pragma Import (C, C_Sin,   "sin");
+    pragma Import (C, C_Cos,   "cos");
+    pragma Import (C, C_Tan,   "tan");
+    pragma Import (C, C_Asin,  "asin");
+    pragma Import (C, C_Acos,  "acos");
+    pragma Import (C, C_Atan2, "atan2");
+    pragma Import (C, C_Sinh,  "sinh");
+    pragma Import (C, C_Cosh,  "cosh");
+    pragma Import (C, C_Tanh,  "tanh");
+    pragma Import (C, C_Asinh, "asinh");
+    pragma Import (C, C_Acosh, "acosh");
+    pragma Import (C, C_Atanh, "atanh");
   end;
   use Double_Precision;
   procedure Check_Cycle (Cycle : Real) is
@@ -14970,7 +14973,7 @@ package body Ada.Numerics.Generic_Elementary_Functions is
       raise Argument_Error;
     end if;
   end;
-  function Sine_Of_Turn (Turn : Double; Cycle : Real) return Double is (Sin (Two_Pi * (Turn / Double (Cycle))));
+  function Sine_Of_Turn (Turn : Double; Cycle : Real) return Double is (C_Sin (Two_Pi * (Turn / Double (Cycle))));
   function Turn_Of (X, Cycle : Real) return Double is
     Turn : constant Double := Double (Real'Remainder (X, Cycle));
     Half : constant Double := Double (Cycle) / 2.0;
@@ -14985,7 +14988,7 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     if X < 0.0 then
       raise Argument_Error;
     end if;
-    return Real (Sqrt (Double (X)));
+    return Real (C_Sqrt (Double (X)));
   end;
   function Log (X : Real) return Real is
   begin
@@ -14994,7 +14997,7 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     elsif X = 0.0 then
       raise Constraint_Error;
     end if;
-    return Real (Log (Double (X)));
+    return Real (C_Log (Double (X)));
   end;
   function Log (X, Base : Real) return Real is
   begin
@@ -15003,9 +15006,9 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     elsif X = 0.0 then
       raise Constraint_Error;
     end if;
-    return Real (Log (Double (X)) / Log (Double (Base)));
+    return Real (C_Log (Double (X)) / C_Log (Double (Base)));
   end;
-  function Exp (X : Real) return Real is (Real (Exp (Double (X))));
+  function Exp (X : Real) return Real is (Real (C_Exp (Double (X))));
   function "**" (Left, Right : Real) return Real is
   begin
     if Left < 0.0 or (Left = 0.0 and Right = 0.0) then
@@ -15015,17 +15018,17 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     elsif Right = 1.0 then
       return Left;
     end if;
-    return Real (Pow (Double (Left), Double (Right)));
+    return Real (C_Pow (Double (Left), Double (Right)));
   end;
-  function Sin (X : Real) return Real is (Real (Sin (Double (X))));
-  function Cos (X : Real) return Real is (Real (Cos (Double (X))));
-  function Tan (X : Real) return Real is (Real (Tan (Double (X))));
+  function Sin (X : Real) return Real is (Real (C_Sin (Double (X))));
+  function Cos (X : Real) return Real is (Real (C_Cos (Double (X))));
+  function Tan (X : Real) return Real is (Real (C_Tan (Double (X))));
   function Cot (X : Real) return Real is
   begin
     if X = 0.0 then
       raise Constraint_Error;
     end if;
-    return Real (1.0 / Tan (Double (X)));
+    return Real (1.0 / C_Tan (Double (X)));
   end;
   function Sin (X, Cycle : Real) return Real is
   begin
@@ -15072,7 +15075,7 @@ package body Ada.Numerics.Generic_Elementary_Functions is
   function Arcsin (X : Real) return Real is
   begin
     Check_Unit_Range (X);
-    return Real (Asin (Double (X)));
+    return Real (C_Asin (Double (X)));
   end;
   function Arcsin (X, Cycle : Real) return Real is
   begin
@@ -15081,7 +15084,7 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     if abs X = 1.0 then
       return Real'Copy_Sign (Cycle / 4.0, X);
     end if;
-    return Real (Asin (Double (X)) / Two_Pi * Double (Cycle));
+    return Real (C_Asin (Double (X)) / Two_Pi * Double (Cycle));
   end;
   function Arccos (X : Real) return Real is
   begin
@@ -15089,7 +15092,7 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     if X = 0.0 then
       return Real (Two_Pi / 4.0);
     end if;
-    return Real (Acos (Double (X)));
+    return Real (C_Acos (Double (X)));
   end;
   function Arccos (X, Cycle : Real) return Real is
   begin
@@ -15100,7 +15103,7 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     elsif X = -1.0 then
       return Cycle / 2.0;
     end if;
-    return Real (Acos (Double (X)) / Two_Pi * Double (Cycle));
+    return Real (C_Acos (Double (X)) / Two_Pi * Double (Cycle));
   end;
   function Arctan (Y : Real; X : Real := 1.0) return Real is
   begin
@@ -15109,7 +15112,7 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     elsif Y = 0.0 and X > 0.0 then
       return Y;
     end if;
-    return Real (Atan2 (Double (Y), Double (X)));
+    return Real (C_Atan2 (Double (Y), Double (X)));
   end;
   function Arctan (Y : Real; X : Real := 1.0; Cycle : Real) return Real is
   begin
@@ -15121,27 +15124,27 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     elsif X = 0.0 then
       return Real'Copy_Sign (Cycle / 4.0, Y);
     end if;
-    return Real (Atan2 (Double (Y), Double (X)) / Two_Pi * Double (Cycle));
+    return Real (C_Atan2 (Double (Y), Double (X)) / Two_Pi * Double (Cycle));
   end;
   function Arccot (X : Real; Y : Real := 1.0) return Real is (Arctan (Y, X));
   function Arccot (X : Real; Y : Real := 1.0; Cycle : Real) return Real is (Arctan (Y, X, Cycle));
-  function Sinh (X : Real) return Real is (Real (Sinh (Double (X))));
-  function Cosh (X : Real) return Real is (Real'Max (1.0, Real (Cosh (Double (X)))));
-  function Tanh (X : Real) return Real is (Real (Tanh (Double (X))));
+  function Sinh (X : Real) return Real is (Real (C_Sinh (Double (X))));
+  function Cosh (X : Real) return Real is (Real'Max (1.0, Real (C_Cosh (Double (X)))));
+  function Tanh (X : Real) return Real is (Real (C_Tanh (Double (X))));
   function Coth (X : Real) return Real is
   begin
     if X = 0.0 then
       raise Constraint_Error;
     end if;
-    return Real (1.0 / Tanh (Double (X)));
+    return Real (1.0 / C_Tanh (Double (X)));
   end;
-  function Arcsinh (X : Real) return Real is (Real (Asinh (Double (X))));
+  function Arcsinh (X : Real) return Real is (Real (C_Asinh (Double (X))));
   function Arccosh (X : Real) return Real is
   begin
     if X < 1.0 then
       raise Argument_Error;
     end if;
-    return Real (Acosh (Double (X)));
+    return Real (C_Acosh (Double (X)));
   end;
   function Arctanh (X : Real) return Real is
   begin
@@ -15149,7 +15152,7 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     if abs X = 1.0 then
       raise Constraint_Error;
     end if;
-    return Real (Atanh (Double (X)));
+    return Real (C_Atanh (Double (X)));
   end;
   function Arccoth (X : Real) return Real is
     Size : constant Double := abs Double (X);
@@ -15159,9 +15162,9 @@ package body Ada.Numerics.Generic_Elementary_Functions is
     elsif Size = 1.0 then
       raise Constraint_Error;
     elsif Size >= 2.0 then
-      return Real (Atanh (1.0 / Double (X)));
+      return Real (C_Atanh (1.0 / Double (X)));
     end if;
-    return Real (Double'Copy_Sign (Log ((Size + 1.0) / (Size - 1.0)) / 2.0, Double (X)));
+    return Real (Double'Copy_Sign (C_Log ((Size + 1.0) / (Size - 1.0)) / 2.0, Double (X)));
   end;
 end;
 with Ada.Numerics.Generic_Elementary_Functions;
@@ -19739,3 +19742,4374 @@ package body Ada.Wide_Wide_Text_IO.Editing is
       end;
   end Decimal_Output;
 end;
+package TurboAda is
+  pragma Pure;
+end TurboAda;
+with System;
+package TurboAda.OS_Lib is
+  -- Operating system services in the shape of GNAT.OS_Lib, which renames
+  -- this package, so that sources written for GNAT compile unchanged. The
+  -- descriptors 0, 1 and 2 are the program's standard input, output and
+  -- error, shared with Ada.Text_IO; the others are files this package opens.
+  type String_Access is access all String;
+  procedure Free (X : in out String_Access);
+  Directory_Separator : constant Character;
+  pragma Import (C, Directory_Separator, "__ada_directory_separator");
+  function Path_Separator return Character;
+  type File_Descriptor is new Integer;
+  Standin    : constant File_Descriptor := 0;
+  Standout   : constant File_Descriptor := 1;
+  Standerr   : constant File_Descriptor := 2;
+  Invalid_FD : constant File_Descriptor := -1;
+  type Mode is (Binary, Text);
+  function Open_Read       (Name : String; Fmode : Mode) return File_Descriptor;
+  function Open_Read_Write (Name : String; Fmode : Mode) return File_Descriptor;
+  function Open_Append     (Name : String; Fmode : Mode) return File_Descriptor;
+  function Create_File     (Name : String; Fmode : Mode) return File_Descriptor;
+  procedure Close (FD : File_Descriptor);
+  procedure Close (FD : File_Descriptor; Status : out Boolean);
+  function Read  (FD : File_Descriptor; A : System.Address; N : Integer) return Integer;
+  function Write (FD : File_Descriptor; A : System.Address; N : Integer) return Integer;
+  function File_Length (FD : File_Descriptor) return Long_Integer;
+  procedure Delete_File (Name : String; Success : out Boolean);
+  procedure Rename_File (Old_Name, New_Name : String; Success : out Boolean);
+  function Is_Regular_File  (Name : String) return Boolean;
+  function Is_Directory     (Name : String) return Boolean;
+  function Is_Absolute_Path (Name : String) return Boolean;
+  function Getenv (Name : String) return String_Access;
+  procedure Setenv (Name : String; Value : String);
+  function Errno_Message (Err : Integer; Default : String := "") return String;
+  procedure OS_Exit (Status : Integer);
+  pragma No_Return (OS_Exit);
+  procedure OS_Abort;
+  pragma No_Return (OS_Abort);
+end TurboAda.OS_Lib;
+with Unchecked_Deallocation, Interfaces.C, Interfaces.C.Strings;
+package body TurboAda.OS_Lib is
+  use Interfaces.C.Strings;
+  type Size is mod System.Memory_Size;
+  function Standard_Stream (Which : Integer) return System.Address is
+    function C_Stdin  return System.Address;
+    pragma Import (C, C_Stdin, "__ada_stdin");
+    function C_Stdout return System.Address;
+    pragma Import (C, C_Stdout, "__ada_stdout");
+    function C_Stderr return System.Address;
+    pragma Import (C, C_Stderr, "__ada_stderr");
+    begin
+      case Which is
+        when 0      => return C_Stdin;
+        when 1      => return C_Stdout;
+        when others => return C_Stderr;
+      end case;
+    end;
+  function C_Fopen (Name, Mode : System.Address) return System.Address;
+  pragma Import (C, C_Fopen, "__ada_fopen");
+  function C_Fclose (Stream : System.Address) return Integer;
+  pragma Import (C, C_Fclose, "__ada_fclose");
+  function C_Fread (Data : System.Address; Item, Count : Size; Stream : System.Address) return Size;
+  pragma Import (C, C_Fread, "__ada_fread");
+  function C_Fwrite (Data : System.Address; Item, Count : Size; Stream : System.Address)
+    return Size;
+  pragma Import (C, C_Fwrite, "__ada_fwrite");
+  function C_Fflush (Stream : System.Address) return Integer;
+  pragma Import (C, C_Fflush, "__ada_fflush");
+  function C_Fseek (Stream : System.Address; Offset : Long_Long_Integer; Whence : Integer)
+    return Integer;
+  pragma Import (C, C_Fseek, "__ada_fseek");
+  function C_Ftell (Stream : System.Address) return Long_Long_Integer;
+  pragma Import (C, C_Ftell, "__ada_ftell");
+  function C_Remove (Name : System.Address) return Integer;
+  pragma Import (C, C_Remove, "__ada_remove");
+  function C_Rename (From, To : System.Address) return Integer;
+  pragma Import (C, C_Rename, "__ada_directory_rename");
+  function C_Directory_Open (Path : System.Address) return System.Address;
+  pragma Import (C, C_Directory_Open, "__ada_directory_open");
+  procedure C_Directory_Close (Handle : System.Address);
+  pragma Import (C, C_Directory_Close, "__ada_directory_close");
+  function C_Environment_Value (Name : System.Address) return chars_ptr;
+  pragma Import (C, C_Environment_Value, "__ada_environment_value");
+  function C_Environment_Set (Name, Value : System.Address) return Integer;
+  pragma Import (C, C_Environment_Set, "__ada_environment_set");
+  procedure C_Exit (Status : Integer);
+  pragma Import (C, C_Exit, "exit");
+  pragma No_Return (C_Exit);
+  procedure C_Abort;
+  pragma Import (C, C_Abort, "abort");
+  pragma No_Return (C_Abort);
+  function "=" (Left, Right : System.Address) return Boolean renames System."=";
+  function Terminated (Text : String) return String is (Text & Character'Val (0));
+  -- The files this package opens, at descriptor First_Opened + their index.
+  First_Opened : constant := 3;
+  type Stream_Table is array (0 .. 255) of System.Address;
+  protected Opened is
+    procedure Enter (Stream : System.Address; FD : out File_Descriptor);
+    procedure Leave (FD : File_Descriptor; Stream : out System.Address);
+    function Stream_Of (FD : File_Descriptor) return System.Address;
+  private
+    Streams : Stream_Table := (others => System.Null_Address);
+  end Opened;
+  protected body Opened is
+    procedure Enter (Stream : System.Address; FD : out File_Descriptor) is
+      begin
+        FD := Invalid_FD;
+        for Index in Streams'Range loop
+          if Streams (Index) = System.Null_Address then
+            Streams (Index) := Stream;
+            FD := File_Descriptor (First_Opened + Index);
+            return;
+          end if;
+        end loop;
+      end;
+    procedure Leave (FD : File_Descriptor; Stream : out System.Address) is
+      begin
+        Stream := Stream_Of (FD);
+        if Stream /= System.Null_Address then
+          Streams (Integer (FD) - First_Opened) := System.Null_Address;
+        end if;
+      end;
+    function Stream_Of (FD : File_Descriptor) return System.Address is
+      begin
+        if Integer (FD) in 0 .. First_Opened - 1 then
+          return Standard_Stream (Integer (FD));
+        elsif Integer (FD) - First_Opened in Streams'Range then
+          return Streams (Integer (FD) - First_Opened);
+        else
+          return System.Null_Address;
+        end if;
+      end;
+  end Opened;
+  procedure Free_String is new Unchecked_Deallocation (String, String_Access);
+  procedure Free (X : in out String_Access) is
+    begin
+      Free_String (X);
+    end;
+  function Path_Separator return Character is (if Directory_Separator = '\' then ';' else ':');
+  function Open (Name : String; How : String) return File_Descriptor is
+    Text   : constant String         := Terminated (Name);
+    Modes  : constant String         := Terminated (How);
+    Stream : constant System.Address := C_Fopen (Text'Address, Modes'Address);
+    FD     : File_Descriptor;
+    begin
+      if Stream = System.Null_Address then return Invalid_FD; end if;
+      Opened.Enter (Stream, FD);
+      if FD = Invalid_FD and then C_Fclose (Stream) /= 0 then null; end if;
+      return FD;
+    end;
+  function Suffix (Fmode : Mode) return String is (if Fmode = Binary then "b" else "");
+  function Open_Read (Name : String; Fmode : Mode) return File_Descriptor is
+    (Open (Name, "r" & Suffix (Fmode)));
+  function Open_Read_Write (Name : String; Fmode : Mode) return File_Descriptor is
+    (Open (Name, "r+" & Suffix (Fmode)));
+  function Open_Append (Name : String; Fmode : Mode) return File_Descriptor is
+    (Open (Name, "a" & Suffix (Fmode)));
+  function Create_File (Name : String; Fmode : Mode) return File_Descriptor is
+    (Open (Name, "w+" & Suffix (Fmode)));
+  procedure Close (FD : File_Descriptor; Status : out Boolean) is
+    Stream : System.Address;
+    begin
+      if Integer (FD) in 0 .. First_Opened - 1 then
+        Status := C_Fflush (Standard_Stream (Integer (FD))) = 0;
+        return;
+      end if;
+      Opened.Leave (FD, Stream);
+      Status := Stream /= System.Null_Address and then C_Fclose (Stream) = 0;
+    end;
+  procedure Close (FD : File_Descriptor) is
+    Status : Boolean;
+    begin
+      Close (FD, Status);
+    end;
+  function Read (FD : File_Descriptor; A : System.Address; N : Integer) return Integer is
+    Stream : constant System.Address := Opened.Stream_Of (FD);
+    begin
+      if Stream = System.Null_Address or else N < 0 then return -1; end if;
+      return Integer (C_Fread (A, 1, Size (N), Stream));
+    end;
+  function Write (FD : File_Descriptor; A : System.Address; N : Integer) return Integer is
+    Stream : constant System.Address := Opened.Stream_Of (FD);
+    Count  : Size;
+    begin
+      if Stream = System.Null_Address or else N < 0 then return -1; end if;
+      Count := C_Fwrite (A, 1, Size (N), Stream);
+      if C_Fflush (Stream) /= 0 then return -1; end if;
+      return Integer (Count);
+    end;
+  function File_Length (FD : File_Descriptor) return Long_Integer is
+    Stream : constant System.Address := Opened.Stream_Of (FD);
+    Here   : Long_Long_Integer;
+    Length : Long_Long_Integer;
+    begin
+      if Stream = System.Null_Address then return -1; end if;
+      Here := C_Ftell (Stream);
+      if Here < 0 or else C_Fseek (Stream, 0, 2) /= 0 then return -1; end if;
+      Length := C_Ftell (Stream);
+      if C_Fseek (Stream, Here, 0) /= 0 then return -1; end if;
+      return Long_Integer (Length);
+    end;
+  procedure Delete_File (Name : String; Success : out Boolean) is
+    Text : constant String := Terminated (Name);
+    begin
+      Success := C_Remove (Text'Address) = 0;
+    end;
+  procedure Rename_File (Old_Name, New_Name : String; Success : out Boolean) is
+    From : constant String := Terminated (Old_Name);
+    To   : constant String := Terminated (New_Name);
+    begin
+      Success := C_Rename (From'Address, To'Address) = 0;
+    end;
+  function Is_Directory (Name : String) return Boolean is
+    Text   : constant String         := Terminated (Name);
+    Handle : constant System.Address := C_Directory_Open (Text'Address);
+    begin
+      if Handle = System.Null_Address then return False; end if;
+      C_Directory_Close (Handle);
+      return True;
+    end;
+  function Is_Regular_File (Name : String) return Boolean is
+    Text   : constant String := Terminated (Name);
+    Modes  : constant String := Terminated ("rb");
+    Stream : System.Address;
+    begin
+      if Is_Directory (Name) then return False; end if;
+      Stream := C_Fopen (Text'Address, Modes'Address);
+      return Stream /= System.Null_Address and then C_Fclose (Stream) = 0;
+    end;
+  function Is_Absolute_Path (Name : String) return Boolean is
+    function Separates (Item : Character) return Boolean is
+      (Item = '/' or else (Directory_Separator = '\' and then Item = '\'));
+    begin
+      if Name'Length = 0 then return False; end if;
+      if Separates (Name (Name'First)) then return True; end if;
+      return Directory_Separator = '\' and then Name'Length >= 3
+        and then Name (Name'First + 1) = ':' and then Separates (Name (Name'First + 2));
+    end;
+  function Getenv (Name : String) return String_Access is
+    Text  : constant String    := Terminated (Name);
+    Found : constant chars_ptr := C_Environment_Value (Text'Address);
+    begin
+      return new String'(if Found = Null_Ptr then "" else Value (Found));
+    end;
+  procedure Setenv (Name : String; Value : String) is
+    Named : constant String := Terminated (Name);
+    Given : constant String := Terminated (Value);
+    begin
+      if C_Environment_Set (Named'Address, Given'Address) /= 0 then null; end if;
+    end;
+  function Errno_Message (Err : Integer; Default : String := "") return String is
+    function C_Strerror (Code : Interfaces.C.int) return chars_ptr;
+    pragma Import (C, C_Strerror, "strerror");
+    Message : constant chars_ptr := C_Strerror (Interfaces.C.int (Err));
+    Image   : constant String    := Integer'Image (Err);
+    begin
+      if Message /= Null_Ptr then return Value (Message); end if;
+      if Default /= "" then return Default; end if;
+      return "errno =" & Image;
+    end;
+  procedure OS_Exit (Status : Integer) is
+    begin
+      C_Exit (Status);
+    end;
+  procedure OS_Abort is
+    begin
+      C_Abort;
+    end;
+end TurboAda.OS_Lib;
+package GNAT is
+  pragma Pure;
+end GNAT;
+with TurboAda.OS_Lib;
+package GNAT.OS_Lib renames TurboAda.OS_Lib;
+package System.Atomic_Operations is
+  pragma Pure;
+end System.Atomic_Operations;
+with Interfaces;
+private package System.Atomic_Operations.Machine is
+  -- The primitives every child of System.Atomic_Operations is built on.
+  -- Each takes the address of the atomic object, the addresses of its
+  -- operands and the object's size in storage units: an object of 1, 2, 4 or
+  -- 8 is read and written by one indivisible instruction, and no other size
+  -- can be atomic here.
+  pragma Pure;
+  type Units is new Interfaces.Integer_64;
+  procedure Exchange (Item, Value, Old : System.Address; Size : Units);
+  pragma Import (C, Exchange, "__ada_atomic_exchange");
+  procedure Fetch_Add (Item, Value, Old : System.Address; Size : Units);
+  pragma Import (C, Fetch_Add, "__ada_atomic_fetch_add");
+  procedure Fetch_Subtract (Item, Value, Old : System.Address; Size : Units);
+  pragma Import (C, Fetch_Subtract, "__ada_atomic_fetch_subtract");
+  function Compare_Exchange (Item, Prior, Desired : System.Address; Size : Units)
+    return Interfaces.Integer_32;
+  pragma Import (C, Compare_Exchange, "__ada_atomic_compare_exchange");
+  function Is_Lock_Free (Bits : Integer) return Boolean is
+    (Bits = 8 or else Bits = 16 or else Bits = 32 or else Bits = 64);
+  function Size_Of (Bits : Integer) return Units;
+end System.Atomic_Operations.Machine;
+package body System.Atomic_Operations.Machine is
+  function Size_Of (Bits : Integer) return Units is
+    begin
+      if not Is_Lock_Free (Bits) then
+        raise Program_Error with "an atomic object of" & Integer'Image (Bits)
+          & " bits cannot be updated indivisibly";
+      end if;
+      return Units (Bits / 8);
+    end;
+end System.Atomic_Operations.Machine;
+generic
+  type Atomic_Type is private with Atomic;
+package System.Atomic_Operations.Exchange is
+  pragma Pure;
+  function Atomic_Exchange (Item  : aliased in out Atomic_Type;
+                            Value : Atomic_Type) return Atomic_Type;
+  function Atomic_Compare_And_Exchange (Item    : aliased in out Atomic_Type;
+                                        Prior   : aliased in out Atomic_Type;
+                                        Desired : Atomic_Type) return Boolean;
+  function Is_Lock_Free (Item : aliased Atomic_Type) return Boolean;
+end System.Atomic_Operations.Exchange;
+with Interfaces, System.Atomic_Operations.Machine;
+package body System.Atomic_Operations.Exchange is
+  package Machine renames System.Atomic_Operations.Machine;
+  function Atomic_Exchange (Item  : aliased in out Atomic_Type;
+                            Value : Atomic_Type) return Atomic_Type is
+    Given : aliased constant Atomic_Type := Value;
+    Old   : aliased Atomic_Type;
+    begin
+      Machine.Exchange (Item'Address, Given'Address, Old'Address, Machine.Size_Of (Item'Size));
+      return Old;
+    end;
+  function Atomic_Compare_And_Exchange (Item    : aliased in out Atomic_Type;
+                                        Prior   : aliased in out Atomic_Type;
+                                        Desired : Atomic_Type) return Boolean is
+    Given : aliased constant Atomic_Type := Desired;
+    use type Interfaces.Integer_32;
+    begin
+      return Machine.Compare_Exchange (Item'Address, Prior'Address, Given'Address,
+                                       Machine.Size_Of (Item'Size)) /= 0;
+    end;
+  function Is_Lock_Free (Item : aliased Atomic_Type) return Boolean is
+    (Machine.Is_Lock_Free (Item'Size));
+end System.Atomic_Operations.Exchange;
+package System.Atomic_Operations.Test_And_Set is
+  pragma Pure;
+  type Test_And_Set_Flag is mod 2 ** 8 with Atomic, Default_Value => 0, Size => 8;
+  function Atomic_Test_And_Set (Item : aliased in out Test_And_Set_Flag) return Boolean;
+  procedure Atomic_Clear (Item : aliased in out Test_And_Set_Flag);
+  function Is_Lock_Free (Item : aliased Test_And_Set_Flag) return Boolean;
+end System.Atomic_Operations.Test_And_Set;
+with System.Atomic_Operations.Machine;
+package body System.Atomic_Operations.Test_And_Set is
+  package Machine renames System.Atomic_Operations.Machine;
+  function Atomic_Test_And_Set (Item : aliased in out Test_And_Set_Flag) return Boolean is
+    Set : aliased constant Test_And_Set_Flag := 1;
+    Old : aliased Test_And_Set_Flag;
+    begin
+      Machine.Exchange (Item'Address, Set'Address, Old'Address, 1);
+      return Old /= 0;
+    end;
+  procedure Atomic_Clear (Item : aliased in out Test_And_Set_Flag) is
+    Clear : aliased constant Test_And_Set_Flag := 0;
+    Old   : aliased Test_And_Set_Flag;
+    begin
+      Machine.Exchange (Item'Address, Clear'Address, Old'Address, 1);
+    end;
+  function Is_Lock_Free (Item : aliased Test_And_Set_Flag) return Boolean is (True);
+end System.Atomic_Operations.Test_And_Set;
+generic
+  type Atomic_Type is range <> with Atomic;
+package System.Atomic_Operations.Integer_Arithmetic is
+  pragma Pure;
+  procedure Atomic_Add (Item : aliased in out Atomic_Type; Value : Atomic_Type);
+  procedure Atomic_Subtract (Item : aliased in out Atomic_Type; Value : Atomic_Type);
+  function Atomic_Fetch_And_Add (Item  : aliased in out Atomic_Type;
+                                 Value : Atomic_Type) return Atomic_Type;
+  function Atomic_Fetch_And_Subtract (Item  : aliased in out Atomic_Type;
+                                      Value : Atomic_Type) return Atomic_Type;
+  function Is_Lock_Free (Item : aliased Atomic_Type) return Boolean;
+end System.Atomic_Operations.Integer_Arithmetic;
+with System.Atomic_Operations.Machine;
+package body System.Atomic_Operations.Integer_Arithmetic is
+  -- The sum and the difference are taken in the object's storage, as the
+  -- machine takes them: a result outside the range of Atomic_Type wraps
+  -- rather than raising Constraint_Error, as no check can be made between
+  -- the read and the write of one indivisible update.
+  package Machine renames System.Atomic_Operations.Machine;
+  function Atomic_Fetch_And_Add (Item  : aliased in out Atomic_Type;
+                                 Value : Atomic_Type) return Atomic_Type is
+    Given : aliased constant Atomic_Type := Value;
+    Old   : aliased Atomic_Type;
+    begin
+      Machine.Fetch_Add (Item'Address, Given'Address, Old'Address, Machine.Size_Of (Item'Size));
+      return Old;
+    end;
+  function Atomic_Fetch_And_Subtract (Item  : aliased in out Atomic_Type;
+                                      Value : Atomic_Type) return Atomic_Type is
+    Given : aliased constant Atomic_Type := Value;
+    Old   : aliased Atomic_Type;
+    begin
+      Machine.Fetch_Subtract (Item'Address, Given'Address, Old'Address,
+                              Machine.Size_Of (Item'Size));
+      return Old;
+    end;
+  procedure Atomic_Add (Item : aliased in out Atomic_Type; Value : Atomic_Type) is
+    Given : aliased constant Atomic_Type := Value;
+    Old   : aliased Atomic_Type;
+    begin
+      Machine.Fetch_Add (Item'Address, Given'Address, Old'Address, Machine.Size_Of (Item'Size));
+    end;
+  procedure Atomic_Subtract (Item : aliased in out Atomic_Type; Value : Atomic_Type) is
+    Given : aliased constant Atomic_Type := Value;
+    Old   : aliased Atomic_Type;
+    begin
+      Machine.Fetch_Subtract (Item'Address, Given'Address, Old'Address,
+                              Machine.Size_Of (Item'Size));
+    end;
+  function Is_Lock_Free (Item : aliased Atomic_Type) return Boolean is
+    (Machine.Is_Lock_Free (Item'Size));
+end System.Atomic_Operations.Integer_Arithmetic;
+generic
+  type Atomic_Type is mod <> with Atomic;
+package System.Atomic_Operations.Modular_Arithmetic is
+  pragma Pure;
+  procedure Atomic_Add (Item : aliased in out Atomic_Type; Value : Atomic_Type);
+  procedure Atomic_Subtract (Item : aliased in out Atomic_Type; Value : Atomic_Type);
+  function Atomic_Fetch_And_Add (Item  : aliased in out Atomic_Type;
+                                 Value : Atomic_Type) return Atomic_Type;
+  function Atomic_Fetch_And_Subtract (Item  : aliased in out Atomic_Type;
+                                      Value : Atomic_Type) return Atomic_Type;
+  function Is_Lock_Free (Item : aliased Atomic_Type) return Boolean;
+end System.Atomic_Operations.Modular_Arithmetic;
+with Interfaces, System.Atomic_Operations.Machine;
+package body System.Atomic_Operations.Modular_Arithmetic is
+  -- The machine's sum wraps at the storage's width, which is the modulus'
+  -- only when the modulus is 2 ** Item'Size: Modulus_Fits, static in every
+  -- instance, sends any other modulus through a compare-and-exchange loop
+  -- that reduces the result, as modular arithmetic requires.
+  package Machine renames System.Atomic_Operations.Machine;
+  use type Interfaces.Integer_32;
+  function Modulus_Fits (Item : aliased Atomic_Type) return Boolean is
+    ((Item'Size < 64 and then Atomic_Type'Modulus = 2 ** Item'Size) or else
+     (Item'Size = 64 and then Atomic_Type'Modulus = 2 ** 63 * 2));
+  function Update (Item : aliased in out Atomic_Type; Value : Atomic_Type; Adding : Boolean)
+    return Atomic_Type is
+    Given : aliased constant Atomic_Type := Value;
+    Old   : aliased Atomic_Type;
+    Next  : aliased Atomic_Type;
+    Size  : constant Machine.Units := Machine.Size_Of (Item'Size);
+    begin
+      if Modulus_Fits (Item) then
+        if Adding then
+          Machine.Fetch_Add (Item'Address, Given'Address, Old'Address, Size);
+        else
+          Machine.Fetch_Subtract (Item'Address, Given'Address, Old'Address, Size);
+        end if;
+        return Old;
+      end if;
+      Old := Item;
+      loop
+        Next := (if Adding then Old + Value else Old - Value);
+        exit when Machine.Compare_Exchange (Item'Address, Old'Address, Next'Address, Size) /= 0;
+      end loop;
+      return Old;
+    end;
+  function Atomic_Fetch_And_Add (Item  : aliased in out Atomic_Type;
+                                 Value : Atomic_Type) return Atomic_Type is
+    (Update (Item, Value, Adding => True));
+  function Atomic_Fetch_And_Subtract (Item  : aliased in out Atomic_Type;
+                                      Value : Atomic_Type) return Atomic_Type is
+    (Update (Item, Value, Adding => False));
+  procedure Atomic_Add (Item : aliased in out Atomic_Type; Value : Atomic_Type) is
+    Old : constant Atomic_Type := Update (Item, Value, Adding => True);
+    pragma Unreferenced (Old);
+    begin
+      null;
+    end;
+  procedure Atomic_Subtract (Item : aliased in out Atomic_Type; Value : Atomic_Type) is
+    Old : constant Atomic_Type := Update (Item, Value, Adding => False);
+    pragma Unreferenced (Old);
+    begin
+      null;
+    end;
+  function Is_Lock_Free (Item : aliased Atomic_Type) return Boolean is
+    (Machine.Is_Lock_Free (Item'Size));
+end System.Atomic_Operations.Modular_Arithmetic;
+with Ada.Containers;
+function Ada.Strings.Wide_Hash (Key : Wide_String) return Ada.Containers.Hash_Type;
+pragma Pure (Ada.Strings.Wide_Hash);
+function Ada.Strings.Wide_Hash (Key : Wide_String) return Ada.Containers.Hash_Type is
+  -- The hash of Ada.Strings.Hash, taken over each character's position: a
+  -- Wide_String of Latin-1 characters hashes as the String of those
+  -- characters does.
+  use type Ada.Containers.Hash_Type;
+  Result : Ada.Containers.Hash_Type := 2166136261;
+  begin
+    for C of Key loop
+      Result := (Result xor Wide_Character'Pos (C)) * 16777619;
+    end loop;
+    return Result;
+  end;
+with Ada.Containers;
+function Ada.Strings.Wide_Wide_Hash (Key : Wide_Wide_String) return Ada.Containers.Hash_Type;
+pragma Pure (Ada.Strings.Wide_Wide_Hash);
+function Ada.Strings.Wide_Wide_Hash (Key : Wide_Wide_String) return Ada.Containers.Hash_Type is
+  use type Ada.Containers.Hash_Type;
+  Result : Ada.Containers.Hash_Type := 2166136261;
+  begin
+    for C of Key loop
+      Result := (Result xor Wide_Wide_Character'Pos (C)) * 16777619;
+    end loop;
+    return Result;
+  end;
+with Ada.Containers;
+function Ada.Strings.Wide_Hash_Case_Insensitive (Key : Wide_String) return Ada.Containers.Hash_Type;
+pragma Pure (Ada.Strings.Wide_Hash_Case_Insensitive);
+with Ada.Wide_Characters.Handling;
+with Ada.Strings.Wide_Hash;
+function Ada.Strings.Wide_Hash_Case_Insensitive (Key : Wide_String) return Ada.Containers.Hash_Type is
+  begin
+    return Ada.Strings.Wide_Hash (Ada.Wide_Characters.Handling.To_Lower (Key));
+  end;
+with Ada.Containers;
+function Ada.Strings.Wide_Wide_Hash_Case_Insensitive (Key : Wide_Wide_String)
+  return Ada.Containers.Hash_Type;
+pragma Pure (Ada.Strings.Wide_Wide_Hash_Case_Insensitive);
+with Ada.Wide_Wide_Characters.Handling;
+with Ada.Strings.Wide_Wide_Hash;
+function Ada.Strings.Wide_Wide_Hash_Case_Insensitive (Key : Wide_Wide_String)
+  return Ada.Containers.Hash_Type is
+  begin
+    return Ada.Strings.Wide_Wide_Hash (Ada.Wide_Wide_Characters.Handling.To_Lower (Key));
+  end;
+function Ada.Strings.Wide_Equal_Case_Insensitive (Left, Right : Wide_String) return Boolean;
+pragma Pure (Ada.Strings.Wide_Equal_Case_Insensitive);
+with Ada.Wide_Characters.Handling;
+function Ada.Strings.Wide_Equal_Case_Insensitive (Left, Right : Wide_String) return Boolean is
+  use Ada.Wide_Characters.Handling;
+  begin
+    return To_Lower (Left) = To_Lower (Right);
+  end;
+function Ada.Strings.Wide_Wide_Equal_Case_Insensitive (Left, Right : Wide_Wide_String)
+  return Boolean;
+pragma Pure (Ada.Strings.Wide_Wide_Equal_Case_Insensitive);
+with Ada.Wide_Wide_Characters.Handling;
+function Ada.Strings.Wide_Wide_Equal_Case_Insensitive (Left, Right : Wide_Wide_String)
+  return Boolean is
+  use Ada.Wide_Wide_Characters.Handling;
+  begin
+    return To_Lower (Left) = To_Lower (Right);
+  end;
+with Ada.Containers, Ada.Strings.Wide_Hash;
+function Ada.Strings.Wide_Fixed.Wide_Hash (Key : Wide_String) return Ada.Containers.Hash_Type
+  renames Ada.Strings.Wide_Hash;
+with Ada.Containers, Ada.Strings.Wide_Hash_Case_Insensitive;
+function Ada.Strings.Wide_Fixed.Wide_Hash_Case_Insensitive (Key : Wide_String)
+  return Ada.Containers.Hash_Type renames Ada.Strings.Wide_Hash_Case_Insensitive;
+with Ada.Strings.Wide_Equal_Case_Insensitive;
+function Ada.Strings.Wide_Fixed.Wide_Equal_Case_Insensitive (Left, Right : Wide_String)
+  return Boolean renames Ada.Strings.Wide_Equal_Case_Insensitive;
+with Ada.Containers, Ada.Strings.Wide_Wide_Hash;
+function Ada.Strings.Wide_Wide_Fixed.Wide_Wide_Hash (Key : Wide_Wide_String)
+  return Ada.Containers.Hash_Type renames Ada.Strings.Wide_Wide_Hash;
+with Ada.Containers, Ada.Strings.Wide_Wide_Hash_Case_Insensitive;
+function Ada.Strings.Wide_Wide_Fixed.Wide_Wide_Hash_Case_Insensitive (Key : Wide_Wide_String)
+  return Ada.Containers.Hash_Type renames Ada.Strings.Wide_Wide_Hash_Case_Insensitive;
+with Ada.Strings.Wide_Wide_Equal_Case_Insensitive;
+function Ada.Strings.Wide_Wide_Fixed.Wide_Wide_Equal_Case_Insensitive
+  (Left, Right : Wide_Wide_String) return Boolean
+  renames Ada.Strings.Wide_Wide_Equal_Case_Insensitive;
+with Ada.Containers;
+function Ada.Strings.Wide_Unbounded.Wide_Hash (Key : Unbounded_Wide_String)
+  return Ada.Containers.Hash_Type;
+pragma Preelaborate (Ada.Strings.Wide_Unbounded.Wide_Hash);
+with Ada.Strings.Wide_Hash;
+function Ada.Strings.Wide_Unbounded.Wide_Hash (Key : Unbounded_Wide_String)
+  return Ada.Containers.Hash_Type is
+  begin
+    return Ada.Strings.Wide_Hash (To_Wide_String (Key));
+  end;
+with Ada.Containers;
+function Ada.Strings.Wide_Unbounded.Wide_Hash_Case_Insensitive (Key : Unbounded_Wide_String)
+  return Ada.Containers.Hash_Type;
+pragma Preelaborate (Ada.Strings.Wide_Unbounded.Wide_Hash_Case_Insensitive);
+with Ada.Strings.Wide_Hash_Case_Insensitive;
+function Ada.Strings.Wide_Unbounded.Wide_Hash_Case_Insensitive (Key : Unbounded_Wide_String)
+  return Ada.Containers.Hash_Type is
+  begin
+    return Ada.Strings.Wide_Hash_Case_Insensitive (To_Wide_String (Key));
+  end;
+function Ada.Strings.Wide_Unbounded.Wide_Equal_Case_Insensitive
+  (Left, Right : Unbounded_Wide_String) return Boolean;
+pragma Preelaborate (Ada.Strings.Wide_Unbounded.Wide_Equal_Case_Insensitive);
+with Ada.Strings.Wide_Equal_Case_Insensitive;
+function Ada.Strings.Wide_Unbounded.Wide_Equal_Case_Insensitive
+  (Left, Right : Unbounded_Wide_String) return Boolean is
+  begin
+    return Ada.Strings.Wide_Equal_Case_Insensitive (To_Wide_String (Left), To_Wide_String (Right));
+  end;
+with Ada.Containers;
+function Ada.Strings.Wide_Wide_Unbounded.Wide_Wide_Hash (Key : Unbounded_Wide_Wide_String)
+  return Ada.Containers.Hash_Type;
+pragma Preelaborate (Ada.Strings.Wide_Wide_Unbounded.Wide_Wide_Hash);
+with Ada.Strings.Wide_Wide_Hash;
+function Ada.Strings.Wide_Wide_Unbounded.Wide_Wide_Hash (Key : Unbounded_Wide_Wide_String)
+  return Ada.Containers.Hash_Type is
+  begin
+    return Ada.Strings.Wide_Wide_Hash (To_Wide_Wide_String (Key));
+  end;
+with Ada.Containers;
+function Ada.Strings.Wide_Wide_Unbounded.Wide_Wide_Hash_Case_Insensitive
+  (Key : Unbounded_Wide_Wide_String) return Ada.Containers.Hash_Type;
+pragma Preelaborate (Ada.Strings.Wide_Wide_Unbounded.Wide_Wide_Hash_Case_Insensitive);
+with Ada.Strings.Wide_Wide_Hash_Case_Insensitive;
+function Ada.Strings.Wide_Wide_Unbounded.Wide_Wide_Hash_Case_Insensitive
+  (Key : Unbounded_Wide_Wide_String) return Ada.Containers.Hash_Type is
+  begin
+    return Ada.Strings.Wide_Wide_Hash_Case_Insensitive (To_Wide_Wide_String (Key));
+  end;
+function Ada.Strings.Wide_Wide_Unbounded.Wide_Wide_Equal_Case_Insensitive
+  (Left, Right : Unbounded_Wide_Wide_String) return Boolean;
+pragma Preelaborate (Ada.Strings.Wide_Wide_Unbounded.Wide_Wide_Equal_Case_Insensitive);
+with Ada.Strings.Wide_Wide_Equal_Case_Insensitive;
+function Ada.Strings.Wide_Wide_Unbounded.Wide_Wide_Equal_Case_Insensitive
+  (Left, Right : Unbounded_Wide_Wide_String) return Boolean is
+  begin
+    return Ada.Strings.Wide_Wide_Equal_Case_Insensitive
+      (To_Wide_Wide_String (Left), To_Wide_Wide_String (Right));
+  end;
+with Ada.Containers;
+generic
+  with package Bounded is new Ada.Strings.Wide_Bounded.Generic_Bounded_Length (<>);
+function Ada.Strings.Wide_Bounded.Wide_Hash (Key : Bounded.Bounded_Wide_String)
+  return Ada.Containers.Hash_Type;
+pragma Preelaborate (Ada.Strings.Wide_Bounded.Wide_Hash);
+with Ada.Strings.Wide_Hash;
+function Ada.Strings.Wide_Bounded.Wide_Hash (Key : Bounded.Bounded_Wide_String)
+  return Ada.Containers.Hash_Type is
+  begin
+    return Ada.Strings.Wide_Hash (Bounded.To_Wide_String (Key));
+  end;
+with Ada.Containers;
+generic
+  with package Bounded is new Ada.Strings.Wide_Bounded.Generic_Bounded_Length (<>);
+function Ada.Strings.Wide_Bounded.Wide_Hash_Case_Insensitive (Key : Bounded.Bounded_Wide_String)
+  return Ada.Containers.Hash_Type;
+pragma Preelaborate (Ada.Strings.Wide_Bounded.Wide_Hash_Case_Insensitive);
+with Ada.Strings.Wide_Hash_Case_Insensitive;
+function Ada.Strings.Wide_Bounded.Wide_Hash_Case_Insensitive (Key : Bounded.Bounded_Wide_String)
+  return Ada.Containers.Hash_Type is
+  begin
+    return Ada.Strings.Wide_Hash_Case_Insensitive (Bounded.To_Wide_String (Key));
+  end;
+generic
+  with package Bounded is new Ada.Strings.Wide_Bounded.Generic_Bounded_Length (<>);
+function Ada.Strings.Wide_Bounded.Wide_Equal_Case_Insensitive
+  (Left, Right : Bounded.Bounded_Wide_String) return Boolean;
+pragma Preelaborate (Ada.Strings.Wide_Bounded.Wide_Equal_Case_Insensitive);
+with Ada.Strings.Wide_Equal_Case_Insensitive;
+function Ada.Strings.Wide_Bounded.Wide_Equal_Case_Insensitive
+  (Left, Right : Bounded.Bounded_Wide_String) return Boolean is
+  begin
+    return Ada.Strings.Wide_Equal_Case_Insensitive
+      (Bounded.To_Wide_String (Left), Bounded.To_Wide_String (Right));
+  end;
+with Ada.Containers;
+generic
+  with package Bounded is new Ada.Strings.Wide_Wide_Bounded.Generic_Bounded_Length (<>);
+function Ada.Strings.Wide_Wide_Bounded.Wide_Wide_Hash (Key : Bounded.Bounded_Wide_Wide_String)
+  return Ada.Containers.Hash_Type;
+pragma Preelaborate (Ada.Strings.Wide_Wide_Bounded.Wide_Wide_Hash);
+with Ada.Strings.Wide_Wide_Hash;
+function Ada.Strings.Wide_Wide_Bounded.Wide_Wide_Hash (Key : Bounded.Bounded_Wide_Wide_String)
+  return Ada.Containers.Hash_Type is
+  begin
+    return Ada.Strings.Wide_Wide_Hash (Bounded.To_Wide_Wide_String (Key));
+  end;
+with Ada.Containers;
+generic
+  with package Bounded is new Ada.Strings.Wide_Wide_Bounded.Generic_Bounded_Length (<>);
+function Ada.Strings.Wide_Wide_Bounded.Wide_Wide_Hash_Case_Insensitive
+  (Key : Bounded.Bounded_Wide_Wide_String) return Ada.Containers.Hash_Type;
+pragma Preelaborate (Ada.Strings.Wide_Wide_Bounded.Wide_Wide_Hash_Case_Insensitive);
+with Ada.Strings.Wide_Wide_Hash_Case_Insensitive;
+function Ada.Strings.Wide_Wide_Bounded.Wide_Wide_Hash_Case_Insensitive
+  (Key : Bounded.Bounded_Wide_Wide_String) return Ada.Containers.Hash_Type is
+  begin
+    return Ada.Strings.Wide_Wide_Hash_Case_Insensitive (Bounded.To_Wide_Wide_String (Key));
+  end;
+generic
+  with package Bounded is new Ada.Strings.Wide_Wide_Bounded.Generic_Bounded_Length (<>);
+function Ada.Strings.Wide_Wide_Bounded.Wide_Wide_Equal_Case_Insensitive
+  (Left, Right : Bounded.Bounded_Wide_Wide_String) return Boolean;
+pragma Preelaborate (Ada.Strings.Wide_Wide_Bounded.Wide_Wide_Equal_Case_Insensitive);
+with Ada.Strings.Wide_Wide_Equal_Case_Insensitive;
+function Ada.Strings.Wide_Wide_Bounded.Wide_Wide_Equal_Case_Insensitive
+  (Left, Right : Bounded.Bounded_Wide_Wide_String) return Boolean is
+  begin
+    return Ada.Strings.Wide_Wide_Equal_Case_Insensitive
+      (Bounded.To_Wide_Wide_String (Left), Bounded.To_Wide_Wide_String (Right));
+  end;
+with Ada.Streams;
+package Ada.Wide_Text_IO.Text_Streams is
+  -- The stream of a file is the stream of the Text_IO file it is held on, so
+  -- its elements are the bytes of the external file, in its encoding.
+  type Stream_Access is access all Ada.Streams.Root_Stream_Type'Class;
+  function Stream (File : File_Type) return Stream_Access;
+end Ada.Wide_Text_IO.Text_Streams;
+with Text_IO.Text_Streams;
+package body Ada.Wide_Text_IO.Text_Streams is
+  function Stream (File : File_Type) return Stream_Access is
+    (Stream_Access (Text_IO.Text_Streams.Stream (File.Text)));
+end Ada.Wide_Text_IO.Text_Streams;
+with Ada.Streams;
+package Ada.Wide_Wide_Text_IO.Text_Streams is
+  type Stream_Access is access all Ada.Streams.Root_Stream_Type'Class;
+  function Stream (File : File_Type) return Stream_Access;
+end Ada.Wide_Wide_Text_IO.Text_Streams;
+with Text_IO.Text_Streams;
+package body Ada.Wide_Wide_Text_IO.Text_Streams is
+  function Stream (File : File_Type) return Stream_Access is
+    (Stream_Access (Text_IO.Text_Streams.Stream (File.Text)));
+end Ada.Wide_Wide_Text_IO.Text_Streams;
+with Ada.Numerics.Generic_Complex_Types;
+generic
+  with package Complex_Types is new Ada.Numerics.Generic_Complex_Types (<>);
+package Ada.Wide_Text_IO.Complex_IO is
+  use Complex_Types;
+  Default_Fore : Field := 2;
+  Default_Aft  : Field := Real'Digits - 1;
+  Default_Exp  : Field := 3;
+  procedure Get (File : File_Type; Item : out Complex; Width : Field := 0);
+  procedure Get (Item : out Complex; Width : Field := 0);
+  procedure Put (File : File_Type; Item : Complex; Fore : Field := Default_Fore;
+                 Aft : Field := Default_Aft; Exp : Field := Default_Exp);
+  procedure Put (Item : Complex; Fore : Field := Default_Fore; Aft : Field := Default_Aft;
+                 Exp : Field := Default_Exp);
+  procedure Get (From : Wide_String; Item : out Complex; Last : out Positive);
+  procedure Put (To : out Wide_String; Item : Complex; Aft : Field := Default_Aft;
+                 Exp : Field := Default_Exp);
+end Ada.Wide_Text_IO.Complex_IO;
+with Ada.Text_IO.Complex_IO;
+package body Ada.Wide_Text_IO.Complex_IO is
+  -- Every operation is the one of Text_IO.Complex_IO, on the Text_IO file
+  -- the wide file is held on, or on the narrowed image of the string.
+  package Narrow is new Ada.Text_IO.Complex_IO (Complex_Types);
+  procedure Get (File : File_Type; Item : out Complex; Width : Field := 0) is
+    begin
+      Narrow.Get (File.Text, Item, Width);
+    end;
+  procedure Get (Item : out Complex; Width : Field := 0) is
+    begin
+      Narrow.Get (Item, Width);
+    end;
+  procedure Put (File : File_Type; Item : Complex; Fore : Field := Default_Fore;
+                 Aft : Field := Default_Aft; Exp : Field := Default_Exp) is
+    begin
+      Narrow.Put (File.Text, Item, Fore, Aft, Exp);
+    end;
+  procedure Put (Item : Complex; Fore : Field := Default_Fore; Aft : Field := Default_Aft;
+                 Exp : Field := Default_Exp) is
+    begin
+      Narrow.Put (Item, Fore, Aft, Exp);
+    end;
+  procedure Get (From : Wide_String; Item : out Complex; Last : out Positive) is
+    begin
+      Narrow.Get (Narrowed (From), Item, Last);
+    end;
+  procedure Put (To : out Wide_String; Item : Complex; Aft : Field := Default_Aft;
+                 Exp : Field := Default_Exp) is
+    Image : String (To'Range);
+    begin
+      Narrow.Put (Image, Item, Aft, Exp);
+      To := Widened (Image);
+    end;
+end Ada.Wide_Text_IO.Complex_IO;
+with Ada.Numerics.Generic_Complex_Types;
+generic
+  with package Complex_Types is new Ada.Numerics.Generic_Complex_Types (<>);
+package Ada.Wide_Wide_Text_IO.Complex_IO is
+  use Complex_Types;
+  Default_Fore : Field := 2;
+  Default_Aft  : Field := Real'Digits - 1;
+  Default_Exp  : Field := 3;
+  procedure Get (File : File_Type; Item : out Complex; Width : Field := 0);
+  procedure Get (Item : out Complex; Width : Field := 0);
+  procedure Put (File : File_Type; Item : Complex; Fore : Field := Default_Fore;
+                 Aft : Field := Default_Aft; Exp : Field := Default_Exp);
+  procedure Put (Item : Complex; Fore : Field := Default_Fore; Aft : Field := Default_Aft;
+                 Exp : Field := Default_Exp);
+  procedure Get (From : Wide_Wide_String; Item : out Complex; Last : out Positive);
+  procedure Put (To : out Wide_Wide_String; Item : Complex; Aft : Field := Default_Aft;
+                 Exp : Field := Default_Exp);
+end Ada.Wide_Wide_Text_IO.Complex_IO;
+with Ada.Text_IO.Complex_IO;
+package body Ada.Wide_Wide_Text_IO.Complex_IO is
+  package Narrow is new Ada.Text_IO.Complex_IO (Complex_Types);
+  procedure Get (File : File_Type; Item : out Complex; Width : Field := 0) is
+    begin
+      Narrow.Get (File.Text, Item, Width);
+    end;
+  procedure Get (Item : out Complex; Width : Field := 0) is
+    begin
+      Narrow.Get (Item, Width);
+    end;
+  procedure Put (File : File_Type; Item : Complex; Fore : Field := Default_Fore;
+                 Aft : Field := Default_Aft; Exp : Field := Default_Exp) is
+    begin
+      Narrow.Put (File.Text, Item, Fore, Aft, Exp);
+    end;
+  procedure Put (Item : Complex; Fore : Field := Default_Fore; Aft : Field := Default_Aft;
+                 Exp : Field := Default_Exp) is
+    begin
+      Narrow.Put (Item, Fore, Aft, Exp);
+    end;
+  procedure Get (From : Wide_Wide_String; Item : out Complex; Last : out Positive) is
+    begin
+      Narrow.Get (Narrowed (From), Item, Last);
+    end;
+  procedure Put (To : out Wide_Wide_String; Item : Complex; Aft : Field := Default_Aft;
+                 Exp : Field := Default_Exp) is
+    Image : String (To'Range);
+    begin
+      Narrow.Put (Image, Item, Aft, Exp);
+      To := Widened (Image);
+    end;
+end Ada.Wide_Wide_Text_IO.Complex_IO;
+with Ada.Wide_Text_IO;
+package Ada.Integer_Wide_Text_IO is new Ada.Wide_Text_IO.Integer_IO (Integer);
+with Ada.Wide_Text_IO;
+package Ada.Long_Integer_Wide_Text_IO is new Ada.Wide_Text_IO.Integer_IO (Long_Integer);
+with Ada.Wide_Text_IO;
+package Ada.Float_Wide_Text_IO is new Ada.Wide_Text_IO.Float_IO (Float);
+with Ada.Wide_Text_IO;
+package Ada.Long_Float_Wide_Text_IO is new Ada.Wide_Text_IO.Float_IO (Long_Float);
+with Ada.Wide_Wide_Text_IO;
+package Ada.Integer_Wide_Wide_Text_IO is new Ada.Wide_Wide_Text_IO.Integer_IO (Integer);
+with Ada.Wide_Wide_Text_IO;
+package Ada.Long_Integer_Wide_Wide_Text_IO is new Ada.Wide_Wide_Text_IO.Integer_IO (Long_Integer);
+with Ada.Wide_Wide_Text_IO;
+package Ada.Float_Wide_Wide_Text_IO is new Ada.Wide_Wide_Text_IO.Float_IO (Float);
+with Ada.Wide_Wide_Text_IO;
+package Ada.Long_Float_Wide_Wide_Text_IO is new Ada.Wide_Wide_Text_IO.Float_IO (Long_Float);
+package Ada.Synchronous_Barriers is
+  pragma Preelaborate;
+  subtype Barrier_Limit is Positive range 1 .. Positive'Last;
+  type Synchronous_Barrier (Release_Threshold : Barrier_Limit) is limited private;
+  procedure Wait_For_Release (The_Barrier : in out Synchronous_Barrier; Notified : out Boolean);
+private
+  -- A task that arrives while the tasks of the previous release are still
+  -- leaving waits at Arrive's barrier until the last of them has left, so
+  -- one release never takes a task of the next.
+  protected type Gate (Threshold : Barrier_Limit) is
+    entry Arrive (Notified : out Boolean);
+  private
+    entry Leave (Notified : out Boolean);
+    Count   : Natural := 0;
+    Opening : Boolean := False;
+  end Gate;
+  type Synchronous_Barrier (Release_Threshold : Barrier_Limit) is limited record
+    Object : Gate (Release_Threshold);
+  end record;
+end Ada.Synchronous_Barriers;
+package body Ada.Synchronous_Barriers is
+  protected body Gate is
+    entry Arrive (Notified : out Boolean) when not Opening is
+      begin
+        Count := Count + 1;
+        if Count < Threshold then
+          requeue Leave;
+        end if;
+        -- The task that completes the threshold is the one notified; the
+        -- others leave through Leave, now open.
+        Notified := True;
+        Count    := Count - 1;
+        Opening  := Count > 0;
+      end;
+    entry Leave (Notified : out Boolean) when Opening is
+      begin
+        Notified := False;
+        Count    := Count - 1;
+        Opening  := Count > 0;
+      end;
+  end Gate;
+  procedure Wait_For_Release (The_Barrier : in out Synchronous_Barrier; Notified : out Boolean) is
+    begin
+      The_Barrier.Object.Arrive (Notified);
+    end;
+end Ada.Synchronous_Barriers;
+package Ada.Dispatching.Non_Preemptive is
+  pragma Preelaborate;
+  procedure Yield_To_Higher;
+  procedure Yield_To_Same_Or_Higher renames Yield;
+end Ada.Dispatching.Non_Preemptive;
+package body Ada.Dispatching.Non_Preemptive is
+  -- A task is preempted only where it calls the run-time system, so giving
+  -- the processor to a task of the same priority as well as to one of a
+  -- higher is the one yield this implementation has; a task of a higher
+  -- priority that is ready is dispatched first either way.
+  procedure Yield_To_Higher is
+    begin
+      Yield;
+    end;
+end Ada.Dispatching.Non_Preemptive;
+with Ada.Strings.UTF_Encoding;
+package Ada.Strings.Text_Buffers is
+  pragma Pure;
+  -- A buffer holds characters of Wide_Wide_Character, whatever form they
+  -- were put in; each Get returns them in its own form. A new line is one
+  -- character, a line feed.
+  type Text_Buffer_Count is range 0 .. Integer'Last;
+  New_Line_Count : constant Text_Buffer_Count := 1;
+  type Root_Buffer_Type is abstract tagged limited private;
+  procedure Put (Buffer : in out Root_Buffer_Type; Item : String) is abstract;
+  procedure Wide_Put (Buffer : in out Root_Buffer_Type; Item : Wide_String) is abstract;
+  procedure Wide_Wide_Put (Buffer : in out Root_Buffer_Type; Item : Wide_Wide_String) is abstract;
+  procedure Put_UTF_8 (Buffer : in out Root_Buffer_Type; Item : UTF_Encoding.UTF_8_String)
+    is abstract;
+  procedure Wide_Put_UTF_16 (Buffer : in out Root_Buffer_Type;
+                             Item   : UTF_Encoding.UTF_16_Wide_String) is abstract;
+  procedure New_Line (Buffer : in out Root_Buffer_Type) is abstract;
+  Standard_Indent : constant Text_Buffer_Count := 3;
+  function Current_Indent (Buffer : Root_Buffer_Type) return Text_Buffer_Count;
+  procedure Increase_Indent (Buffer : in out Root_Buffer_Type;
+                             Amount : Text_Buffer_Count := Standard_Indent)
+    with Post'Class => Current_Indent (Buffer) = Current_Indent (Buffer)'Old + Amount;
+  procedure Decrease_Indent (Buffer : in out Root_Buffer_Type;
+                             Amount : Text_Buffer_Count := Standard_Indent)
+    with Pre'Class  => Current_Indent (Buffer) >= Amount or else raise Constraint_Error,
+         Post'Class => Current_Indent (Buffer) = Current_Indent (Buffer)'Old - Amount;
+private
+  -- At_Line_Start is True until the first character of a line is stored:
+  -- that character is preceded by Indent spaces.
+  type Root_Buffer_Type is abstract tagged limited record
+    Indent        : Text_Buffer_Count := 0;
+    At_Line_Start : Boolean           := True;
+  end record;
+  Line_Feed : constant Wide_Wide_Character := Wide_Wide_Character'Val (10);
+end Ada.Strings.Text_Buffers;
+package body Ada.Strings.Text_Buffers is
+  function Current_Indent (Buffer : Root_Buffer_Type) return Text_Buffer_Count is
+    (Buffer.Indent);
+  procedure Increase_Indent (Buffer : in out Root_Buffer_Type;
+                             Amount : Text_Buffer_Count := Standard_Indent) is
+    begin
+      Buffer.Indent := Buffer.Indent + Amount;
+    end;
+  procedure Decrease_Indent (Buffer : in out Root_Buffer_Type;
+                             Amount : Text_Buffer_Count := Standard_Indent) is
+    begin
+      Buffer.Indent := Buffer.Indent - Amount;
+    end;
+end Ada.Strings.Text_Buffers;
+private with Ada.Strings.Wide_Wide_Unbounded;
+package Ada.Strings.Text_Buffers.Unbounded is
+  pragma Preelaborate;
+  type Buffer_Type is new Root_Buffer_Type with private;
+  -- Each Get returns the text stored since the last Get and empties the
+  -- buffer, whose indentation is then 0. A character that the result's
+  -- type cannot hold is returned as a space.
+  function Get (Buffer : in out Buffer_Type) return String
+    with Post'Class => Get'Result'First = 1 and then Current_Indent (Buffer) = 0;
+  function Wide_Get (Buffer : in out Buffer_Type) return Wide_String
+    with Post'Class => Wide_Get'Result'First = 1 and then Current_Indent (Buffer) = 0;
+  function Wide_Wide_Get (Buffer : in out Buffer_Type) return Wide_Wide_String
+    with Post'Class => Wide_Wide_Get'Result'First = 1 and then Current_Indent (Buffer) = 0;
+  function Get_UTF_8 (Buffer : in out Buffer_Type) return UTF_Encoding.UTF_8_String
+    with Post'Class => Get_UTF_8'Result'First = 1 and then Current_Indent (Buffer) = 0;
+  function Wide_Get_UTF_16 (Buffer : in out Buffer_Type) return UTF_Encoding.UTF_16_Wide_String
+    with Post'Class => Wide_Get_UTF_16'Result'First = 1 and then Current_Indent (Buffer) = 0;
+private
+  procedure Put (Buffer : in out Buffer_Type; Item : String);
+  procedure Wide_Put (Buffer : in out Buffer_Type; Item : Wide_String);
+  procedure Wide_Wide_Put (Buffer : in out Buffer_Type; Item : Wide_Wide_String);
+  procedure Put_UTF_8 (Buffer : in out Buffer_Type; Item : UTF_Encoding.UTF_8_String);
+  procedure Wide_Put_UTF_16 (Buffer : in out Buffer_Type; Item : UTF_Encoding.UTF_16_Wide_String);
+  procedure New_Line (Buffer : in out Buffer_Type);
+  type Buffer_Type is new Root_Buffer_Type with record
+    Text : Ada.Strings.Wide_Wide_Unbounded.Unbounded_Wide_Wide_String;
+  end record;
+end Ada.Strings.Text_Buffers.Unbounded;
+with Ada.Characters.Conversions;
+with Ada.Strings.UTF_Encoding.Wide_Wide_Strings;
+package body Ada.Strings.Text_Buffers.Unbounded is
+  use Ada.Strings.Wide_Wide_Unbounded;
+  package Coding renames Ada.Strings.UTF_Encoding.Wide_Wide_Strings;
+  procedure Wide_Wide_Put (Buffer : in out Buffer_Type; Item : Wide_Wide_String) is
+    begin
+      if Item'Length = 0 then return; end if;
+      if Buffer.At_Line_Start then
+        Append (Buffer.Text, Wide_Wide_String'(1 .. Natural (Buffer.Indent) => ' '));
+        Buffer.At_Line_Start := False;
+      end if;
+      Append (Buffer.Text, Item);
+    end;
+  procedure Put (Buffer : in out Buffer_Type; Item : String) is
+    begin
+      Wide_Wide_Put (Buffer, Ada.Characters.Conversions.To_Wide_Wide_String (Item));
+    end;
+  procedure Wide_Put (Buffer : in out Buffer_Type; Item : Wide_String) is
+    begin
+      Wide_Wide_Put (Buffer, Ada.Characters.Conversions.To_Wide_Wide_String (Item));
+    end;
+  procedure Put_UTF_8 (Buffer : in out Buffer_Type; Item : UTF_Encoding.UTF_8_String) is
+    begin
+      Wide_Wide_Put (Buffer, Coding.Decode (Item));
+    end;
+  procedure Wide_Put_UTF_16 (Buffer : in out Buffer_Type; Item : UTF_Encoding.UTF_16_Wide_String) is
+    begin
+      Wide_Wide_Put (Buffer, Coding.Decode (Item));
+    end;
+  procedure New_Line (Buffer : in out Buffer_Type) is
+    begin
+      Append (Buffer.Text, Line_Feed);
+      Buffer.At_Line_Start := True;
+    end;
+  function Take (Buffer : in out Buffer_Type) return Wide_Wide_String is
+    Text : constant Wide_Wide_String := To_Wide_Wide_String (Buffer.Text);
+    begin
+      Buffer.Text          := Null_Unbounded_Wide_Wide_String;
+      Buffer.Indent        := 0;
+      Buffer.At_Line_Start := True;
+      return Text;
+    end;
+  function From_One (Text : Wide_Wide_String) return Wide_Wide_String is
+    (Text);
+  function Get (Buffer : in out Buffer_Type) return String is
+    (Ada.Characters.Conversions.To_String (From_One (Take (Buffer))));
+  function Wide_Get (Buffer : in out Buffer_Type) return Wide_String is
+    (Ada.Characters.Conversions.To_Wide_String (From_One (Take (Buffer))));
+  function Wide_Wide_Get (Buffer : in out Buffer_Type) return Wide_Wide_String is
+    (From_One (Take (Buffer)));
+  function Get_UTF_8 (Buffer : in out Buffer_Type) return UTF_Encoding.UTF_8_String is
+    (Coding.Encode (Take (Buffer)));
+  function Wide_Get_UTF_16 (Buffer : in out Buffer_Type) return UTF_Encoding.UTF_16_Wide_String is
+    (Coding.Encode (Take (Buffer)));
+end Ada.Strings.Text_Buffers.Unbounded;
+package Ada.Strings.Text_Buffers.Bounded is
+  pragma Pure;
+  -- A buffer holds at most Max_Characters characters, counting each new
+  -- line and each space of indentation; what would go beyond is dropped, and
+  -- Text_Truncated is then True until the next Get.
+  type Buffer_Type (Max_Characters : Text_Buffer_Count) is new Root_Buffer_Type with private;
+  function Text_Truncated (Buffer : Buffer_Type) return Boolean;
+  function Get (Buffer : in out Buffer_Type) return String
+    with Post'Class => Get'Result'First = 1 and then Current_Indent (Buffer) = 0;
+  function Wide_Get (Buffer : in out Buffer_Type) return Wide_String
+    with Post'Class => Wide_Get'Result'First = 1 and then Current_Indent (Buffer) = 0;
+  function Wide_Wide_Get (Buffer : in out Buffer_Type) return Wide_Wide_String
+    with Post'Class => Wide_Wide_Get'Result'First = 1 and then Current_Indent (Buffer) = 0;
+  function Get_UTF_8 (Buffer : in out Buffer_Type) return UTF_Encoding.UTF_8_String
+    with Post'Class => Get_UTF_8'Result'First = 1 and then Current_Indent (Buffer) = 0;
+  function Wide_Get_UTF_16 (Buffer : in out Buffer_Type) return UTF_Encoding.UTF_16_Wide_String
+    with Post'Class => Wide_Get_UTF_16'Result'First = 1 and then Current_Indent (Buffer) = 0;
+private
+  procedure Put (Buffer : in out Buffer_Type; Item : String);
+  procedure Wide_Put (Buffer : in out Buffer_Type; Item : Wide_String);
+  procedure Wide_Wide_Put (Buffer : in out Buffer_Type; Item : Wide_Wide_String);
+  procedure Put_UTF_8 (Buffer : in out Buffer_Type; Item : UTF_Encoding.UTF_8_String);
+  procedure Wide_Put_UTF_16 (Buffer : in out Buffer_Type; Item : UTF_Encoding.UTF_16_Wide_String);
+  procedure New_Line (Buffer : in out Buffer_Type);
+  subtype Position is Text_Buffer_Count range 1 .. Text_Buffer_Count'Last;
+  type Character_Array is array (Position range <>) of Wide_Wide_Character;
+  type Buffer_Type (Max_Characters : Text_Buffer_Count) is new Root_Buffer_Type with record
+    Length    : Text_Buffer_Count := 0;
+    Truncated : Boolean           := False;
+    Text      : Character_Array (1 .. Max_Characters);
+  end record;
+end Ada.Strings.Text_Buffers.Bounded;
+with Ada.Characters.Conversions;
+with Ada.Strings.UTF_Encoding.Wide_Wide_Strings;
+package body Ada.Strings.Text_Buffers.Bounded is
+  package Coding renames Ada.Strings.UTF_Encoding.Wide_Wide_Strings;
+  procedure Store (Buffer : in out Buffer_Type; Item : Wide_Wide_Character) is
+    begin
+      if Buffer.Length < Buffer.Max_Characters then
+        Buffer.Length               := Buffer.Length + 1;
+        Buffer.Text (Buffer.Length) := Item;
+      else
+        Buffer.Truncated := True;
+      end if;
+    end;
+  procedure Wide_Wide_Put (Buffer : in out Buffer_Type; Item : Wide_Wide_String) is
+    begin
+      if Item'Length = 0 then return; end if;
+      if Buffer.At_Line_Start then
+        for Space in 1 .. Buffer.Indent loop
+          Store (Buffer, ' ');
+        end loop;
+        Buffer.At_Line_Start := False;
+      end if;
+      for C of Item loop
+        Store (Buffer, C);
+      end loop;
+    end;
+  procedure Put (Buffer : in out Buffer_Type; Item : String) is
+    begin
+      Wide_Wide_Put (Buffer, Ada.Characters.Conversions.To_Wide_Wide_String (Item));
+    end;
+  procedure Wide_Put (Buffer : in out Buffer_Type; Item : Wide_String) is
+    begin
+      Wide_Wide_Put (Buffer, Ada.Characters.Conversions.To_Wide_Wide_String (Item));
+    end;
+  procedure Put_UTF_8 (Buffer : in out Buffer_Type; Item : UTF_Encoding.UTF_8_String) is
+    begin
+      Wide_Wide_Put (Buffer, Coding.Decode (Item));
+    end;
+  procedure Wide_Put_UTF_16 (Buffer : in out Buffer_Type; Item : UTF_Encoding.UTF_16_Wide_String) is
+    begin
+      Wide_Wide_Put (Buffer, Coding.Decode (Item));
+    end;
+  procedure New_Line (Buffer : in out Buffer_Type) is
+    begin
+      Store (Buffer, Line_Feed);
+      Buffer.At_Line_Start := True;
+    end;
+  function Text_Truncated (Buffer : Buffer_Type) return Boolean is (Buffer.Truncated);
+  function Take (Buffer : in out Buffer_Type) return Wide_Wide_String is
+    Text : Wide_Wide_String (1 .. Natural (Buffer.Length));
+    begin
+      for Index in Text'Range loop
+        Text (Index) := Buffer.Text (Text_Buffer_Count (Index));
+      end loop;
+      Buffer.Length        := 0;
+      Buffer.Truncated     := False;
+      Buffer.Indent        := 0;
+      Buffer.At_Line_Start := True;
+      return Text;
+    end;
+  function Get (Buffer : in out Buffer_Type) return String is
+    (Ada.Characters.Conversions.To_String (Take (Buffer)));
+  function Wide_Get (Buffer : in out Buffer_Type) return Wide_String is
+    (Ada.Characters.Conversions.To_Wide_String (Take (Buffer)));
+  function Wide_Wide_Get (Buffer : in out Buffer_Type) return Wide_Wide_String is (Take (Buffer));
+  function Get_UTF_8 (Buffer : in out Buffer_Type) return UTF_Encoding.UTF_8_String is
+    (Coding.Encode (Take (Buffer)));
+  function Wide_Get_UTF_16 (Buffer : in out Buffer_Type) return UTF_Encoding.UTF_16_Wide_String is
+    (Coding.Encode (Take (Buffer)));
+end Ada.Strings.Text_Buffers.Bounded;
+generic
+  type Real is digits <>;
+package Ada.Numerics.Generic_Real_Arrays is
+  pragma Pure;
+  type Real_Vector is array (Integer range <>) of Real'Base;
+  type Real_Matrix is array (Integer range <>, Integer range <>) of Real'Base;
+  function "+"   (Right : Real_Vector) return Real_Vector;
+  function "-"   (Right : Real_Vector) return Real_Vector;
+  function "abs" (Right : Real_Vector) return Real_Vector;
+  function "+"   (Left, Right : Real_Vector) return Real_Vector;
+  function "-"   (Left, Right : Real_Vector) return Real_Vector;
+  function "*"   (Left, Right : Real_Vector) return Real'Base;
+  function "abs" (Right : Real_Vector) return Real'Base;
+  function "*" (Left : Real'Base;   Right : Real_Vector) return Real_Vector;
+  function "*" (Left : Real_Vector; Right : Real'Base)   return Real_Vector;
+  function "/" (Left : Real_Vector; Right : Real'Base)   return Real_Vector;
+  function Unit_Vector (Index : Integer; Order : Positive; First : Integer := 1) return Real_Vector;
+  function "+"       (Right : Real_Matrix) return Real_Matrix;
+  function "-"       (Right : Real_Matrix) return Real_Matrix;
+  function "abs"     (Right : Real_Matrix) return Real_Matrix;
+  function Transpose (X     : Real_Matrix) return Real_Matrix;
+  function "+" (Left, Right : Real_Matrix) return Real_Matrix;
+  function "-" (Left, Right : Real_Matrix) return Real_Matrix;
+  function "*" (Left, Right : Real_Matrix) return Real_Matrix;
+  function "*" (Left, Right : Real_Vector) return Real_Matrix;
+  function "*" (Left : Real_Vector; Right : Real_Matrix) return Real_Vector;
+  function "*" (Left : Real_Matrix; Right : Real_Vector) return Real_Vector;
+  function "*" (Left : Real'Base;   Right : Real_Matrix) return Real_Matrix;
+  function "*" (Left : Real_Matrix; Right : Real'Base)   return Real_Matrix;
+  function "/" (Left : Real_Matrix; Right : Real'Base)   return Real_Matrix;
+  function Solve (A : Real_Matrix; X : Real_Vector) return Real_Vector;
+  function Solve (A, X : Real_Matrix) return Real_Matrix;
+  function Inverse (A : Real_Matrix) return Real_Matrix;
+  function Determinant (A : Real_Matrix) return Real'Base;
+  function Eigenvalues (A : Real_Matrix) return Real_Vector;
+  procedure Eigensystem (A : Real_Matrix; Values : out Real_Vector; Vectors : out Real_Matrix);
+  function Unit_Matrix (Order : Positive; First_1, First_2 : Integer := 1) return Real_Matrix;
+end Ada.Numerics.Generic_Real_Arrays;
+with Ada.Numerics.Generic_Elementary_Functions;
+package body Ada.Numerics.Generic_Real_Arrays is
+  -- The operands of an operation on two arrays must have the same length in
+  -- each dimension the operation pairs, and the result takes the bounds of
+  -- the left operand where it has its shape (G.3.1). Solve, Inverse and
+  -- Determinant eliminate with partial pivoting; a pivot no larger than the
+  -- rounding error of the elimination makes the matrix singular. The
+  -- eigensystem of a symmetric matrix is found by cyclic Jacobi rotations.
+  package Elementary is new Ada.Numerics.Generic_Elementary_Functions (Real'Base);
+
+  procedure Match (Left, Right : Natural; What : String := "the operands' lengths differ") is
+    begin
+      if Left /= Right then raise Constraint_Error with What; end if;
+    end;
+  function Last_Of (First : Integer; Order : Positive) return Integer is
+    begin
+      if Long_Long_Integer (First) + Long_Long_Integer (Order) - 1
+         > Long_Long_Integer (Integer'Last)
+      then
+        raise Constraint_Error with "the bounds of the result exceed Integer";
+      end if;
+      return First + (Order - 1);
+    end;
+
+  function "+" (Right : Real_Vector) return Real_Vector is (Right);
+  function "-" (Right : Real_Vector) return Real_Vector is (for I in Right'Range => - Right (I));
+  function "abs" (Right : Real_Vector) return Real_Vector is
+    (for I in Right'Range => abs Right (I));
+  function "+" (Left, Right : Real_Vector) return Real_Vector is
+    begin
+      Match (Left'Length, Right'Length);
+      return (for I in Left'Range => Left (I) + Right (I - Left'First + Right'First));
+    end;
+  function "-" (Left, Right : Real_Vector) return Real_Vector is
+    begin
+      Match (Left'Length, Right'Length);
+      return (for I in Left'Range => Left (I) - Right (I - Left'First + Right'First));
+    end;
+  function "*" (Left, Right : Real_Vector) return Real'Base is
+    Sum : Real'Base := 0.0;
+    begin
+      Match (Left'Length, Right'Length);
+      for I in Left'Range loop
+        Sum := Sum + Left (I) * Right (I - Left'First + Right'First);
+      end loop;
+      return Sum;
+    end;
+  function "abs" (Right : Real_Vector) return Real'Base is (Elementary.Sqrt (Right * Right));
+  function "*" (Left : Real'Base; Right : Real_Vector) return Real_Vector is
+    (for I in Right'Range => Left * Right (I));
+  function "*" (Left : Real_Vector; Right : Real'Base) return Real_Vector is
+    (for I in Left'Range => Left (I) * Right);
+  function "/" (Left : Real_Vector; Right : Real'Base) return Real_Vector is
+    (for I in Left'Range => Left (I) / Right);
+  function Unit_Vector (Index : Integer; Order : Positive; First : Integer := 1) return Real_Vector is
+    Last : constant Integer := Last_Of (First, Order);
+    begin
+      if Index < First or else Index > Last then
+        raise Constraint_Error with "the index is outside the vector";
+      end if;
+      return (for I in First .. Last => (if I = Index then 1.0 else 0.0));
+    end;
+
+  function "+" (Right : Real_Matrix) return Real_Matrix is (Right);
+  function "-" (Right : Real_Matrix) return Real_Matrix is
+    (for I in Right'Range (1) => (for J in Right'Range (2) => - Right (I, J)));
+  function "abs" (Right : Real_Matrix) return Real_Matrix is
+    (for I in Right'Range (1) => (for J in Right'Range (2) => abs Right (I, J)));
+  function Transpose (X : Real_Matrix) return Real_Matrix is
+    (for J in X'Range (2) => (for I in X'Range (1) => X (I, J)));
+  function "+" (Left, Right : Real_Matrix) return Real_Matrix is
+    begin
+      Match (Left'Length (1), Right'Length (1));
+      Match (Left'Length (2), Right'Length (2));
+      return (for I in Left'Range (1) => (for J in Left'Range (2) =>
+                Left (I, J) + Right (I - Left'First (1) + Right'First (1),
+                                     J - Left'First (2) + Right'First (2))));
+    end;
+  function "-" (Left, Right : Real_Matrix) return Real_Matrix is
+    begin
+      Match (Left'Length (1), Right'Length (1));
+      Match (Left'Length (2), Right'Length (2));
+      return (for I in Left'Range (1) => (for J in Left'Range (2) =>
+                Left (I, J) - Right (I - Left'First (1) + Right'First (1),
+                                     J - Left'First (2) + Right'First (2))));
+    end;
+  function "*" (Left, Right : Real_Matrix) return Real_Matrix is
+    Result : Real_Matrix (Left'Range (1), Right'Range (2));
+    Sum    : Real'Base;
+    begin
+      Match (Left'Length (2), Right'Length (1));
+      for I in Result'Range (1) loop
+        for J in Result'Range (2) loop
+          Sum := 0.0;
+          for K in Left'Range (2) loop
+            Sum := Sum + Left (I, K) * Right (K - Left'First (2) + Right'First (1), J);
+          end loop;
+          Result (I, J) := Sum;
+        end loop;
+      end loop;
+      return Result;
+    end;
+  function "*" (Left, Right : Real_Vector) return Real_Matrix is
+    (for I in Left'Range => (for J in Right'Range => Left (I) * Right (J)));
+  function "*" (Left : Real_Vector; Right : Real_Matrix) return Real_Vector is
+    Result : Real_Vector (Right'Range (2));
+    Sum    : Real'Base;
+    begin
+      Match (Left'Length, Right'Length (1));
+      for J in Result'Range loop
+        Sum := 0.0;
+        for K in Left'Range loop
+          Sum := Sum + Left (K) * Right (K - Left'First + Right'First (1), J);
+        end loop;
+        Result (J) := Sum;
+      end loop;
+      return Result;
+    end;
+  function "*" (Left : Real_Matrix; Right : Real_Vector) return Real_Vector is
+    Result : Real_Vector (Left'Range (1));
+    Sum    : Real'Base;
+    begin
+      Match (Left'Length (2), Right'Length);
+      for I in Result'Range loop
+        Sum := 0.0;
+        for K in Left'Range (2) loop
+          Sum := Sum + Left (I, K) * Right (K - Left'First (2) + Right'First);
+        end loop;
+        Result (I) := Sum;
+      end loop;
+      return Result;
+    end;
+  function "*" (Left : Real'Base; Right : Real_Matrix) return Real_Matrix is
+    (for I in Right'Range (1) => (for J in Right'Range (2) => Left * Right (I, J)));
+  function "*" (Left : Real_Matrix; Right : Real'Base) return Real_Matrix is
+    (for I in Left'Range (1) => (for J in Left'Range (2) => Left (I, J) * Right));
+  function "/" (Left : Real_Matrix; Right : Real'Base) return Real_Matrix is
+    (for I in Left'Range (1) => (for J in Left'Range (2) => Left (I, J) / Right));
+
+  -- Elimination works on a copy indexed from 1. Factor reduces A to upper
+  -- triangular form in place, applying the same row operations to the
+  -- Columns right-hand sides held in B, and returns the sign of the row
+  -- permutation, or 0 if A is singular.
+  type Work is array (Positive range <>, Positive range <>) of Real'Base;
+  procedure Square (A : Real_Matrix) is
+    begin
+      Match (A'Length (1), A'Length (2), "the matrix is not square");
+    end;
+  function Copy (A : Real_Matrix) return Work is
+    (for I in 1 .. A'Length (1) => (for J in 1 .. A'Length (2) =>
+       A (A'First (1) + I - 1, A'First (2) + J - 1)));
+  procedure Factor (A : in out Work; B : in out Work; Sign : out Integer) is
+    N     : constant Natural := A'Length (1);
+    Scale : Real'Base := 0.0;
+    Pivot : Positive;
+    Held  : Real'Base;
+    Ratio : Real'Base;
+    begin
+      Sign := 1;
+      for I in 1 .. N loop
+        for J in 1 .. N loop
+          Scale := Real'Base'Max (Scale, abs A (I, J));
+        end loop;
+      end loop;
+      for K in 1 .. N loop
+        Pivot := K;
+        for I in K + 1 .. N loop
+          if abs A (I, K) > abs A (Pivot, K) then Pivot := I; end if;
+        end loop;
+        if abs A (Pivot, K) <= Scale * Real'Base'Model_Epsilon * Real'Base (N) then
+          Sign := 0;
+          return;
+        end if;
+        if Pivot /= K then
+          Sign := -Sign;
+          for J in 1 .. N loop
+            Held := A (K, J); A (K, J) := A (Pivot, J); A (Pivot, J) := Held;
+          end loop;
+          for J in B'Range (2) loop
+            Held := B (K, J); B (K, J) := B (Pivot, J); B (Pivot, J) := Held;
+          end loop;
+        end if;
+        for I in K + 1 .. N loop
+          Ratio := A (I, K) / A (K, K);
+          if Ratio /= 0.0 then
+            for J in K .. N loop
+              A (I, J) := A (I, J) - Ratio * A (K, J);
+            end loop;
+            for J in B'Range (2) loop
+              B (I, J) := B (I, J) - Ratio * B (K, J);
+            end loop;
+          end if;
+        end loop;
+      end loop;
+    end;
+  procedure Back_Substitute (A : Work; B : in out Work) is
+    N   : constant Natural := A'Length (1);
+    Sum : Real'Base;
+    begin
+      for J in B'Range (2) loop
+        for I in reverse 1 .. N loop
+          Sum := B (I, J);
+          for K in I + 1 .. N loop
+            Sum := Sum - A (I, K) * B (K, J);
+          end loop;
+          B (I, J) := Sum / A (I, I);
+        end loop;
+      end loop;
+    end;
+  function Solved (A : Real_Matrix; B : Work) return Work is
+    Lower : Work   := Copy (A);
+    Right : Work   := B;
+    Sign  : Integer;
+    begin
+      Factor (Lower, Right, Sign);
+      if Sign = 0 then raise Constraint_Error with "the matrix is singular"; end if;
+      Back_Substitute (Lower, Right);
+      return Right;
+    end;
+  function Solve (A : Real_Matrix; X : Real_Vector) return Real_Vector is
+    begin
+      Square (A);
+      Match (A'Length (1), X'Length);
+      declare
+        Answer : constant Work :=
+          Solved (A, (for I in 1 .. X'Length => (1 => X (X'First + I - 1))));
+      begin
+        return (for I in A'Range (2) => Answer (I - A'First (2) + 1, 1));
+      end;
+    end;
+  function Solve (A, X : Real_Matrix) return Real_Matrix is
+    begin
+      Square (A);
+      Match (A'Length (1), X'Length (1));
+      declare
+        Answer : constant Work := Solved (A, Copy (X));
+      begin
+        return (for I in A'Range (2) => (for J in X'Range (2) =>
+                  Answer (I - A'First (2) + 1, J - X'First (2) + 1)));
+      end;
+    end;
+  function Inverse (A : Real_Matrix) return Real_Matrix is
+    begin
+      Square (A);
+      declare
+        Answer : constant Work :=
+          Solved (A, (for I in 1 .. A'Length (1) => (for J in 1 .. A'Length (1) =>
+                       (if I = J then 1.0 else 0.0))));
+      begin
+        return (for I in A'Range (2) => (for J in A'Range (1) =>
+                  Answer (I - A'First (2) + 1, J - A'First (1) + 1)));
+      end;
+    end;
+  function Determinant (A : Real_Matrix) return Real'Base is
+    begin
+      Square (A);
+      declare
+        Upper   : Work := Copy (A);
+        None    : Work (1 .. A'Length (1), 1 .. 0);
+        Sign    : Integer;
+        Product : Real'Base;
+      begin
+        Factor (Upper, None, Sign);
+        if Sign = 0 then return 0.0; end if;
+        Product := Real'Base (Sign);
+        for I in Upper'Range (1) loop
+          Product := Product * Upper (I, I);
+        end loop;
+        return Product;
+      end;
+    end;
+
+  procedure Jacobi (A : in out Work; V : out Work) is
+    N         : constant Natural := A'Length (1);
+    Off, Full : Real'Base;
+    Theta, T  : Real'Base;
+    C, S, Tau : Real'Base;
+    P_Value   : Real'Base;
+    Kp, Kq    : Real'Base;
+    begin
+      V := (for I in 1 .. N => (for J in 1 .. N => (if I = J then 1.0 else 0.0)));
+      for Sweep in 1 .. 100 loop
+        Off  := 0.0;
+        Full := 0.0;
+        for I in 1 .. N loop
+          for J in 1 .. N loop
+            Full := Full + A (I, J) ** 2;
+            if I /= J then Off := Off + A (I, J) ** 2; end if;
+          end loop;
+        end loop;
+        exit when Off <= Full * Real'Base'Model_Epsilon ** 2;
+        for P in 1 .. N - 1 loop
+          for Q in P + 1 .. N loop
+            if A (P, Q) /= 0.0 then
+              Theta := (A (Q, Q) - A (P, P)) / (2.0 * A (P, Q));
+              T     := 1.0 / (abs Theta + Elementary.Sqrt (Theta ** 2 + 1.0));
+              if Theta < 0.0 then T := -T; end if;
+              C       := 1.0 / Elementary.Sqrt (T ** 2 + 1.0);
+              S       := T * C;
+              Tau     := S / (1.0 + C);
+              P_Value := A (P, Q);
+              A (P, P) := A (P, P) - T * P_Value;
+              A (Q, Q) := A (Q, Q) + T * P_Value;
+              A (P, Q) := 0.0;
+              A (Q, P) := 0.0;
+              for K in 1 .. N loop
+                if K /= P and then K /= Q then
+                  Kp := A (K, P);
+                  Kq := A (K, Q);
+                  A (K, P) := Kp - S * (Kq + Tau * Kp);
+                  A (K, Q) := Kq + S * (Kp - Tau * Kq);
+                  A (P, K) := A (K, P);
+                  A (Q, K) := A (K, Q);
+                end if;
+                Kp := V (K, P);
+                Kq := V (K, Q);
+                V (K, P) := Kp - S * (Kq + Tau * Kp);
+                V (K, Q) := Kq + S * (Kp - Tau * Kq);
+              end loop;
+            end if;
+          end loop;
+        end loop;
+      end loop;
+    end;
+  procedure Symmetric (A : Real_Matrix) is
+    begin
+      Square (A);
+      for I in 0 .. A'Length (1) - 1 loop
+        for J in I + 1 .. A'Length (1) - 1 loop
+          if A (A'First (1) + I, A'First (2) + J) /= A (A'First (1) + J, A'First (2) + I) then
+            raise Argument_Error with "the matrix is not symmetric";
+          end if;
+        end loop;
+      end loop;
+    end;
+  -- The eigenvalues in decreasing order, each with the column of V that is
+  -- its eigenvector.
+  procedure Sorted_Eigensystem (A : Real_Matrix; Values : out Work; V : out Work) is
+    Diagonal : Work := Copy (A);
+    Order    : array (1 .. A'Length (1)) of Positive := (for I in 1 .. A'Length (1) => I);
+    Held     : Positive;
+    Vectors  : Work (1 .. A'Length (1), 1 .. A'Length (1));
+    begin
+      Symmetric (A);
+      Jacobi (Diagonal, Vectors);
+      for I in Order'Range loop
+        for J in I + 1 .. Order'Last loop
+          if Diagonal (Order (J), Order (J)) > Diagonal (Order (I), Order (I)) then
+            Held := Order (I); Order (I) := Order (J); Order (J) := Held;
+          end if;
+        end loop;
+      end loop;
+      for I in Order'Range loop
+        Values (I, 1) := Diagonal (Order (I), Order (I));
+        for K in Order'Range loop
+          V (K, I) := Vectors (K, Order (I));
+        end loop;
+      end loop;
+    end;
+  function Eigenvalues (A : Real_Matrix) return Real_Vector is
+    Values  : Work (1 .. A'Length (1), 1 .. 1);
+    Vectors : Work (1 .. A'Length (1), 1 .. A'Length (1));
+    begin
+      Sorted_Eigensystem (A, Values, Vectors);
+      return (for I in A'Range (1) => Values (I - A'First (1) + 1, 1));
+    end;
+  procedure Eigensystem (A : Real_Matrix; Values : out Real_Vector; Vectors : out Real_Matrix) is
+    begin
+      Square (A);
+      Match (Values'Length, A'Length (1), "the length of Values is not the order of A");
+      Match (Vectors'Length (1), A'Length (1), "Vectors does not have the shape of A");
+      Match (Vectors'Length (2), A'Length (1), "Vectors does not have the shape of A");
+      declare
+        Found : Work (1 .. A'Length (1), 1 .. 1);
+        Basis : Work (1 .. A'Length (1), 1 .. A'Length (1));
+      begin
+        Sorted_Eigensystem (A, Found, Basis);
+        for I in Values'Range loop
+          Values (I) := Found (I - Values'First + 1, 1);
+        end loop;
+        for I in Vectors'Range (1) loop
+          for J in Vectors'Range (2) loop
+            Vectors (I, J) := Basis (I - Vectors'First (1) + 1, J - Vectors'First (2) + 1);
+          end loop;
+        end loop;
+      end;
+    end;
+  function Unit_Matrix (Order : Positive; First_1, First_2 : Integer := 1) return Real_Matrix is
+    Last_1 : constant Integer := Last_Of (First_1, Order);
+    Last_2 : constant Integer := Last_Of (First_2, Order);
+    begin
+      return (for I in First_1 .. Last_1 => (for J in First_2 .. Last_2 =>
+                (if I - First_1 = J - First_2 then 1.0 else 0.0)));
+    end;
+end Ada.Numerics.Generic_Real_Arrays;
+with Ada.Numerics.Generic_Real_Arrays;
+package Ada.Numerics.Real_Arrays is new Ada.Numerics.Generic_Real_Arrays (Float);
+pragma Pure (Ada.Numerics.Real_Arrays);
+with Ada.Numerics.Generic_Real_Arrays;
+package Ada.Numerics.Long_Real_Arrays is new Ada.Numerics.Generic_Real_Arrays (Long_Float);
+pragma Pure (Ada.Numerics.Long_Real_Arrays);
+with Ada.Numerics.Generic_Real_Arrays;
+package Ada.Numerics.Long_Long_Real_Arrays is new Ada.Numerics.Generic_Real_Arrays (Long_Long_Float);
+pragma Pure (Ada.Numerics.Long_Long_Real_Arrays);
+with Ada.Numerics.Generic_Real_Arrays, Ada.Numerics.Generic_Complex_Types;
+generic
+  with package Real_Arrays is new Ada.Numerics.Generic_Real_Arrays (<>);
+  use Real_Arrays;
+  with package Complex_Types is new Ada.Numerics.Generic_Complex_Types (Real);
+  use Complex_Types;
+package Ada.Numerics.Generic_Complex_Arrays is
+  pragma Pure;
+  type Complex_Vector is array (Integer range <>) of Complex;
+  type Complex_Matrix is array (Integer range <>, Integer range <>) of Complex;
+  function Re (X : Complex_Vector) return Real_Vector;
+  function Im (X : Complex_Vector) return Real_Vector;
+  procedure Set_Re (X : in out Complex_Vector; Re : Real_Vector);
+  procedure Set_Im (X : in out Complex_Vector; Im : Real_Vector);
+  function Compose_From_Cartesian (Re     : Real_Vector) return Complex_Vector;
+  function Compose_From_Cartesian (Re, Im : Real_Vector) return Complex_Vector;
+  function Modulus  (X     : Complex_Vector) return Real_Vector;
+  function "abs"    (Right : Complex_Vector) return Real_Vector renames Modulus;
+  function Argument (X     : Complex_Vector) return Real_Vector;
+  function Argument (X     : Complex_Vector; Cycle : Real'Base) return Real_Vector;
+  function Compose_From_Polar (Modulus, Argument : Real_Vector) return Complex_Vector;
+  function Compose_From_Polar (Modulus, Argument : Real_Vector; Cycle : Real'Base)
+    return Complex_Vector;
+  function "+"       (Right : Complex_Vector) return Complex_Vector;
+  function "-"       (Right : Complex_Vector) return Complex_Vector;
+  function Conjugate (X     : Complex_Vector) return Complex_Vector;
+  function "+" (Left, Right : Complex_Vector) return Complex_Vector;
+  function "-" (Left, Right : Complex_Vector) return Complex_Vector;
+  function "*" (Left, Right : Complex_Vector) return Complex;
+  function "abs" (Right : Complex_Vector) return Real'Base;
+  function "+" (Left : Real_Vector;    Right : Complex_Vector) return Complex_Vector;
+  function "+" (Left : Complex_Vector; Right : Real_Vector)    return Complex_Vector;
+  function "-" (Left : Real_Vector;    Right : Complex_Vector) return Complex_Vector;
+  function "-" (Left : Complex_Vector; Right : Real_Vector)    return Complex_Vector;
+  function "*" (Left : Real_Vector;    Right : Complex_Vector) return Complex;
+  function "*" (Left : Complex_Vector; Right : Real_Vector)    return Complex;
+  function "*" (Left : Complex;        Right : Complex_Vector) return Complex_Vector;
+  function "*" (Left : Complex_Vector; Right : Complex)        return Complex_Vector;
+  function "/" (Left : Complex_Vector; Right : Complex)        return Complex_Vector;
+  function "*" (Left : Real'Base;      Right : Complex_Vector) return Complex_Vector;
+  function "*" (Left : Complex_Vector; Right : Real'Base)      return Complex_Vector;
+  function "/" (Left : Complex_Vector; Right : Real'Base)      return Complex_Vector;
+  function Unit_Vector (Index : Integer; Order : Positive; First : Integer := 1)
+    return Complex_Vector;
+  function Re (X : Complex_Matrix) return Real_Matrix;
+  function Im (X : Complex_Matrix) return Real_Matrix;
+  procedure Set_Re (X : in out Complex_Matrix; Re : Real_Matrix);
+  procedure Set_Im (X : in out Complex_Matrix; Im : Real_Matrix);
+  function Compose_From_Cartesian (Re     : Real_Matrix) return Complex_Matrix;
+  function Compose_From_Cartesian (Re, Im : Real_Matrix) return Complex_Matrix;
+  function Modulus  (X     : Complex_Matrix) return Real_Matrix;
+  function "abs"    (Right : Complex_Matrix) return Real_Matrix renames Modulus;
+  function Argument (X     : Complex_Matrix) return Real_Matrix;
+  function Argument (X     : Complex_Matrix; Cycle : Real'Base) return Real_Matrix;
+  function Compose_From_Polar (Modulus, Argument : Real_Matrix) return Complex_Matrix;
+  function Compose_From_Polar (Modulus, Argument : Real_Matrix; Cycle : Real'Base)
+    return Complex_Matrix;
+  function "+"       (Right : Complex_Matrix) return Complex_Matrix;
+  function "-"       (Right : Complex_Matrix) return Complex_Matrix;
+  function Conjugate (X     : Complex_Matrix) return Complex_Matrix;
+  function Transpose (X     : Complex_Matrix) return Complex_Matrix;
+  function "+" (Left, Right : Complex_Matrix) return Complex_Matrix;
+  function "-" (Left, Right : Complex_Matrix) return Complex_Matrix;
+  function "*" (Left, Right : Complex_Matrix) return Complex_Matrix;
+  function "*" (Left, Right : Complex_Vector) return Complex_Matrix;
+  function "*" (Left : Complex_Vector; Right : Complex_Matrix) return Complex_Vector;
+  function "*" (Left : Complex_Matrix; Right : Complex_Vector) return Complex_Vector;
+  function "+" (Left : Real_Matrix;    Right : Complex_Matrix) return Complex_Matrix;
+  function "+" (Left : Complex_Matrix; Right : Real_Matrix)    return Complex_Matrix;
+  function "-" (Left : Real_Matrix;    Right : Complex_Matrix) return Complex_Matrix;
+  function "-" (Left : Complex_Matrix; Right : Real_Matrix)    return Complex_Matrix;
+  function "*" (Left : Real_Matrix;    Right : Complex_Matrix) return Complex_Matrix;
+  function "*" (Left : Complex_Matrix; Right : Real_Matrix)    return Complex_Matrix;
+  function "*" (Left : Real_Vector;    Right : Complex_Vector) return Complex_Matrix;
+  function "*" (Left : Complex_Vector; Right : Real_Vector)    return Complex_Matrix;
+  function "*" (Left : Real_Vector;    Right : Complex_Matrix) return Complex_Vector;
+  function "*" (Left : Complex_Vector; Right : Real_Matrix)    return Complex_Vector;
+  function "*" (Left : Real_Matrix;    Right : Complex_Vector) return Complex_Vector;
+  function "*" (Left : Complex_Matrix; Right : Real_Vector)    return Complex_Vector;
+  function "*" (Left : Complex;        Right : Complex_Matrix) return Complex_Matrix;
+  function "*" (Left : Complex_Matrix; Right : Complex)        return Complex_Matrix;
+  function "/" (Left : Complex_Matrix; Right : Complex)        return Complex_Matrix;
+  function "*" (Left : Real'Base;      Right : Complex_Matrix) return Complex_Matrix;
+  function "*" (Left : Complex_Matrix; Right : Real'Base)      return Complex_Matrix;
+  function "/" (Left : Complex_Matrix; Right : Real'Base)      return Complex_Matrix;
+  function Solve (A : Complex_Matrix; X : Complex_Vector) return Complex_Vector;
+  function Solve (A, X : Complex_Matrix) return Complex_Matrix;
+  function Inverse (A : Complex_Matrix) return Complex_Matrix;
+  function Determinant (A : Complex_Matrix) return Complex;
+  function Eigenvalues (A : Complex_Matrix) return Real_Vector;
+  procedure Eigensystem (A : Complex_Matrix; Values : out Real_Vector;
+                         Vectors : out Complex_Matrix);
+  function Unit_Matrix (Order : Positive; First_1, First_2 : Integer := 1)
+    return Complex_Matrix;
+end Ada.Numerics.Generic_Complex_Arrays;
+package body Ada.Numerics.Generic_Complex_Arrays is
+  -- As in Generic_Real_Arrays, paired operands must agree in length and the
+  -- result takes the bounds of the left operand. Solve, Inverse and
+  -- Determinant eliminate with partial pivoting on the modulus. A Hermitian
+  -- matrix A + iB has the eigenvalues of the real symmetric matrix
+  -- [A -B; B A], each twice; an eigenvector [u; v] of that matrix gives the
+  -- eigenvector u + iv of A + iB.
+  Zero : constant Complex := Compose_From_Cartesian (0.0, 0.0);
+  One  : constant Complex := Compose_From_Cartesian (1.0, 0.0);
+
+  procedure Match (Left, Right : Natural; What : String := "the operands' lengths differ") is
+    begin
+      if Left /= Right then raise Constraint_Error with What; end if;
+    end;
+  function Last_Of (First : Integer; Order : Positive) return Integer is
+    begin
+      if Long_Long_Integer (First) + Long_Long_Integer (Order) - 1
+         > Long_Long_Integer (Integer'Last)
+      then
+        raise Constraint_Error with "the bounds of the result exceed Integer";
+      end if;
+      return First + (Order - 1);
+    end;
+  procedure Match_Shape (L1, L2, R1, R2 : Natural) is
+    begin
+      Match (L1, R1);
+      Match (L2, R2);
+    end;
+
+  function Re (X : Complex_Vector) return Real_Vector is (for I in X'Range => Re (X (I)));
+  function Im (X : Complex_Vector) return Real_Vector is (for I in X'Range => Im (X (I)));
+  procedure Set_Re (X : in out Complex_Vector; Re : Real_Vector) is
+    begin
+      Match (X'Length, Re'Length);
+      for I in X'Range loop
+        Set_Re (X (I), Re (I - X'First + Re'First));
+      end loop;
+    end;
+  procedure Set_Im (X : in out Complex_Vector; Im : Real_Vector) is
+    begin
+      Match (X'Length, Im'Length);
+      for I in X'Range loop
+        Set_Im (X (I), Im (I - X'First + Im'First));
+      end loop;
+    end;
+  function Compose_From_Cartesian (Re : Real_Vector) return Complex_Vector is
+    (for I in Re'Range => Compose_From_Cartesian (Re (I)));
+  function Compose_From_Cartesian (Re, Im : Real_Vector) return Complex_Vector is
+    begin
+      Match (Re'Length, Im'Length);
+      return (for I in Re'Range => Compose_From_Cartesian (Re (I), Im (I - Re'First + Im'First)));
+    end;
+  function Modulus (X : Complex_Vector) return Real_Vector is
+    (for I in X'Range => Modulus (X (I)));
+  function Argument (X : Complex_Vector) return Real_Vector is
+    (for I in X'Range => Argument (X (I)));
+  function Argument (X : Complex_Vector; Cycle : Real'Base) return Real_Vector is
+    (for I in X'Range => Argument (X (I), Cycle));
+  function Compose_From_Polar (Modulus, Argument : Real_Vector) return Complex_Vector is
+    begin
+      Match (Modulus'Length, Argument'Length);
+      return (for I in Modulus'Range =>
+                Compose_From_Polar (Modulus (I), Argument (I - Modulus'First + Argument'First)));
+    end;
+  function Compose_From_Polar (Modulus, Argument : Real_Vector; Cycle : Real'Base)
+    return Complex_Vector is
+    begin
+      Match (Modulus'Length, Argument'Length);
+      return (for I in Modulus'Range =>
+                Compose_From_Polar (Modulus (I), Argument (I - Modulus'First + Argument'First),
+                                    Cycle));
+    end;
+  function "+" (Right : Complex_Vector) return Complex_Vector is (Right);
+  function "-" (Right : Complex_Vector) return Complex_Vector is
+    (for I in Right'Range => - Right (I));
+  function Conjugate (X : Complex_Vector) return Complex_Vector is
+    (for I in X'Range => Conjugate (X (I)));
+  function "+" (Left, Right : Complex_Vector) return Complex_Vector is
+    begin
+      Match (Left'Length, Right'Length);
+      return (for I in Left'Range => Left (I) + Right (I - Left'First + Right'First));
+    end;
+  function "-" (Left, Right : Complex_Vector) return Complex_Vector is
+    begin
+      Match (Left'Length, Right'Length);
+      return (for I in Left'Range => Left (I) - Right (I - Left'First + Right'First));
+    end;
+  function "*" (Left, Right : Complex_Vector) return Complex is
+    Sum : Complex := Zero;
+    begin
+      Match (Left'Length, Right'Length);
+      for I in Left'Range loop
+        Sum := Sum + Left (I) * Right (I - Left'First + Right'First);
+      end loop;
+      return Sum;
+    end;
+  function "abs" (Right : Complex_Vector) return Real'Base is
+    (Real'Base'(abs Real_Vector'(Re (Right) & Im (Right))));
+  function "+" (Left : Real_Vector; Right : Complex_Vector) return Complex_Vector is
+    begin
+      Match (Left'Length, Right'Length);
+      return (for I in Left'Range => Left (I) + Right (I - Left'First + Right'First));
+    end;
+  function "+" (Left : Complex_Vector; Right : Real_Vector) return Complex_Vector is
+    begin
+      Match (Left'Length, Right'Length);
+      return (for I in Left'Range => Left (I) + Right (I - Left'First + Right'First));
+    end;
+  function "-" (Left : Real_Vector; Right : Complex_Vector) return Complex_Vector is
+    begin
+      Match (Left'Length, Right'Length);
+      return (for I in Left'Range => Left (I) - Right (I - Left'First + Right'First));
+    end;
+  function "-" (Left : Complex_Vector; Right : Real_Vector) return Complex_Vector is
+    begin
+      Match (Left'Length, Right'Length);
+      return (for I in Left'Range => Left (I) - Right (I - Left'First + Right'First));
+    end;
+  function "*" (Left : Real_Vector; Right : Complex_Vector) return Complex is
+    (Compose_From_Cartesian (Left) * Right);
+  function "*" (Left : Complex_Vector; Right : Real_Vector) return Complex is
+    (Left * Compose_From_Cartesian (Right));
+  function "*" (Left : Complex; Right : Complex_Vector) return Complex_Vector is
+    (for I in Right'Range => Left * Right (I));
+  function "*" (Left : Complex_Vector; Right : Complex) return Complex_Vector is
+    (for I in Left'Range => Left (I) * Right);
+  function "/" (Left : Complex_Vector; Right : Complex) return Complex_Vector is
+    (for I in Left'Range => Left (I) / Right);
+  function "*" (Left : Real'Base; Right : Complex_Vector) return Complex_Vector is
+    (for I in Right'Range => Left * Right (I));
+  function "*" (Left : Complex_Vector; Right : Real'Base) return Complex_Vector is
+    (for I in Left'Range => Left (I) * Right);
+  function "/" (Left : Complex_Vector; Right : Real'Base) return Complex_Vector is
+    (for I in Left'Range => Left (I) / Right);
+  function Unit_Vector (Index : Integer; Order : Positive; First : Integer := 1)
+    return Complex_Vector is
+    Last : constant Integer := Last_Of (First, Order);
+    begin
+      if Index < First or else Index > Last then
+        raise Constraint_Error with "the index is outside the vector";
+      end if;
+      return (for I in First .. Last => (if I = Index then One else Zero));
+    end;
+
+  function Re (X : Complex_Matrix) return Real_Matrix is
+    (for I in X'Range (1) => (for J in X'Range (2) => Re (X (I, J))));
+  function Im (X : Complex_Matrix) return Real_Matrix is
+    (for I in X'Range (1) => (for J in X'Range (2) => Im (X (I, J))));
+  procedure Set_Re (X : in out Complex_Matrix; Re : Real_Matrix) is
+    begin
+      Match_Shape (X'Length (1), X'Length (2), Re'Length (1), Re'Length (2));
+      for I in X'Range (1) loop
+        for J in X'Range (2) loop
+          Set_Re (X (I, J), Re (I - X'First (1) + Re'First (1), J - X'First (2) + Re'First (2)));
+        end loop;
+      end loop;
+    end;
+  procedure Set_Im (X : in out Complex_Matrix; Im : Real_Matrix) is
+    begin
+      Match_Shape (X'Length (1), X'Length (2), Im'Length (1), Im'Length (2));
+      for I in X'Range (1) loop
+        for J in X'Range (2) loop
+          Set_Im (X (I, J), Im (I - X'First (1) + Im'First (1), J - X'First (2) + Im'First (2)));
+        end loop;
+      end loop;
+    end;
+  function Compose_From_Cartesian (Re : Real_Matrix) return Complex_Matrix is
+    (for I in Re'Range (1) => (for J in Re'Range (2) => Compose_From_Cartesian (Re (I, J))));
+  function Compose_From_Cartesian (Re, Im : Real_Matrix) return Complex_Matrix is
+    Result : Complex_Matrix := Compose_From_Cartesian (Re);
+    begin
+      Set_Im (Result, Im);
+      return Result;
+    end;
+  function Modulus (X : Complex_Matrix) return Real_Matrix is
+    (for I in X'Range (1) => (for J in X'Range (2) => Modulus (X (I, J))));
+  function Argument (X : Complex_Matrix) return Real_Matrix is
+    (for I in X'Range (1) => (for J in X'Range (2) => Argument (X (I, J))));
+  function Argument (X : Complex_Matrix; Cycle : Real'Base) return Real_Matrix is
+    (for I in X'Range (1) => (for J in X'Range (2) => Argument (X (I, J), Cycle)));
+  function Compose_From_Polar (Modulus, Argument : Real_Matrix) return Complex_Matrix is
+    begin
+      Match_Shape (Modulus'Length (1), Modulus'Length (2),
+                   Argument'Length (1), Argument'Length (2));
+      return (for I in Modulus'Range (1) => (for J in Modulus'Range (2) =>
+                Compose_From_Polar (Modulus (I, J),
+                                    Argument (I - Modulus'First (1) + Argument'First (1),
+                                              J - Modulus'First (2) + Argument'First (2)))));
+    end;
+  function Compose_From_Polar (Modulus, Argument : Real_Matrix; Cycle : Real'Base)
+    return Complex_Matrix is
+    begin
+      Match_Shape (Modulus'Length (1), Modulus'Length (2),
+                   Argument'Length (1), Argument'Length (2));
+      return (for I in Modulus'Range (1) => (for J in Modulus'Range (2) =>
+                Compose_From_Polar (Modulus (I, J),
+                                    Argument (I - Modulus'First (1) + Argument'First (1),
+                                              J - Modulus'First (2) + Argument'First (2)),
+                                    Cycle)));
+    end;
+  function "+" (Right : Complex_Matrix) return Complex_Matrix is (Right);
+  function "-" (Right : Complex_Matrix) return Complex_Matrix is
+    (for I in Right'Range (1) => (for J in Right'Range (2) => - Right (I, J)));
+  function Conjugate (X : Complex_Matrix) return Complex_Matrix is
+    (for I in X'Range (1) => (for J in X'Range (2) => Conjugate (X (I, J))));
+  function Transpose (X : Complex_Matrix) return Complex_Matrix is
+    (for J in X'Range (2) => (for I in X'Range (1) => X (I, J)));
+  function "+" (Left, Right : Complex_Matrix) return Complex_Matrix is
+    begin
+      Match_Shape (Left'Length (1), Left'Length (2), Right'Length (1), Right'Length (2));
+      return (for I in Left'Range (1) => (for J in Left'Range (2) =>
+                Left (I, J) + Right (I - Left'First (1) + Right'First (1),
+                                     J - Left'First (2) + Right'First (2))));
+    end;
+  function "-" (Left, Right : Complex_Matrix) return Complex_Matrix is
+    begin
+      Match_Shape (Left'Length (1), Left'Length (2), Right'Length (1), Right'Length (2));
+      return (for I in Left'Range (1) => (for J in Left'Range (2) =>
+                Left (I, J) - Right (I - Left'First (1) + Right'First (1),
+                                     J - Left'First (2) + Right'First (2))));
+    end;
+  function "*" (Left, Right : Complex_Matrix) return Complex_Matrix is
+    Result : Complex_Matrix (Left'Range (1), Right'Range (2));
+    Sum    : Complex;
+    begin
+      Match (Left'Length (2), Right'Length (1));
+      for I in Result'Range (1) loop
+        for J in Result'Range (2) loop
+          Sum := Zero;
+          for K in Left'Range (2) loop
+            Sum := Sum + Left (I, K) * Right (K - Left'First (2) + Right'First (1), J);
+          end loop;
+          Result (I, J) := Sum;
+        end loop;
+      end loop;
+      return Result;
+    end;
+  function "*" (Left, Right : Complex_Vector) return Complex_Matrix is
+    (for I in Left'Range => (for J in Right'Range => Left (I) * Right (J)));
+  function "*" (Left : Complex_Vector; Right : Complex_Matrix) return Complex_Vector is
+    Result : Complex_Vector (Right'Range (2));
+    Sum    : Complex;
+    begin
+      Match (Left'Length, Right'Length (1));
+      for J in Result'Range loop
+        Sum := Zero;
+        for K in Left'Range loop
+          Sum := Sum + Left (K) * Right (K - Left'First + Right'First (1), J);
+        end loop;
+        Result (J) := Sum;
+      end loop;
+      return Result;
+    end;
+  function "*" (Left : Complex_Matrix; Right : Complex_Vector) return Complex_Vector is
+    Result : Complex_Vector (Left'Range (1));
+    Sum    : Complex;
+    begin
+      Match (Left'Length (2), Right'Length);
+      for I in Result'Range loop
+        Sum := Zero;
+        for K in Left'Range (2) loop
+          Sum := Sum + Left (I, K) * Right (K - Left'First (2) + Right'First);
+        end loop;
+        Result (I) := Sum;
+      end loop;
+      return Result;
+    end;
+  function "+" (Left : Real_Matrix; Right : Complex_Matrix) return Complex_Matrix is
+    (Compose_From_Cartesian (Left) + Right);
+  function "+" (Left : Complex_Matrix; Right : Real_Matrix) return Complex_Matrix is
+    (Left + Compose_From_Cartesian (Right));
+  function "-" (Left : Real_Matrix; Right : Complex_Matrix) return Complex_Matrix is
+    (Compose_From_Cartesian (Left) - Right);
+  function "-" (Left : Complex_Matrix; Right : Real_Matrix) return Complex_Matrix is
+    (Left - Compose_From_Cartesian (Right));
+  function "*" (Left : Real_Matrix; Right : Complex_Matrix) return Complex_Matrix is
+    (Compose_From_Cartesian (Left) * Right);
+  function "*" (Left : Complex_Matrix; Right : Real_Matrix) return Complex_Matrix is
+    (Left * Compose_From_Cartesian (Right));
+  function "*" (Left : Real_Vector; Right : Complex_Vector) return Complex_Matrix is
+    (for I in Left'Range => (for J in Right'Range => Left (I) * Right (J)));
+  function "*" (Left : Complex_Vector; Right : Real_Vector) return Complex_Matrix is
+    (for I in Left'Range => (for J in Right'Range => Left (I) * Right (J)));
+  function "*" (Left : Real_Vector; Right : Complex_Matrix) return Complex_Vector is
+    (Compose_From_Cartesian (Left) * Right);
+  function "*" (Left : Complex_Vector; Right : Real_Matrix) return Complex_Vector is
+    (Left * Compose_From_Cartesian (Right));
+  function "*" (Left : Real_Matrix; Right : Complex_Vector) return Complex_Vector is
+    (Compose_From_Cartesian (Left) * Right);
+  function "*" (Left : Complex_Matrix; Right : Real_Vector) return Complex_Vector is
+    (Left * Compose_From_Cartesian (Right));
+  function "*" (Left : Complex; Right : Complex_Matrix) return Complex_Matrix is
+    (for I in Right'Range (1) => (for J in Right'Range (2) => Left * Right (I, J)));
+  function "*" (Left : Complex_Matrix; Right : Complex) return Complex_Matrix is
+    (for I in Left'Range (1) => (for J in Left'Range (2) => Left (I, J) * Right));
+  function "/" (Left : Complex_Matrix; Right : Complex) return Complex_Matrix is
+    (for I in Left'Range (1) => (for J in Left'Range (2) => Left (I, J) / Right));
+  function "*" (Left : Real'Base; Right : Complex_Matrix) return Complex_Matrix is
+    (for I in Right'Range (1) => (for J in Right'Range (2) => Left * Right (I, J)));
+  function "*" (Left : Complex_Matrix; Right : Real'Base) return Complex_Matrix is
+    (for I in Left'Range (1) => (for J in Left'Range (2) => Left (I, J) * Right));
+  function "/" (Left : Complex_Matrix; Right : Real'Base) return Complex_Matrix is
+    (for I in Left'Range (1) => (for J in Left'Range (2) => Left (I, J) / Right));
+
+  type Work is array (Positive range <>, Positive range <>) of Complex;
+  procedure Square (A : Complex_Matrix) is
+    begin
+      Match (A'Length (1), A'Length (2), "the matrix is not square");
+    end;
+  function Copy (A : Complex_Matrix) return Work is
+    (for I in 1 .. A'Length (1) => (for J in 1 .. A'Length (2) =>
+       A (A'First (1) + I - 1, A'First (2) + J - 1)));
+  procedure Factor (A : in out Work; B : in out Work; Sign : out Integer) is
+    N     : constant Natural := A'Length (1);
+    Scale : Real'Base := 0.0;
+    Pivot : Positive;
+    Held  : Complex;
+    Ratio : Complex;
+    begin
+      Sign := 1;
+      for I in 1 .. N loop
+        for J in 1 .. N loop
+          Scale := Real'Base'Max (Scale, Modulus (A (I, J)));
+        end loop;
+      end loop;
+      for K in 1 .. N loop
+        Pivot := K;
+        for I in K + 1 .. N loop
+          if Modulus (A (I, K)) > Modulus (A (Pivot, K)) then Pivot := I; end if;
+        end loop;
+        if Modulus (A (Pivot, K)) <= Scale * Real'Base'Model_Epsilon * Real'Base (N) then
+          Sign := 0;
+          return;
+        end if;
+        if Pivot /= K then
+          Sign := -Sign;
+          for J in 1 .. N loop
+            Held := A (K, J); A (K, J) := A (Pivot, J); A (Pivot, J) := Held;
+          end loop;
+          for J in B'Range (2) loop
+            Held := B (K, J); B (K, J) := B (Pivot, J); B (Pivot, J) := Held;
+          end loop;
+        end if;
+        for I in K + 1 .. N loop
+          Ratio := A (I, K) / A (K, K);
+          if Ratio /= Zero then
+            for J in K .. N loop
+              A (I, J) := A (I, J) - Ratio * A (K, J);
+            end loop;
+            for J in B'Range (2) loop
+              B (I, J) := B (I, J) - Ratio * B (K, J);
+            end loop;
+          end if;
+        end loop;
+      end loop;
+    end;
+  procedure Back_Substitute (A : Work; B : in out Work) is
+    N   : constant Natural := A'Length (1);
+    Sum : Complex;
+    begin
+      for J in B'Range (2) loop
+        for I in reverse 1 .. N loop
+          Sum := B (I, J);
+          for K in I + 1 .. N loop
+            Sum := Sum - A (I, K) * B (K, J);
+          end loop;
+          B (I, J) := Sum / A (I, I);
+        end loop;
+      end loop;
+    end;
+  function Solved (A : Complex_Matrix; B : Work) return Work is
+    Upper : Work := Copy (A);
+    Right : Work := B;
+    Sign  : Integer;
+    begin
+      Factor (Upper, Right, Sign);
+      if Sign = 0 then raise Constraint_Error with "the matrix is singular"; end if;
+      Back_Substitute (Upper, Right);
+      return Right;
+    end;
+  function Solve (A : Complex_Matrix; X : Complex_Vector) return Complex_Vector is
+    begin
+      Square (A);
+      Match (A'Length (1), X'Length);
+      declare
+        Answer : constant Work :=
+          Solved (A, (for I in 1 .. X'Length => (1 => X (X'First + I - 1))));
+      begin
+        return (for I in A'Range (2) => Answer (I - A'First (2) + 1, 1));
+      end;
+    end;
+  function Solve (A, X : Complex_Matrix) return Complex_Matrix is
+    begin
+      Square (A);
+      Match (A'Length (1), X'Length (1));
+      declare
+        Answer : constant Work := Solved (A, Copy (X));
+      begin
+        return (for I in A'Range (2) => (for J in X'Range (2) =>
+                  Answer (I - A'First (2) + 1, J - X'First (2) + 1)));
+      end;
+    end;
+  function Inverse (A : Complex_Matrix) return Complex_Matrix is
+    begin
+      Square (A);
+      declare
+        Answer : constant Work :=
+          Solved (A, (for I in 1 .. A'Length (1) => (for J in 1 .. A'Length (1) =>
+                       (if I = J then One else Zero))));
+      begin
+        return (for I in A'Range (2) => (for J in A'Range (1) =>
+                  Answer (I - A'First (2) + 1, J - A'First (1) + 1)));
+      end;
+    end;
+  function Determinant (A : Complex_Matrix) return Complex is
+    begin
+      Square (A);
+      declare
+        Upper   : Work := Copy (A);
+        None    : Work (1 .. A'Length (1), 1 .. 0);
+        Sign    : Integer;
+        Product : Complex;
+      begin
+        Factor (Upper, None, Sign);
+        if Sign = 0 then return Zero; end if;
+        Product := Compose_From_Cartesian (Real'Base (Sign));
+        for I in Upper'Range (1) loop
+          Product := Product * Upper (I, I);
+        end loop;
+        return Product;
+      end;
+    end;
+
+  procedure Hermitian (A : Complex_Matrix) is
+    begin
+      Square (A);
+      for I in 0 .. A'Length (1) - 1 loop
+        for J in I .. A'Length (1) - 1 loop
+          if A (A'First (1) + I, A'First (2) + J) /= Conjugate (A (A'First (1) + J, A'First (2) + I))
+          then
+            raise Argument_Error with "the matrix is not Hermitian";
+          end if;
+        end loop;
+      end loop;
+    end;
+  -- Values and the columns of Vectors, indexed from 1, in decreasing order.
+  procedure Solve_Hermitian (A : Complex_Matrix; Values : out Real_Vector; Vectors : out Work) is
+    N       : constant Natural := A'Length (1);
+    Z       : constant Work    := Copy (A);
+    Big     : constant Real_Matrix (1 .. 2 * N, 1 .. 2 * N) :=
+      (for I in 1 .. 2 * N => (for J in 1 .. 2 * N =>
+         (if I <= N and J <= N then Re (Z (I, J))
+          elsif I <= N then - Im (Z (I, J - N))
+          elsif J <= N then Im (Z (I - N, J))
+          else Re (Z (I - N, J - N)))));
+    Doubled : Real_Vector (1 .. 2 * N);
+    Basis   : Real_Matrix (1 .. 2 * N, 1 .. 2 * N);
+    Used    : array (1 .. 2 * N) of Boolean := (others => False);
+    Scale   : Real'Base := 0.0;
+    Best    : Natural;
+    Rest    : Real'Base;
+    Most    : Real'Base;
+    W       : array (1 .. N) of Complex;
+    Inner   : Complex;
+    begin
+      Hermitian (A);
+      Eigensystem (Big, Doubled, Basis);
+      for V of Doubled loop
+        Scale := Real'Base'Max (Scale, abs V);
+      end loop;
+      for K in 1 .. N loop
+        Values (Values'First + K - 1) := Doubled (2 * K - 1);
+        -- Of the unused vectors with this eigenvalue, take the one least in
+        -- the span of those already taken, made orthogonal to them.
+        Best := 0;
+        Most := -1.0;
+        for J in Doubled'Range loop
+          if not Used (J) and then abs (Doubled (J) - Doubled (2 * K - 1))
+                                   <= Scale * Real'Base'Model_Epsilon * Real'Base (16 * N)
+          then
+            for I in 1 .. N loop
+              W (I) := Compose_From_Cartesian (Basis (I, J), Basis (I + N, J));
+            end loop;
+            for Taken in 1 .. K - 1 loop
+              Inner := Zero;
+              for I in 1 .. N loop
+                Inner := Inner + Conjugate (Vectors (I, Taken)) * W (I);
+              end loop;
+              for I in 1 .. N loop
+                W (I) := W (I) - Inner * Vectors (I, Taken);
+              end loop;
+            end loop;
+            Rest := 0.0;
+            for I in 1 .. N loop
+              Rest := Rest + Re (W (I)) ** 2 + Im (W (I)) ** 2;
+            end loop;
+            if Rest > Most then
+              Most := Rest;
+              Best := J;
+            end if;
+          end if;
+        end loop;
+        Used (Best) := True;
+        for I in 1 .. N loop
+          W (I) := Compose_From_Cartesian (Basis (I, Best), Basis (I + N, Best));
+        end loop;
+        for Taken in 1 .. K - 1 loop
+          Inner := Zero;
+          for I in 1 .. N loop
+            Inner := Inner + Conjugate (Vectors (I, Taken)) * W (I);
+          end loop;
+          for I in 1 .. N loop
+            W (I) := W (I) - Inner * Vectors (I, Taken);
+          end loop;
+        end loop;
+        Rest := abs Real_Vector'(for I in 1 .. 2 * N =>
+                                  (if I <= N then Re (W (I)) else Im (W (I - N))));
+        for I in 1 .. N loop
+          Vectors (I, K) := W (I) / Rest;
+        end loop;
+      end loop;
+    end;
+  function Eigenvalues (A : Complex_Matrix) return Real_Vector is
+    Values  : Real_Vector (A'Range (1));
+    Vectors : Work (1 .. A'Length (1), 1 .. A'Length (1));
+    begin
+      Square (A);
+      Solve_Hermitian (A, Values, Vectors);
+      return Values;
+    end;
+  procedure Eigensystem (A : Complex_Matrix; Values : out Real_Vector;
+                         Vectors : out Complex_Matrix) is
+    begin
+      Square (A);
+      Match (Values'Length, A'Length (1), "the length of Values is not the order of A");
+      Match (Vectors'Length (1), A'Length (1), "Vectors does not have the shape of A");
+      Match (Vectors'Length (2), A'Length (1), "Vectors does not have the shape of A");
+      declare
+        Basis : Work (1 .. A'Length (1), 1 .. A'Length (1));
+      begin
+        Solve_Hermitian (A, Values, Basis);
+        for I in Vectors'Range (1) loop
+          for J in Vectors'Range (2) loop
+            Vectors (I, J) := Basis (I - Vectors'First (1) + 1, J - Vectors'First (2) + 1);
+          end loop;
+        end loop;
+      end;
+    end;
+  function Unit_Matrix (Order : Positive; First_1, First_2 : Integer := 1)
+    return Complex_Matrix is
+    Last_1 : constant Integer := Last_Of (First_1, Order);
+    Last_2 : constant Integer := Last_Of (First_2, Order);
+    begin
+      return (for I in First_1 .. Last_1 => (for J in First_2 .. Last_2 =>
+                (if I - First_1 = J - First_2 then One else Zero)));
+    end;
+end Ada.Numerics.Generic_Complex_Arrays;
+with Ada.Numerics.Generic_Complex_Arrays, Ada.Numerics.Real_Arrays, Ada.Numerics.Complex_Types;
+package Ada.Numerics.Complex_Arrays is new Ada.Numerics.Generic_Complex_Arrays
+  (Ada.Numerics.Real_Arrays, Ada.Numerics.Complex_Types);
+pragma Pure (Ada.Numerics.Complex_Arrays);
+with Ada.Numerics.Generic_Complex_Arrays, Ada.Numerics.Long_Real_Arrays, Ada.Numerics.Long_Complex_Types;
+package Ada.Numerics.Long_Complex_Arrays is new Ada.Numerics.Generic_Complex_Arrays
+  (Ada.Numerics.Long_Real_Arrays, Ada.Numerics.Long_Complex_Types);
+pragma Pure (Ada.Numerics.Long_Complex_Arrays);
+with Ada.Numerics.Generic_Complex_Arrays, Ada.Numerics.Long_Long_Real_Arrays,
+     Ada.Numerics.Long_Long_Complex_Types;
+package Ada.Numerics.Long_Long_Complex_Arrays is new Ada.Numerics.Generic_Complex_Arrays
+  (Ada.Numerics.Long_Long_Real_Arrays, Ada.Numerics.Long_Long_Complex_Types);
+pragma Pure (Ada.Numerics.Long_Long_Complex_Arrays);
+package Ada.Numerics.Big_Numbers is
+  pragma Pure;
+  subtype Field       is Integer range 0 .. 255;
+  subtype Number_Base is Integer range 2 .. 16;
+end Ada.Numerics.Big_Numbers;
+with Ada.Strings.Text_Buffers;
+private with Ada.Finalization, Interfaces;
+package Ada.Numerics.Big_Numbers.Big_Integers is
+  pragma Preelaborate;
+  -- A default-initialized Big_Integer has no value: Is_Valid is False, and
+  -- passing it where a Valid_Big_Integer is wanted raises Program_Error.
+  -- This compiler has no Put_Image aspect, so 'Image of a Big_Integer is not
+  -- To_String; the Put_Image procedure is declared for callers to use.
+  type Big_Integer is private with Integer_Literal => From_Universal_Image;
+  function Is_Valid (Arg : Big_Integer) return Boolean;
+  subtype Valid_Big_Integer is Big_Integer
+    with Dynamic_Predicate => Is_Valid (Valid_Big_Integer),
+         Predicate_Failure => (raise Program_Error);
+  function "="  (L, R : Valid_Big_Integer) return Boolean;
+  function "<"  (L, R : Valid_Big_Integer) return Boolean;
+  function "<=" (L, R : Valid_Big_Integer) return Boolean;
+  function ">"  (L, R : Valid_Big_Integer) return Boolean;
+  function ">=" (L, R : Valid_Big_Integer) return Boolean;
+  function To_Big_Integer (Arg : Integer) return Valid_Big_Integer;
+  subtype Big_Positive is Big_Integer
+    with Dynamic_Predicate => (if Is_Valid (Big_Positive) then Big_Positive > 0),
+         Predicate_Failure => (raise Constraint_Error);
+  subtype Big_Natural is Big_Integer
+    with Dynamic_Predicate => (if Is_Valid (Big_Natural) then Big_Natural >= 0),
+         Predicate_Failure => (raise Constraint_Error);
+  function In_Range (Arg, Low, High : Valid_Big_Integer) return Boolean is
+    (Low <= Arg and Arg <= High);
+  function To_Integer (Arg : Valid_Big_Integer) return Integer
+    with Pre => In_Range (Arg, To_Big_Integer (Integer'First), To_Big_Integer (Integer'Last))
+                or else raise Constraint_Error;
+  generic
+    type Int is range <>;
+  package Signed_Conversions is
+    function To_Big_Integer (Arg : Int) return Valid_Big_Integer;
+    function From_Big_Integer (Arg : Valid_Big_Integer) return Int
+      with Pre => In_Range (Arg, To_Big_Integer (Int'First), To_Big_Integer (Int'Last))
+                  or else raise Constraint_Error;
+  end Signed_Conversions;
+  generic
+    type Int is mod <>;
+  package Unsigned_Conversions is
+    function To_Big_Integer (Arg : Int) return Valid_Big_Integer;
+    function From_Big_Integer (Arg : Valid_Big_Integer) return Int
+      with Pre => In_Range (Arg, To_Big_Integer (Int'First), To_Big_Integer (Int'Last))
+                  or else raise Constraint_Error;
+  end Unsigned_Conversions;
+  function To_String (Arg   : Valid_Big_Integer;
+                      Width : Field       := 0;
+                      Base  : Number_Base := 10) return String
+    with Post => To_String'Result'First = 1;
+  function From_String (Arg : String) return Valid_Big_Integer;
+  function From_Universal_Image (Arg : String) return Valid_Big_Integer renames From_String;
+  procedure Put_Image (Buffer : in out Ada.Strings.Text_Buffers.Root_Buffer_Type'Class;
+                       Arg    : Valid_Big_Integer);
+  function "+"   (L : Valid_Big_Integer) return Valid_Big_Integer;
+  function "-"   (L : Valid_Big_Integer) return Valid_Big_Integer;
+  function "abs" (L : Valid_Big_Integer) return Valid_Big_Integer;
+  function "+"   (L, R : Valid_Big_Integer) return Valid_Big_Integer;
+  function "-"   (L, R : Valid_Big_Integer) return Valid_Big_Integer;
+  function "*"   (L, R : Valid_Big_Integer) return Valid_Big_Integer;
+  function "/"   (L, R : Valid_Big_Integer) return Valid_Big_Integer;
+  function "mod" (L, R : Valid_Big_Integer) return Valid_Big_Integer;
+  function "rem" (L, R : Valid_Big_Integer) return Valid_Big_Integer;
+  function "**"  (L : Valid_Big_Integer; R : Natural) return Valid_Big_Integer;
+  function Min (L, R : Valid_Big_Integer) return Valid_Big_Integer;
+  function Max (L, R : Valid_Big_Integer) return Valid_Big_Integer;
+  function Greatest_Common_Divisor (L, R : Valid_Big_Integer) return Big_Positive
+    with Pre => (L /= 0 and R /= 0) or else raise Constraint_Error;
+private
+  -- The magnitude is held in base 2**32, least significant limb first, with
+  -- no zero limb at the top; zero has no limbs and is never negative.
+  type Limb_Array is array (Natural range <>) of Interfaces.Unsigned_32;
+  type Limbs is access Limb_Array;
+  type Big_Integer is new Ada.Finalization.Controlled with record
+    Valid     : Boolean := False;
+    Negative  : Boolean := False;
+    Magnitude : Limbs;
+  end record;
+  overriding procedure Adjust   (Object : in out Big_Integer);
+  overriding procedure Finalize (Object : in out Big_Integer);
+end Ada.Numerics.Big_Numbers.Big_Integers;
+with Ada.Unchecked_Deallocation;
+package body Ada.Numerics.Big_Numbers.Big_Integers is
+  use Interfaces;
+  -- Every check of a Valid_Big_Integer is made here too, since a parameter's
+  -- subtype predicate may not be checked at the call.
+  Mask  : constant Unsigned_64 := 16#FFFF_FFFF#;
+  Empty : constant Limb_Array (0 .. -1) := (others => 0);
+  procedure Free is new Ada.Unchecked_Deallocation (Limb_Array, Limbs);
+
+  procedure Adjust (Object : in out Big_Integer) is
+    begin
+      if Object.Magnitude /= null then
+        Object.Magnitude := new Limb_Array'(Object.Magnitude.all);
+      end if;
+    end;
+  procedure Finalize (Object : in out Big_Integer) is
+    begin
+      Free (Object.Magnitude);
+    end;
+
+  function Trim (A : Limb_Array) return Limb_Array is
+    Last : Integer := A'Last;
+    begin
+      while Last >= A'First and then A (Last) = 0 loop
+        Last := Last - 1;
+      end loop;
+      return Result : constant Limb_Array (0 .. Last - A'First) := A (A'First .. Last);
+    end;
+  function Make (Negative : Boolean; A : Limb_Array) return Big_Integer is
+    T : constant Limb_Array := Trim (A);
+    begin
+      if T'Length = 0 then
+        return (Ada.Finalization.Controlled with Valid => True, Negative => False,
+                Magnitude => null);
+      end if;
+      return (Ada.Finalization.Controlled with Valid => True, Negative => Negative,
+              Magnitude => new Limb_Array'(T));
+    end;
+  function Mag (X : Big_Integer) return Limb_Array is
+    begin
+      if not X.Valid then
+        raise Program_Error with "the big integer has no value";
+      end if;
+      return (if X.Magnitude = null then Empty else X.Magnitude.all);
+    end;
+  function From_Unsigned (Negative : Boolean; Value : Unsigned_64) return Big_Integer is
+    (Make (Negative, (Unsigned_32 (Value and Mask), Unsigned_32 (Shift_Right (Value, 32)))));
+  function From_Long (Value : Long_Long_Integer) return Big_Integer is
+    (From_Unsigned (Value < 0,
+                    (if Value < 0 then Unsigned_64 (-(Value + 1)) + 1 else Unsigned_64 (Value))));
+
+  -- Magnitudes, each indexed from 0 and trimmed.
+  function Compare (A, B : Limb_Array) return Integer is
+    begin
+      if A'Length /= B'Length then
+        return (if A'Length < B'Length then -1 else 1);
+      end if;
+      for I in reverse 0 .. A'Length - 1 loop
+        if A (A'First + I) /= B (B'First + I) then
+          return (if A (A'First + I) < B (B'First + I) then -1 else 1);
+        end if;
+      end loop;
+      return 0;
+    end;
+  function Add (A, B : Limb_Array) return Limb_Array is
+    N     : constant Natural := Natural'Max (A'Length, B'Length);
+    R     : Limb_Array (0 .. N);
+    Carry : Unsigned_64 := 0;
+    begin
+      for I in 0 .. N - 1 loop
+        if I < A'Length then Carry := Carry + Unsigned_64 (A (A'First + I)); end if;
+        if I < B'Length then Carry := Carry + Unsigned_64 (B (B'First + I)); end if;
+        R (I) := Unsigned_32 (Carry and Mask);
+        Carry := Shift_Right (Carry, 32);
+      end loop;
+      R (N) := Unsigned_32 (Carry);
+      return R;
+    end;
+  function Subtract (A, B : Limb_Array) return Limb_Array is
+    R      : Limb_Array (0 .. A'Length - 1);
+    Borrow : Unsigned_64 := 0;
+    T      : Unsigned_64;
+    begin
+      for I in R'Range loop
+        T := Unsigned_64 (A (A'First + I)) - Borrow;
+        if I < B'Length then T := T - Unsigned_64 (B (B'First + I)); end if;
+        R (I)  := Unsigned_32 (T and Mask);
+        Borrow := (if T > Mask then 1 else 0);
+      end loop;
+      return R;
+    end;
+  function Multiply (A, B : Limb_Array) return Limb_Array is
+    R     : Limb_Array (0 .. A'Length + B'Length - 1) := (others => 0);
+    Carry : Unsigned_64;
+    T     : Unsigned_64;
+    begin
+      for I in 0 .. A'Length - 1 loop
+        Carry := 0;
+        for J in 0 .. B'Length - 1 loop
+          T := Unsigned_64 (A (A'First + I)) * Unsigned_64 (B (B'First + J))
+               + Unsigned_64 (R (I + J)) + Carry;
+          R (I + J) := Unsigned_32 (T and Mask);
+          Carry     := Shift_Right (T, 32);
+        end loop;
+        R (I + B'Length) := Unsigned_32 (Carry);
+      end loop;
+      return R;
+    end;
+  function Scale_Add (A : Limb_Array; M, D : Unsigned_32) return Limb_Array is
+    R     : Limb_Array (0 .. A'Length);
+    Carry : Unsigned_64 := Unsigned_64 (D);
+    begin
+      for I in 0 .. A'Length - 1 loop
+        Carry := Unsigned_64 (A (A'First + I)) * Unsigned_64 (M) + Carry;
+        R (I) := Unsigned_32 (Carry and Mask);
+        Carry := Shift_Right (Carry, 32);
+      end loop;
+      R (A'Length) := Unsigned_32 (Carry);
+      return R;
+    end;
+  procedure Short_Divide (A : Limb_Array; D : Unsigned_32; Q : out Limb_Array;
+                          R : out Unsigned_32) is
+    Rest : Unsigned_64 := 0;
+    begin
+      for I in reverse 0 .. A'Length - 1 loop
+        Rest := Shift_Left (Rest, 32) or Unsigned_64 (A (A'First + I));
+        Q (Q'First + I) := Unsigned_32 (Rest / Unsigned_64 (D));
+        Rest := Rest mod Unsigned_64 (D);
+      end loop;
+      R := Unsigned_32 (Rest);
+    end;
+  function Floor_Shift (T : Integer_64) return Integer_64 is
+    (if T >= 0 then T / 2**32 else -((-T - 1) / 2**32) - 1);
+  -- Q has the length of A and R that of B; B is not zero (Knuth's algorithm D).
+  procedure Divide (A, B : Limb_Array; Q, R : out Limb_Array) is
+    N : constant Natural := B'Length;
+    begin
+      Q := (others => 0);
+      R := (others => 0);
+      if N = 1 then
+        Short_Divide (A, B (B'First), Q, R (R'First));
+        return;
+      elsif Compare (A, B) < 0 then
+        for I in 0 .. A'Length - 1 loop
+          R (R'First + I) := A (A'First + I);
+        end loop;
+        return;
+      end if;
+      declare
+        M     : constant Natural := A'Length - N;
+        Shift : Natural := 0;
+        U     : Limb_Array (0 .. A'Length);
+        V     : Limb_Array (0 .. N - 1);
+        Carry : Unsigned_32 := 0;
+        W, P  : Unsigned_64;
+        Q_Hat : Unsigned_64;
+        R_Hat : Unsigned_64;
+        K, T  : Integer_64;
+        Sum   : Unsigned_64;
+      begin
+        while (Shift_Right (B (B'Last), 31 - Shift) and 1) = 0 loop
+          Shift := Shift + 1;
+        end loop;
+        for I in 0 .. N - 1 loop
+          W     := Shift_Left (Unsigned_64 (B (B'First + I)), Shift);
+          V (I) := Unsigned_32 (W and Mask) or Carry;
+          Carry := Unsigned_32 (Shift_Right (W, 32));
+        end loop;
+        Carry := 0;
+        for I in 0 .. A'Length - 1 loop
+          W     := Shift_Left (Unsigned_64 (A (A'First + I)), Shift);
+          U (I) := Unsigned_32 (W and Mask) or Carry;
+          Carry := Unsigned_32 (Shift_Right (W, 32));
+        end loop;
+        U (A'Length) := Carry;
+        for J in reverse 0 .. M loop
+          W     := Shift_Left (Unsigned_64 (U (J + N)), 32) or Unsigned_64 (U (J + N - 1));
+          Q_Hat := W / Unsigned_64 (V (N - 1));
+          R_Hat := W mod Unsigned_64 (V (N - 1));
+          loop
+            exit when Q_Hat <= Mask and then
+              Q_Hat * Unsigned_64 (V (N - 2)) <= Shift_Left (R_Hat, 32) + Unsigned_64 (U (J + N - 2));
+            Q_Hat := Q_Hat - 1;
+            R_Hat := R_Hat + Unsigned_64 (V (N - 1));
+            exit when R_Hat > Mask;
+          end loop;
+          K := 0;
+          for I in 0 .. N - 1 loop
+            P := Q_Hat * Unsigned_64 (V (I));
+            T := Integer_64 (U (I + J)) - K - Integer_64 (P and Mask);
+            U (I + J) := Unsigned_32 (T mod 2**32);
+            K := Integer_64 (Shift_Right (P, 32)) - Floor_Shift (T);
+          end loop;
+          T := Integer_64 (U (J + N)) - K;
+          U (J + N) := Unsigned_32 (T mod 2**32);
+          if T < 0 then
+            Q_Hat := Q_Hat - 1;
+            Sum   := 0;
+            for I in 0 .. N - 1 loop
+              Sum := Unsigned_64 (U (I + J)) + Unsigned_64 (V (I)) + Sum;
+              U (I + J) := Unsigned_32 (Sum and Mask);
+              Sum := Shift_Right (Sum, 32);
+            end loop;
+            U (J + N) := U (J + N) + Unsigned_32 (Sum);
+          end if;
+          Q (Q'First + J) := Unsigned_32 (Q_Hat);
+        end loop;
+        for I in 0 .. N - 1 loop
+          W := Shift_Left (Unsigned_64 (U (I + 1)), 32) or Unsigned_64 (U (I));
+          R (R'First + I) := Unsigned_32 (Shift_Right (W, Shift) and Mask);
+        end loop;
+      end;
+    end;
+  procedure Nonzero (A : Limb_Array) is
+    begin
+      if A'Length = 0 then raise Constraint_Error with "division by zero"; end if;
+    end;
+  function Quotient (A, B : Limb_Array) return Limb_Array is
+    Q : Limb_Array (0 .. A'Length - 1);
+    R : Limb_Array (0 .. B'Length - 1);
+    begin
+      Nonzero (B);
+      Divide (A, B, Q, R);
+      return Trim (Q);
+    end;
+  function Remainder (A, B : Limb_Array) return Limb_Array is
+    Q : Limb_Array (0 .. A'Length - 1);
+    R : Limb_Array (0 .. B'Length - 1);
+    begin
+      Nonzero (B);
+      Divide (A, B, Q, R);
+      return Trim (R);
+    end;
+
+  function Is_Valid (Arg : Big_Integer) return Boolean is (Arg.Valid);
+  function Order (L, R : Big_Integer) return Integer is
+    A : constant Limb_Array := Mag (L);
+    B : constant Limb_Array := Mag (R);
+    begin
+      if L.Negative /= R.Negative then
+        return (if L.Negative then -1 else 1);
+      end if;
+      return (if L.Negative then -Compare (A, B) else Compare (A, B));
+    end;
+  function "="  (L, R : Valid_Big_Integer) return Boolean is (Order (L, R) = 0);
+  function "<"  (L, R : Valid_Big_Integer) return Boolean is (Order (L, R) < 0);
+  function "<=" (L, R : Valid_Big_Integer) return Boolean is (Order (L, R) <= 0);
+  function ">"  (L, R : Valid_Big_Integer) return Boolean is (Order (L, R) > 0);
+  function ">=" (L, R : Valid_Big_Integer) return Boolean is (Order (L, R) >= 0);
+  function To_Big_Integer (Arg : Integer) return Valid_Big_Integer is
+    (From_Long (Long_Long_Integer (Arg)));
+  function To_Integer (Arg : Valid_Big_Integer) return Integer is
+    A     : constant Limb_Array := Mag (Arg);
+    Value : constant Unsigned_64 := (if A'Length = 0 then 0 else Unsigned_64 (A (A'First)));
+    begin
+      if A'Length > 1
+        or else (Arg.Negative and then Value > Unsigned_64 (Integer'Last) + 1)
+        or else (not Arg.Negative and then Value > Unsigned_64 (Integer'Last))
+      then
+        raise Constraint_Error with "the big integer is outside Integer";
+      end if;
+      return (if Arg.Negative
+              then Integer (-Long_Long_Integer (Value))
+              else Integer (Long_Long_Integer (Value)));
+    end;
+
+  package body Signed_Conversions is
+    function To_Big_Integer (Arg : Int) return Valid_Big_Integer is
+      X    : Int'Base := Arg;
+      Bits : Limb_Array (0 .. 3) := (others => 0);
+      Bit  : Natural := 0;
+      begin
+        while X /= 0 loop
+          if X rem 2 /= 0 then
+            Bits (Bit / 32) := Bits (Bit / 32) or Shift_Left (1, Bit mod 32);
+          end if;
+          X   := X / 2;
+          Bit := Bit + 1;
+        end loop;
+        return Make (Arg < 0, Bits);
+      end;
+    function From_Big_Integer (Arg : Valid_Big_Integer) return Int is
+      A     : constant Limb_Array := Mag (Arg);
+      Value : Int'Base := 0;
+      begin
+        if Arg < To_Big_Integer (Int'First) or else Arg > To_Big_Integer (Int'Last) then
+          raise Constraint_Error with "the big integer is outside the range of the type";
+        end if;
+        for Bit in reverse 0 .. A'Length * 32 - 1 loop
+          Value := Value * 2;
+          if (Shift_Right (A (Bit / 32), Bit mod 32) and 1) = 1 then
+            Value := Value - 1;
+          end if;
+        end loop;
+        return (if Arg.Negative then Value else -Value);
+      end;
+  end Signed_Conversions;
+
+  package body Unsigned_Conversions is
+    function To_Big_Integer (Arg : Int) return Valid_Big_Integer is
+      X    : Int := Arg;
+      Bits : Limb_Array (0 .. 3) := (others => 0);
+      Bit  : Natural := 0;
+      begin
+        while X /= 0 loop
+          if X mod 2 = 1 then
+            Bits (Bit / 32) := Bits (Bit / 32) or Shift_Left (1, Bit mod 32);
+          end if;
+          X   := X / 2;
+          Bit := Bit + 1;
+        end loop;
+        return Make (False, Bits);
+      end;
+    function From_Big_Integer (Arg : Valid_Big_Integer) return Int is
+      A     : constant Limb_Array := Mag (Arg);
+      Value : Int := 0;
+      begin
+        if Arg < To_Big_Integer (Int'First) or else Arg > To_Big_Integer (Int'Last) then
+          raise Constraint_Error with "the big integer is outside the range of the type";
+        end if;
+        for Bit in reverse 0 .. A'Length * 32 - 1 loop
+          Value := Value * 2;
+          if (Shift_Right (A (Bit / 32), Bit mod 32) and 1) = 1 then
+            Value := Value + 1;
+          end if;
+        end loop;
+        return Value;
+      end;
+  end Unsigned_Conversions;
+
+  Digit_Image : constant String := "0123456789ABCDEF";
+  function To_String (Arg   : Valid_Big_Integer;
+                      Width : Field       := 0;
+                      Base  : Number_Base := 10) return String is
+    A      : constant Limb_Array := Mag (Arg);
+    Chunk  : Unsigned_64 := Unsigned_64 (Base);
+    Places : Natural     := 1;
+    Text   : String (1 .. (A'Length + 1) * 64);
+    First  : Natural     := Text'Last + 1;
+    Rest   : Limb_Array  := A;
+    Piece  : Unsigned_32;
+    begin
+      while Chunk * Unsigned_64 (Base) <= Mask loop
+        Chunk  := Chunk * Unsigned_64 (Base);
+        Places := Places + 1;
+      end loop;
+      loop
+        declare
+          Q : Limb_Array (0 .. Rest'Length - 1);
+        begin
+          Short_Divide (Rest, Unsigned_32 (Chunk), Q, Piece);
+          for Place in 1 .. Places loop
+            First := First - 1;
+            Text (First) := Digit_Image (Natural (Piece mod Unsigned_32 (Base)) + 1);
+            Piece := Piece / Unsigned_32 (Base);
+          end loop;
+          declare
+            T : constant Limb_Array := Trim (Q);
+          begin
+            exit when T'Length = 0;
+            Rest (0 .. T'Length - 1) := T;
+            for I in T'Length .. Rest'Last loop
+              Rest (I) := 0;
+            end loop;
+          end;
+        end;
+      end loop;
+      while First < Text'Last and then Text (First) = '0' loop
+        First := First + 1;
+      end loop;
+      declare
+        Sign   : constant String := (if Arg.Negative then "-" else "");
+        Radix  : constant String := Integer'Image (Base);
+        Shown  : constant String :=
+          (if Base = 10 then Sign & Text (First .. Text'Last)
+           else Sign & Radix (2 .. Radix'Last) & "#" & Text (First .. Text'Last) & "#");
+        Padded : constant String (1 .. Natural'Max (Width, Shown'Length)) :=
+          (1 .. Natural'Max (Width, Shown'Length) - Shown'Length => ' ') & Shown;
+      begin
+        return Padded;
+      end;
+    end;
+
+  -- The syntax of Text_IO.Integer_IO.Get: an optional sign, then a numeral
+  -- or based literal with an optional exponent, with blanks around it.
+  function From_String (Arg : String) return Valid_Big_Integer is
+    First    : Positive := Arg'First;
+    Last     : Natural  := Arg'Last;
+    Negative : Boolean  := False;
+    Base     : Unsigned_32 := 10;
+    Value    : Big_Integer;
+    procedure Fail is
+      begin
+        raise Constraint_Error with "the string is not an integer literal";
+      end;
+    function Digit_Of (C : Character) return Unsigned_32 is
+      (case C is
+         when '0' .. '9' => Character'Pos (C) - Character'Pos ('0'),
+         when 'A' .. 'F' => Character'Pos (C) - Character'Pos ('A') + 10,
+         when 'a' .. 'f' => Character'Pos (C) - Character'Pos ('a') + 10,
+         when others     => 16);
+    -- The digits from First up to a character that is not a digit or a
+    -- single underscore between digits.
+    function Digits_Of (Radix : Unsigned_32) return Limb_Array is
+      Start  : constant Positive := First;
+      Result : Big_Integer       := Make (False, Empty);
+      begin
+        while First <= Last loop
+          if Arg (First) = '_' then
+            if First = Start or else First = Last or else Digit_Of (Arg (First + 1)) >= Radix
+            then
+              Fail;
+            end if;
+          elsif Digit_Of (Arg (First)) < Radix then
+            Result := Make (False, Scale_Add (Mag (Result), Radix, Digit_Of (Arg (First))));
+          else
+            exit;
+          end if;
+          First := First + 1;
+        end loop;
+        if First = Start then Fail; end if;
+        return Mag (Result);
+      end;
+    begin
+      while First <= Last and then (Arg (First) = ' ' or else Arg (First) = ASCII.HT) loop
+        First := First + 1;
+      end loop;
+      while Last >= First and then (Arg (Last) = ' ' or else Arg (Last) = ASCII.HT) loop
+        Last := Last - 1;
+      end loop;
+      if First <= Last and then (Arg (First) = '-' or else Arg (First) = '+') then
+        Negative := Arg (First) = '-';
+        First    := First + 1;
+      end if;
+      declare
+        Numeral : constant Limb_Array := Digits_Of (10);
+      begin
+        if First <= Last and then (Arg (First) = '#' or else Arg (First) = ':') then
+          declare
+            Mark : constant Character := Arg (First);
+          begin
+            if Numeral'Length /= 1 or else Numeral (0) < 2 or else Numeral (0) > 16 then
+              Fail;
+            end if;
+            Base  := Numeral (0);
+            First := First + 1;
+            Value := Make (Negative, Digits_Of (Base));
+            if First > Last or else Arg (First) /= Mark then Fail; end if;
+            First := First + 1;
+          end;
+        else
+          Value := Make (Negative, Numeral);
+        end if;
+      end;
+      if First <= Last and then (Arg (First) = 'E' or else Arg (First) = 'e') then
+        First := First + 1;
+        if First <= Last and then Arg (First) = '+' then First := First + 1; end if;
+        declare
+          Exponent : constant Limb_Array := Digits_Of (10);
+        begin
+          if Exponent'Length > 1 then Fail; end if;
+          if Exponent'Length = 1 and then Value /= 0 then
+            if Exponent (0) > Unsigned_32 (Natural'Last) then Fail; end if;
+            Value := Value * Make (False, (0 => Base)) ** Natural (Exponent (0));
+          end if;
+        end;
+      end if;
+      if First <= Last then Fail; end if;
+      return Value;
+    end;
+
+  procedure Put_Image (Buffer : in out Ada.Strings.Text_Buffers.Root_Buffer_Type'Class;
+                       Arg    : Valid_Big_Integer) is
+    begin
+      Buffer.Put (To_String (Arg));
+    end;
+
+  function "+" (L : Valid_Big_Integer) return Valid_Big_Integer is
+    (Make (L.Negative, Mag (L)));
+  function "-" (L : Valid_Big_Integer) return Valid_Big_Integer is
+    (Make (not L.Negative, Mag (L)));
+  function "abs" (L : Valid_Big_Integer) return Valid_Big_Integer is
+    (Make (False, Mag (L)));
+  function "+" (L, R : Valid_Big_Integer) return Valid_Big_Integer is
+    A : constant Limb_Array := Mag (L);
+    B : constant Limb_Array := Mag (R);
+    begin
+      if L.Negative = R.Negative then
+        return Make (L.Negative, Add (A, B));
+      elsif Compare (A, B) >= 0 then
+        return Make (L.Negative, Subtract (A, B));
+      else
+        return Make (R.Negative, Subtract (B, A));
+      end if;
+    end;
+  function "-" (L, R : Valid_Big_Integer) return Valid_Big_Integer is (L + (-R));
+  function "*" (L, R : Valid_Big_Integer) return Valid_Big_Integer is
+    A : constant Limb_Array := Mag (L);
+    B : constant Limb_Array := Mag (R);
+    begin
+      return Make (L.Negative /= R.Negative, Multiply (A, B));
+    end;
+  function "/" (L, R : Valid_Big_Integer) return Valid_Big_Integer is
+    A : constant Limb_Array := Mag (L);
+    B : constant Limb_Array := Mag (R);
+    begin
+      return Make (L.Negative /= R.Negative, Quotient (A, B));
+    end;
+  function "rem" (L, R : Valid_Big_Integer) return Valid_Big_Integer is
+    A : constant Limb_Array := Mag (L);
+    B : constant Limb_Array := Mag (R);
+    begin
+      return Make (L.Negative, Remainder (A, B));
+    end;
+  function "mod" (L, R : Valid_Big_Integer) return Valid_Big_Integer is
+    Rest : constant Big_Integer := L rem R;
+    begin
+      if Rest.Magnitude /= null and then Rest.Negative /= R.Negative then
+        return Rest + R;
+      end if;
+      return Rest;
+    end;
+  function "**" (L : Valid_Big_Integer; R : Natural) return Valid_Big_Integer is
+    Square : Big_Integer := L;
+    Result : Big_Integer := To_Big_Integer (1);
+    Power  : Natural     := R;
+    begin
+      if not L.Valid then raise Program_Error with "the big integer has no value"; end if;
+      while Power > 0 loop
+        if Power mod 2 = 1 then Result := Result * Square; end if;
+        Power := Power / 2;
+        if Power > 0 then Square := Square * Square; end if;
+      end loop;
+      return Result;
+    end;
+  function Min (L, R : Valid_Big_Integer) return Valid_Big_Integer is (if L <= R then L else R);
+  function Max (L, R : Valid_Big_Integer) return Valid_Big_Integer is (if L >= R then L else R);
+  function Greatest_Common_Divisor (L, R : Valid_Big_Integer) return Big_Positive is
+    A : Big_Integer := abs L;
+    B : Big_Integer := abs R;
+    T : Big_Integer;
+    begin
+      if A = 0 or else B = 0 then
+        raise Constraint_Error with "the greatest common divisor of zero";
+      end if;
+      while B /= 0 loop
+        T := Make (False, Remainder (Mag (A), Mag (B)));
+        A := B;
+        B := T;
+      end loop;
+      return A;
+    end;
+end Ada.Numerics.Big_Numbers.Big_Integers;
+with Ada.Numerics.Big_Numbers.Big_Integers;
+with Ada.Strings.Text_Buffers;
+package Ada.Numerics.Big_Numbers.Big_Reals is
+  pragma Preelaborate;
+  use all type Big_Integers.Big_Integer;
+  -- A Big_Real is a rational number, held in lowest terms with a positive
+  -- denominator. As for Big_Integer, there is no Put_Image aspect.
+  type Big_Real is private with Real_Literal => From_Universal_Image;
+  function Is_Valid (Arg : Big_Real) return Boolean;
+  subtype Valid_Big_Real is Big_Real
+    with Dynamic_Predicate => Is_Valid (Valid_Big_Real),
+         Predicate_Failure => (raise Program_Error);
+  function "/" (Num, Den : Big_Integers.Valid_Big_Integer) return Valid_Big_Real
+    with Pre => Den /= 0 or else raise Constraint_Error;
+  function Numerator (Arg : Valid_Big_Real) return Big_Integers.Valid_Big_Integer;
+  function Denominator (Arg : Valid_Big_Real) return Big_Integers.Big_Positive;
+  function To_Big_Real (Arg : Big_Integers.Valid_Big_Integer) return Valid_Big_Real is
+    (Arg / Big_Integers.To_Big_Integer (1));
+  function To_Real (Arg : Integer) return Valid_Big_Real is
+    (Big_Integers.To_Big_Integer (Arg) / Big_Integers.To_Big_Integer (1));
+  function "="  (L, R : Valid_Big_Real) return Boolean;
+  function "<"  (L, R : Valid_Big_Real) return Boolean;
+  function "<=" (L, R : Valid_Big_Real) return Boolean;
+  function ">"  (L, R : Valid_Big_Real) return Boolean;
+  function ">=" (L, R : Valid_Big_Real) return Boolean;
+  function In_Range (Arg, Low, High : Valid_Big_Real) return Boolean is
+    (Low <= Arg and Arg <= High);
+  generic
+    type Num is digits <>;
+  package Float_Conversions is
+    function To_Big_Real (Arg : Num) return Valid_Big_Real;
+    function From_Big_Real (Arg : Valid_Big_Real) return Num
+      with Pre => In_Range (Arg, To_Big_Real (Num'First), To_Big_Real (Num'Last))
+                  or else raise Constraint_Error;
+  end Float_Conversions;
+  generic
+    type Num is delta <>;
+  package Fixed_Conversions is
+    function To_Big_Real (Arg : Num) return Valid_Big_Real;
+    function From_Big_Real (Arg : Valid_Big_Real) return Num
+      with Pre => In_Range (Arg, To_Big_Real (Num'First), To_Big_Real (Num'Last))
+                  or else raise Constraint_Error;
+  end Fixed_Conversions;
+  function To_String (Arg  : Valid_Big_Real;
+                      Fore : Field := 2;
+                      Aft  : Field := 3;
+                      Exp  : Field := 0) return String
+    with Post => To_String'Result'First = 1;
+  function From_String (Arg : String) return Valid_Big_Real;
+  function From_Universal_Image (Arg : String) return Valid_Big_Real renames From_String;
+  function From_Universal_Image (Num, Den : String) return Valid_Big_Real is
+    (Big_Integers.From_Universal_Image (Num) / Big_Integers.From_Universal_Image (Den));
+  function To_Quotient_String (Arg : Valid_Big_Real) return String is
+    (Big_Integers.To_String (Numerator (Arg)) & " / "
+     & Big_Integers.To_String (Denominator (Arg)));
+  function From_Quotient_String (Arg : String) return Valid_Big_Real;
+  procedure Put_Image (Buffer : in out Ada.Strings.Text_Buffers.Root_Buffer_Type'Class;
+                       Arg    : Valid_Big_Real);
+  function "+"   (L : Valid_Big_Real) return Valid_Big_Real;
+  function "-"   (L : Valid_Big_Real) return Valid_Big_Real;
+  function "abs" (L : Valid_Big_Real) return Valid_Big_Real;
+  function "+"   (L, R : Valid_Big_Real) return Valid_Big_Real;
+  function "-"   (L, R : Valid_Big_Real) return Valid_Big_Real;
+  function "*"   (L, R : Valid_Big_Real) return Valid_Big_Real;
+  function "/"   (L, R : Valid_Big_Real) return Valid_Big_Real;
+  function "**"  (L : Valid_Big_Real; R : Integer) return Valid_Big_Real;
+  function Min (L, R : Valid_Big_Real) return Valid_Big_Real;
+  function Max (L, R : Valid_Big_Real) return Valid_Big_Real;
+private
+  type Big_Real is record
+    Num : Big_Integers.Big_Integer;
+    Den : Big_Integers.Big_Integer;
+  end record;
+end Ada.Numerics.Big_Numbers.Big_Reals;
+package body Ada.Numerics.Big_Numbers.Big_Reals is
+  subtype Big_Integer is Big_Integers.Big_Integer;
+  package Longs is new Big_Integers.Signed_Conversions (Long_Long_Integer);
+  function Big (Value : Integer) return Big_Integer renames Big_Integers.To_Big_Integer;
+  Two_32 : constant Big_Integer := Big (2) ** 32;
+
+  procedure Need (X : Big_Real) is
+    begin
+      if not Is_Valid (X.Num) then raise Program_Error with "the big real has no value"; end if;
+    end;
+  function Reduced (Num, Den : Big_Integer) return Big_Real is
+    begin
+      if Den = 0 then raise Constraint_Error with "division by zero"; end if;
+      if Num = 0 then return (Num => Big (0), Den => Big (1)); end if;
+      declare
+        G    : constant Big_Integer := Big_Integers.Greatest_Common_Divisor (Num, Den);
+        Sign : constant Big_Integer := (if Den < 0 then Big (-1) else Big (1));
+      begin
+        return (Num => Sign * (Num / G), Den => Sign * (Den / G));
+      end;
+    end;
+
+  function Is_Valid (Arg : Big_Real) return Boolean is (Is_Valid (Arg.Num));
+  function "/" (Num, Den : Big_Integers.Valid_Big_Integer) return Valid_Big_Real is
+    (Reduced (Num, Den));
+  function Numerator (Arg : Valid_Big_Real) return Big_Integers.Valid_Big_Integer is
+    begin
+      Need (Arg);
+      return Arg.Num;
+    end;
+  function Denominator (Arg : Valid_Big_Real) return Big_Integers.Big_Positive is
+    begin
+      Need (Arg);
+      return Arg.Den;
+    end;
+  function Order (L, R : Big_Real) return Integer is
+    begin
+      Need (L);
+      Need (R);
+      declare
+        Left  : constant Big_Integer := L.Num * R.Den;
+        Right : constant Big_Integer := R.Num * L.Den;
+      begin
+        return (if Left < Right then -1 elsif Left > Right then 1 else 0);
+      end;
+    end;
+  function "="  (L, R : Valid_Big_Real) return Boolean is (Order (L, R) = 0);
+  function "<"  (L, R : Valid_Big_Real) return Boolean is (Order (L, R) < 0);
+  function "<=" (L, R : Valid_Big_Real) return Boolean is (Order (L, R) <= 0);
+  function ">"  (L, R : Valid_Big_Real) return Boolean is (Order (L, R) > 0);
+  function ">=" (L, R : Valid_Big_Real) return Boolean is (Order (L, R) >= 0);
+
+  -- The integer nearest Num / Den, ties away from zero; Den is positive.
+  function Rounded (Num, Den : Big_Integer) return Big_Integer is
+    Twice : constant Big_Integer := (abs Num) * 2 + Den;
+    Near  : constant Big_Integer := Twice / (Den * 2);
+    begin
+      return (if Num < 0 then -Near else Near);
+    end;
+  function Bit_Length (X : Big_Integer) return Natural is
+    (if X = 0 then 0 else Big_Integers.To_String (abs X, Base => 2)'Length - 3);
+
+  package body Float_Conversions is
+    Mantissa : constant Natural := Num'Machine_Mantissa;
+    function To_Big_Real (Arg : Num) return Valid_Big_Real is
+      Whole  : Num'Base;
+      Chunk  : Num'Base;
+      Value  : Big_Integer := Big (0);
+      Place  : Big_Integer := Big (1);
+      Exp    : Integer;
+      begin
+        if Arg = 0.0 then return To_Real (0); end if;
+        Exp   := Num'Exponent (Arg) - Mantissa;
+        Whole := Num'Scaling (abs Num'Base (Arg), -Exp);
+        while Whole /= 0.0 loop
+          Chunk := Whole - Num'Base'Truncation (Whole / 2.0 ** 32) * 2.0 ** 32;
+          Value := Value + Place * Longs.To_Big_Integer (Long_Long_Integer (Chunk));
+          Place := Place * Two_32;
+          Whole := Num'Base'Truncation (Whole / 2.0 ** 32);
+        end loop;
+        if Arg < 0.0 then Value := -Value; end if;
+        return (if Exp >= 0 then Reduced (Value * Big (2) ** Exp, Big (1))
+                else Reduced (Value, Big (2) ** (-Exp)));
+      end;
+    function From_Big_Real (Arg : Valid_Big_Real) return Num is
+      begin
+        Need (Arg);
+        if Arg < To_Big_Real (Num'First) or else Arg > To_Big_Real (Num'Last) then
+          raise Constraint_Error with "the big real is outside the range of the type";
+        end if;
+        if Arg.Num = 0 then return 0.0; end if;
+        declare
+          Shift  : Integer := Mantissa - (Bit_Length (Arg.Num) - Bit_Length (Arg.Den));
+          Scaled : Big_Integer;
+          Result : Num'Base := 0.0;
+          Rest   : Big_Integer;
+          Place  : Num'Base := 1.0;
+          function Scale (Shift : Integer) return Big_Integer is
+            (if Shift >= 0 then Rounded (abs Arg.Num * Big (2) ** Shift, Arg.Den)
+             else Rounded (abs Arg.Num, Arg.Den * Big (2) ** (-Shift)));
+        begin
+          Scaled := Scale (Shift);
+          if Scaled >= Big (2) ** Mantissa then
+            Shift  := Shift - 1;
+            Scaled := Scale (Shift);
+          elsif Scaled < Big (2) ** (Mantissa - 1) then
+            Shift  := Shift + 1;
+            Scaled := Scale (Shift);
+          end if;
+          Rest := Scaled;
+          while Rest /= 0 loop
+            Result := Result + Place * Num'Base (Longs.From_Big_Integer (Rest mod Two_32));
+            Place  := Place * 2.0 ** 32;
+            Rest   := Rest / Two_32;
+          end loop;
+          Result := Num'Scaling (Result, -Shift);
+          return (if Arg.Num < 0 then -Result else Result);
+        end;
+      end;
+  end Float_Conversions;
+
+  package body Fixed_Conversions is
+    -- Small, as a fraction: the simplest one that rounds to the nearest
+    -- Long_Long_Float to it, found by continued fractions.
+    package Longest is new Float_Conversions (Long_Long_Float);
+    function Small_Of return Big_Real is
+      Target : constant Big_Real := Longest.To_Big_Real (Long_Long_Float (Num'Small));
+      Close  : constant Big_Real := Target * Longest.To_Big_Real (Long_Long_Float'Model_Epsilon);
+      X      : Big_Real := Target;
+      P0, Q0 : Big_Integer := Big (1);
+      P1, Q1 : Big_Integer := Big (0);
+      P, Q   : Big_Integer;
+      Whole  : Big_Integer;
+      begin
+        P1 := Big (0);  Q1 := Big (1);
+        P0 := Big (1);  Q0 := Big (0);
+        for Step in 1 .. 200 loop
+          Whole := X.Num / X.Den;
+          P := Whole * P0 + P1;
+          Q := Whole * Q0 + Q1;
+          P1 := P0; Q1 := Q0; P0 := P; Q0 := Q;
+          exit when abs (Reduced (P, Q) - Target) <= Close or else X = To_Big_Real (Whole);
+          X := To_Real (1) / (X - To_Big_Real (Whole));
+        end loop;
+        return Reduced (P0, Q0);
+      end;
+    Small : constant Big_Real := Small_Of;
+    function To_Big_Real (Arg : Num) return Valid_Big_Real is
+      (Reduced (Longs.To_Big_Integer (Long_Long_Integer (Arg / Num'(Num'Small))), Big (1)) * Small);
+    function From_Big_Real (Arg : Valid_Big_Real) return Num is
+      begin
+        Need (Arg);
+        if Arg < To_Big_Real (Num'First) or else Arg > To_Big_Real (Num'Last) then
+          raise Constraint_Error with "the big real is outside the range of the type";
+        end if;
+        declare
+          Quotient : constant Big_Real    := Arg / Small;
+          Count    : constant Big_Integer := Rounded (Quotient.Num, Quotient.Den);
+          Rest     : Big_Integer := abs Count;
+          Chunks   : array (1 .. 16) of Integer;
+          Used     : Natural := 0;
+          Result   : Num'Base := 0.0;
+        begin
+          while Rest /= 0 loop
+            Used := Used + 1;
+            Chunks (Used) := Big_Integers.To_Integer (Rest mod Big (2**16));
+            Rest := Rest / Big (2**16);
+          end loop;
+          for I in reverse 1 .. Used loop
+            Result := Result * 2**16 + Num'Base'(Num'Small) * (if Count < 0 then -Chunks (I) else Chunks (I));
+          end loop;
+          return Result;
+        end;
+      end;
+  end Fixed_Conversions;
+
+  function Power_Of_Ten (Exp : Integer) return Big_Real is
+    (if Exp >= 0 then To_Big_Real (Big (10) ** Exp) else Big (1) / Big (10) ** (-Exp));
+  function Digit_String (X : Big_Integer; Places : Natural) return String is
+    Text : constant String := Big_Integers.To_String (X);
+    begin
+      return (1 .. Places - Natural'Min (Places, Text'Length) => '0') & Text;
+    end;
+  function To_String (Arg  : Valid_Big_Real;
+                      Fore : Field := 2;
+                      Aft  : Field := 3;
+                      Exp  : Field := 0) return String is
+    Places   : constant Natural := Natural'Max (Aft, 1);
+    Negative : Boolean;
+    Size     : Big_Real;
+    Power    : Integer := 0;
+    Scaled   : Big_Integer;
+    function Shown (Whole, Fraction, Tail : String) return String is
+      Sign  : constant String := (if Negative then "-" else "");
+      Lead  : constant String := Sign & Whole;
+      begin
+        return Result : constant String :=
+          (1 .. Natural'Max (Fore, Lead'Length) - Lead'Length => ' ') & Lead & "." & Fraction & Tail
+        do null; end return;
+      end;
+    begin
+      Need (Arg);
+      Negative := Arg.Num < 0;
+      Size     := abs Arg;
+      if Exp > 0 and then Size.Num /= 0 then
+        Power := Bit_Length (Size.Num) * 3 / 10 - Bit_Length (Size.Den) * 3 / 10;
+        while Size >= Power_Of_Ten (Power + 1) loop Power := Power + 1; end loop;
+        while Size < Power_Of_Ten (Power) loop Power := Power - 1; end loop;
+      end if;
+      declare
+        Unit : constant Big_Integer := Big (10) ** Places;
+        Q    : Big_Real := Size * To_Big_Real (Unit) / Power_Of_Ten (Power);
+      begin
+        Scaled := Rounded (Q.Num, Q.Den);
+        if Exp > 0 and then Scaled >= Unit * 10 then
+          Power  := Power + 1;
+          Q      := Size * To_Big_Real (Unit) / Power_Of_Ten (Power);
+          Scaled := Rounded (Q.Num, Q.Den);
+        end if;
+        if Scaled = 0 then Negative := False; end if;
+        if Exp = 0 then
+          return Shown (Big_Integers.To_String (Scaled / Unit),
+                        Digit_String (Scaled rem Unit, Places), "");
+        end if;
+        declare
+          Exponent : constant String := Digit_String (Big (abs Power), Natural'Max (Exp, 2) - 1);
+        begin
+          return Shown (Big_Integers.To_String (Scaled / Unit), Digit_String (Scaled rem Unit, Places),
+                        "E" & (if Power < 0 then "-" else "+") & Exponent);
+        end;
+      end;
+    end;
+
+  -- The syntax of a real literal, or of a numeric literal, with an optional
+  -- sign and blanks around it.
+  function From_String (Arg : String) return Valid_Big_Real is
+    First    : Positive := Arg'First;
+    Last     : Natural  := Arg'Last;
+    Negative : Boolean  := False;
+    Base     : Natural  := 10;
+    Mantissa : Big_Integer := Big (0);
+    Places   : Integer  := 0;
+    Exponent : Integer  := 0;
+    Seen     : Natural  := 0;
+    Mark     : Character := '#';
+    Pointed  : Boolean  := False;
+    procedure Fail is
+      begin
+        raise Constraint_Error with "the string is not a real literal";
+      end;
+    function Digit_Of (C : Character) return Natural is
+      (case C is
+         when '0' .. '9' => Character'Pos (C) - Character'Pos ('0'),
+         when 'A' .. 'F' => Character'Pos (C) - Character'Pos ('A') + 10,
+         when 'a' .. 'f' => Character'Pos (C) - Character'Pos ('a') + 10,
+         when others     => 16);
+    -- Digits with a point among them, into Mantissa and Places.
+    procedure Scan (Radix : Natural) is
+      Run : Natural := 0;
+      begin
+        Mantissa := Big (0);
+        Seen     := 0;
+        while First <= Last loop
+          if Arg (First) = '_' then
+            if Run = 0 or else First = Last or else Digit_Of (Arg (First + 1)) >= Radix then Fail; end if;
+            Run := 0;
+          elsif Arg (First) = '.' then
+            if Pointed or else Run = 0 or else First = Last
+              or else Digit_Of (Arg (First + 1)) >= Radix
+            then
+              Fail;
+            end if;
+            Pointed := True;
+            Run     := 0;
+          elsif Digit_Of (Arg (First)) < Radix then
+            Mantissa := Mantissa * Big (Radix) + Big (Digit_Of (Arg (First)));
+            Seen     := Seen + 1;
+            Run      := Run + 1;
+            if Pointed then Places := Places + 1; end if;
+          else
+            exit;
+          end if;
+          First := First + 1;
+        end loop;
+        if Seen = 0 then Fail; end if;
+      end;
+    begin
+      while First <= Last and then (Arg (First) = ' ' or else Arg (First) = ASCII.HT) loop
+        First := First + 1;
+      end loop;
+      while Last >= First and then (Arg (Last) = ' ' or else Arg (Last) = ASCII.HT) loop
+        Last := Last - 1;
+      end loop;
+      if First <= Last and then (Arg (First) = '-' or else Arg (First) = '+') then
+        Negative := Arg (First) = '-';
+        First    := First + 1;
+      end if;
+      Scan (10);
+      if First <= Last and then (Arg (First) = '#' or else Arg (First) = ':') then
+        if Pointed or else Mantissa < 2 or else Mantissa > 16 then Fail; end if;
+        Mark  := Arg (First);
+        Base  := Big_Integers.To_Integer (Mantissa);
+        First := First + 1;
+        Scan (Base);
+        if First > Last or else Arg (First) /= Mark then Fail; end if;
+        First := First + 1;
+      end if;
+      if First <= Last and then (Arg (First) = 'E' or else Arg (First) = 'e') then
+        First := First + 1;
+        declare
+          Sign : Integer := 1;
+          Run  : Natural := 0;
+        begin
+          if First <= Last and then (Arg (First) = '+' or else Arg (First) = '-') then
+            if Arg (First) = '-' then Sign := -1; end if;
+            First := First + 1;
+          end if;
+          while First <= Last and then Arg (First) in '0' .. '9' | '_' loop
+            if Arg (First) = '_' then
+              if Run = 0 or else First = Last or else Arg (First + 1) not in '0' .. '9' then Fail; end if;
+            else
+              if Exponent > (Integer'Last - 9) / 10 then Fail; end if;
+              Exponent := Exponent * 10 + Digit_Of (Arg (First));
+            end if;
+            Run   := Run + 1;
+            First := First + 1;
+          end loop;
+          if Run = 0 then Fail; end if;
+          Exponent := Sign * Exponent;
+        end;
+      end if;
+      if First <= Last then Fail; end if;
+      declare
+        Power  : constant Integer := Exponent - Places;
+        Signed : constant Big_Integer := (if Negative then -Mantissa else Mantissa);
+      begin
+        return (if Power >= 0 then Reduced (Signed * Big (Base) ** Power, Big (1))
+                else Reduced (Signed, Big (Base) ** (-Power)));
+      end;
+    end;
+  function From_Quotient_String (Arg : String) return Valid_Big_Real is
+    begin
+      for I in Arg'Range loop
+        if Arg (I) = '/' then
+          return Big_Integers.From_String (Arg (Arg'First .. I - 1))
+                 / Big_Integers.From_String (Arg (I + 1 .. Arg'Last));
+        end if;
+      end loop;
+      raise Constraint_Error with "the string is not a quotient";
+    end;
+  procedure Put_Image (Buffer : in out Ada.Strings.Text_Buffers.Root_Buffer_Type'Class;
+                       Arg    : Valid_Big_Real) is
+    begin
+      Buffer.Put (To_String (Arg));
+    end;
+
+  function "+" (L : Valid_Big_Real) return Valid_Big_Real is
+    begin
+      Need (L);
+      return L;
+    end;
+  function "-" (L : Valid_Big_Real) return Valid_Big_Real is
+    begin
+      Need (L);
+      return (Num => -L.Num, Den => L.Den);
+    end;
+  function "abs" (L : Valid_Big_Real) return Valid_Big_Real is
+    begin
+      Need (L);
+      return (Num => abs L.Num, Den => L.Den);
+    end;
+  function "+" (L, R : Valid_Big_Real) return Valid_Big_Real is
+    begin
+      Need (L); Need (R);
+      return Reduced (L.Num * R.Den + R.Num * L.Den, L.Den * R.Den);
+    end;
+  function "-" (L, R : Valid_Big_Real) return Valid_Big_Real is
+    begin
+      Need (L); Need (R);
+      return Reduced (L.Num * R.Den - R.Num * L.Den, L.Den * R.Den);
+    end;
+  function "*" (L, R : Valid_Big_Real) return Valid_Big_Real is
+    begin
+      Need (L); Need (R);
+      return Reduced (L.Num * R.Num, L.Den * R.Den);
+    end;
+  function "/" (L, R : Valid_Big_Real) return Valid_Big_Real is
+    begin
+      Need (L); Need (R);
+      return Reduced (L.Num * R.Den, L.Den * R.Num);
+    end;
+  function "**" (L : Valid_Big_Real; R : Integer) return Valid_Big_Real is
+    begin
+      Need (L);
+      if R >= 0 then
+        return Reduced (L.Num ** R, L.Den ** R);
+      elsif R = Integer'First then
+        raise Constraint_Error with "the exponent is too large";
+      end if;
+      return Reduced (L.Den ** (-R), L.Num ** (-R));
+    end;
+  function Min (L, R : Valid_Big_Real) return Valid_Big_Real is (if L <= R then L else R);
+  function Max (L, R : Valid_Big_Real) return Valid_Big_Real is (if L >= R then L else R);
+end Ada.Numerics.Big_Numbers.Big_Reals;
+with Ada.Task_Identification;
+with Ada.Real_Time; use Ada.Real_Time;
+package Ada.Execution_Time is
+  -- The execution time of a task is the processor time its thread has used,
+  -- as the system measures it, in nanoseconds. On a system that cannot
+  -- measure a thread's time, Clock raises Program_Error.
+  type CPU_Time is private;
+  CPU_Time_First : constant CPU_Time;
+  CPU_Time_Last  : constant CPU_Time;
+  CPU_Time_Unit  : constant := Duration'Small;
+  CPU_Tick       : constant Time_Span;
+  function Clock (T : Ada.Task_Identification.Task_Id := Ada.Task_Identification.Current_Task)
+    return CPU_Time;
+  function "+"  (Left : CPU_Time;  Right : Time_Span) return CPU_Time;
+  function "+"  (Left : Time_Span; Right : CPU_Time)  return CPU_Time;
+  function "-"  (Left : CPU_Time;  Right : Time_Span) return CPU_Time;
+  function "-"  (Left : CPU_Time;  Right : CPU_Time)  return Time_Span;
+  function "<"  (Left, Right : CPU_Time) return Boolean;
+  function "<=" (Left, Right : CPU_Time) return Boolean;
+  function ">"  (Left, Right : CPU_Time) return Boolean;
+  function ">=" (Left, Right : CPU_Time) return Boolean;
+  procedure Split (T : CPU_Time; SC : out Seconds_Count; TS : out Time_Span);
+  function Time_Of (SC : Seconds_Count; TS : Time_Span := Time_Span_Zero) return CPU_Time;
+  Interrupt_Clocks_Supported          : constant Boolean := False;
+  Separate_Interrupt_Clocks_Supported : constant Boolean := False;
+  function Clock_For_Interrupts return CPU_Time;
+private
+  type CPU_Time is new Duration;
+  CPU_Time_First : constant CPU_Time  := 0.0;
+  CPU_Time_Last  : constant CPU_Time  := CPU_Time'Last;
+  CPU_Tick       : constant Time_Span := Ada.Real_Time.Tick;
+end Ada.Execution_Time;
+with Interfaces;
+with Unchecked_Conversion;
+package body Ada.Execution_Time is
+  use Ada.Task_Identification;
+  use type Interfaces.Integer_64;
+  type Ticks is range -(2 ** 63) .. 2 ** 63 - 1;
+  Nanoseconds_Per_Tick : constant Ticks := Ticks (Duration'Small * 1.0E9);
+  Ticks_Per_Second     : constant Ticks := Ticks (1.0 / Duration'Small);
+  function Ticks_Of    is new Unchecked_Conversion (Duration, Ticks);
+  function Duration_Of is new Unchecked_Conversion (Ticks, Duration);
+  -- The clock of a task's thread, as a token (see __ada_rt_cpu_clock_of):
+  -- -1 where the system cannot measure it, -3 for a thread not yet started.
+  function Task_Clock (T : Task_Id; Lasting : Boolean) return Interfaces.Integer_64;
+  pragma Import (Llvm, Task_Clock, "__ada_task_cpu_clock");
+  function Clock_Read (Token : Interfaces.Integer_64) return Interfaces.Integer_64;
+  pragma Import (Llvm, Clock_Read, "__ada_rt_cpu_clock_read");
+  -- Only the environment task can name its own thread, which it does here,
+  -- as it elaborates the library.
+  Environment_Clock : constant Interfaces.Integer_64 := Task_Clock (Environment_Task, True);
+
+  function Clock (T : Task_Id := Current_Task) return CPU_Time is
+    Token : Interfaces.Integer_64;
+    Used  : Interfaces.Integer_64;
+    begin
+      if T = Null_Task_Id then
+        raise Program_Error with "the task identifier is Null_Task_Id";
+      elsif Is_Terminated (T) then
+        raise Tasking_Error with "the task has terminated";
+      end if;
+      Token := (if T = Environment_Task then Environment_Clock else Task_Clock (T, False));
+      if Token = -3 then
+        return CPU_Time_First;
+      elsif Token = -1 then
+        raise Program_Error with "this system cannot measure the execution time of a task";
+      end if;
+      Used := Clock_Read (Token);
+      if Used < 0 then
+        if Is_Terminated (T) then
+          raise Tasking_Error with "the task has terminated";
+        end if;
+        raise Program_Error with "this system cannot measure the execution time of a task";
+      end if;
+      return CPU_Time (Duration_Of (Ticks (Used) / Nanoseconds_Per_Tick));
+    end;
+
+  function "+" (Left : CPU_Time; Right : Time_Span) return CPU_Time is
+    (CPU_Time (Duration (Left) + To_Duration (Right)));
+  function "+" (Left : Time_Span; Right : CPU_Time) return CPU_Time is (Right + Left);
+  function "-" (Left : CPU_Time; Right : Time_Span) return CPU_Time is
+    (CPU_Time (Duration (Left) - To_Duration (Right)));
+  function "-" (Left : CPU_Time; Right : CPU_Time) return Time_Span is
+    (To_Time_Span (Duration (Left) - Duration (Right)));
+  function "<"  (Left, Right : CPU_Time) return Boolean is (Duration (Left) < Duration (Right));
+  function "<=" (Left, Right : CPU_Time) return Boolean is (Duration (Left) <= Duration (Right));
+  function ">"  (Left, Right : CPU_Time) return Boolean is (Duration (Left) > Duration (Right));
+  function ">=" (Left, Right : CPU_Time) return Boolean is (Duration (Left) >= Duration (Right));
+  procedure Split (T : CPU_Time; SC : out Seconds_Count; TS : out Time_Span) is
+    Count : constant Ticks := Ticks_Of (Duration (T));
+    Whole : Ticks          := Count / Ticks_Per_Second;
+    begin
+      if Count rem Ticks_Per_Second < 0 then
+        Whole := Whole - 1;
+      end if;
+      SC := Seconds_Count (Whole);
+      TS := To_Time_Span (Duration_Of (Count - Whole * Ticks_Per_Second));
+    end;
+  function Time_Of (SC : Seconds_Count; TS : Time_Span := Time_Span_Zero) return CPU_Time is
+    (CPU_Time (Duration_Of (Ticks (SC) * Ticks_Per_Second) + To_Duration (TS)));
+  function Clock_For_Interrupts return CPU_Time is
+    (raise Program_Error with "the time spent handling interrupts is not measured");
+end Ada.Execution_Time;
+with Ada.Interrupts;
+package Ada.Execution_Time.Interrupts is
+  function Clock (Interrupt : Ada.Interrupts.Interrupt_Id) return CPU_Time;
+  function Supported (Interrupt : Ada.Interrupts.Interrupt_Id) return Boolean;
+end Ada.Execution_Time.Interrupts;
+package body Ada.Execution_Time.Interrupts is
+  -- The time spent handling an interrupt is not measured separately.
+  function Clock (Interrupt : Ada.Interrupts.Interrupt_Id) return CPU_Time is
+    (raise Program_Error with "the time spent handling this interrupt is not measured");
+  function Supported (Interrupt : Ada.Interrupts.Interrupt_Id) return Boolean is (False);
+end Ada.Execution_Time.Interrupts;
+with System;
+private with Ada.Finalization;
+package Ada.Execution_Time.Timers is
+  -- A timer is checked against its task's execution time every millisecond
+  -- while it is set, so a handler runs up to a millisecond of real time
+  -- after the time it was set for, in the task that serves timing events.
+  type Timer (T : not null access constant Ada.Task_Identification.Task_Id) is
+    tagged limited private;
+  type Timer_Handler is access protected procedure (TM : in out Timer);
+  Min_Handler_Ceiling : constant System.Any_Priority := System.Priority'Last;
+  procedure Set_Handler (TM      : in out Timer;
+                         In_Time : Ada.Real_Time.Time_Span;
+                         Handler : Timer_Handler);
+  procedure Set_Handler (TM      : in out Timer;
+                         At_Time : CPU_Time;
+                         Handler : Timer_Handler);
+  function Current_Handler (TM : Timer) return Timer_Handler;
+  procedure Cancel_Handler (TM : in out Timer; Cancelled : out Boolean);
+  function Time_Remaining (TM : Timer) return Ada.Real_Time.Time_Span;
+  Timer_Resource_Error : exception;
+private
+  type Timer (T : not null access constant Ada.Task_Identification.Task_Id) is
+    new Ada.Finalization.Limited_Controlled with record
+      Watched : Ada.Task_Identification.Task_Id;
+      Handler : Timer_Handler;
+      At_Time : CPU_Time := CPU_Time_First;
+    end record;
+  overriding procedure Initialize (TM : in out Timer);
+  overriding procedure Finalize (TM : in out Timer);
+end Ada.Execution_Time.Timers;
+with Ada.Real_Time.Timing_Events;
+package body Ada.Execution_Time.Timers is
+  use Ada.Task_Identification;
+  use Ada.Real_Time.Timing_Events;
+  Period : constant Time_Span := Milliseconds (1);
+  type Timer_Access is access all Timer'Class;
+  type Timer_List is array (Positive range <>) of Timer_Access;
+  type Timer_List_Access is access Timer_List;
+
+  -- The timers that are set. Polling is True while the ticker's event is
+  -- armed; a timer whose task can no longer run is let go.
+  protected Registry is
+    procedure Arm (TM : Timer_Access; At_Time : CPU_Time; Handler : Timer_Handler;
+                   Start : out Boolean);
+    procedure Disarm (TM : Timer_Access; Was_Set : out Boolean);
+    procedure Take_Due (Due : out Timer_Access; Handler : out Timer_Handler);
+    procedure Settle (Again : out Boolean);
+  private
+    Set     : Timer_List_Access;
+    Count   : Natural := 0;
+    Polling : Boolean := False;
+  end Registry;
+
+  protected Ticker is
+    pragma Priority (System.Priority'Last);
+    procedure Poll (Event : in out Timing_Event);
+  end Ticker;
+  Tick_Event : Timing_Event;
+
+  protected body Registry is
+    procedure Remove (At_Index : Positive) is
+      begin
+        Set (At_Index) := Set (Count);
+        Count := Count - 1;
+      end;
+    function Index_Of (TM : Timer_Access) return Natural is
+      begin
+        for I in 1 .. Count loop
+          if Set (I) = TM then return I; end if;
+        end loop;
+        return 0;
+      end;
+    procedure Arm (TM : Timer_Access; At_Time : CPU_Time; Handler : Timer_Handler;
+                   Start : out Boolean) is
+      Found : constant Natural := Index_Of (TM);
+      begin
+        TM.At_Time := At_Time;
+        TM.Handler := Handler;
+        Start      := False;
+        if Handler = null then
+          if Found /= 0 then Remove (Found); end if;
+          return;
+        end if;
+        if Found = 0 then
+          if Set = null or else Count = Set'Length then
+            declare
+              Grown : constant Timer_List_Access :=
+                new Timer_List (1 .. (if Set = null then 8 else 2 * Set'Length));
+            begin
+              if Set /= null then
+                Grown (1 .. Count) := Set (1 .. Count);
+              end if;
+              Set := Grown;
+            end;
+          end if;
+          Count       := Count + 1;
+          Set (Count) := TM;
+        end if;
+        Start   := not Polling;
+        Polling := True;
+      end;
+    procedure Disarm (TM : Timer_Access; Was_Set : out Boolean) is
+      Found : constant Natural := Index_Of (TM);
+      begin
+        Was_Set    := TM.Handler /= null;
+        TM.Handler := null;
+        if Found /= 0 then Remove (Found); end if;
+      end;
+    procedure Take_Due (Due : out Timer_Access; Handler : out Timer_Handler) is
+      I : Positive := 1;
+      begin
+        Due     := null;
+        Handler := null;
+        while I <= Count loop
+          if not Is_Callable (Set (I).Watched) then
+            Set (I).Handler := null;
+            Remove (I);
+          elsif Clock (Set (I).Watched) >= Set (I).At_Time then
+            Due        := Set (I);
+            Handler    := Due.Handler;
+            Due.Handler := null;
+            Remove (I);
+            return;
+          else
+            I := I + 1;
+          end if;
+        end loop;
+      exception
+        when Tasking_Error =>
+          Set (I).Handler := null;
+          Remove (I);
+      end;
+    procedure Settle (Again : out Boolean) is
+      begin
+        Polling := Count > 0;
+        Again   := Polling;
+      end;
+  end Registry;
+
+  protected body Ticker is
+    procedure Poll (Event : in out Timing_Event) is
+      Due     : Timer_Access;
+      Handler : Timer_Handler;
+      Again   : Boolean;
+      begin
+        loop
+          Registry.Take_Due (Due, Handler);
+          exit when Due = null;
+          Handler.all (Timer (Due.all));
+        end loop;
+        Registry.Settle (Again);
+        if Again then
+          Set_Handler (Event, Period, Poll'Access);
+        end if;
+      end;
+  end Ticker;
+
+  procedure Initialize (TM : in out Timer) is
+    begin
+      if TM.T.all = Null_Task_Id then
+        raise Program_Error with "the timer's task identifier is Null_Task_Id";
+      elsif Is_Terminated (TM.T.all) then
+        raise Tasking_Error with "the timer's task has terminated";
+      end if;
+      TM.Watched := TM.T.all;
+    end;
+  procedure Finalize (TM : in out Timer) is
+    Was_Set : Boolean;
+    begin
+      Registry.Disarm (TM'Unchecked_Access, Was_Set);
+    end;
+  procedure Set_Handler (TM      : in out Timer;
+                         At_Time : CPU_Time;
+                         Handler : Timer_Handler) is
+    Start : Boolean;
+    begin
+      Registry.Arm (TM'Unchecked_Access, At_Time, Handler, Start);
+      if Start then
+        Set_Handler (Tick_Event, Time_Span_Zero, Ticker.Poll'Access);
+      end if;
+    end;
+  procedure Set_Handler (TM      : in out Timer;
+                         In_Time : Ada.Real_Time.Time_Span;
+                         Handler : Timer_Handler) is
+    begin
+      Set_Handler (TM, Clock (TM.Watched) + In_Time, Handler);
+    end;
+  function Current_Handler (TM : Timer) return Timer_Handler is (TM.Handler);
+  procedure Cancel_Handler (TM : in out Timer; Cancelled : out Boolean) is
+    begin
+      Registry.Disarm (TM'Unchecked_Access, Cancelled);
+    end;
+  function Time_Remaining (TM : Timer) return Ada.Real_Time.Time_Span is
+    begin
+      if TM.Handler = null then
+        return Time_Span_Zero;
+      end if;
+      declare
+        Left : constant Time_Span := TM.At_Time - Clock (TM.Watched);
+      begin
+        return (if Left < Time_Span_Zero then Time_Span_Zero else Left);
+      end;
+    end;
+end Ada.Execution_Time.Timers;
+with System;
+with System.Multiprocessors;
+private with Ada.Finalization;
+package Ada.Execution_Time.Group_Budgets is
+  -- A budget is charged with the execution time its members use, as it is
+  -- polled every millisecond while a handler is set and whenever it is
+  -- queried; the handler runs when the budget is found exhausted, in the
+  -- task that serves timing events.
+  type Group_Budget (CPU : System.Multiprocessors.CPU := System.Multiprocessors.CPU'First) is
+    tagged limited private;
+  type Group_Budget_Handler is access protected procedure (GB : in out Group_Budget);
+  type Task_Array is array (Positive range <>) of Ada.Task_Identification.Task_Id;
+  Min_Handler_Ceiling : constant System.Any_Priority := System.Priority'Last;
+  procedure Add_Task (GB : in out Group_Budget; T : Ada.Task_Identification.Task_Id);
+  procedure Remove_Task (GB : in out Group_Budget; T : Ada.Task_Identification.Task_Id);
+  function Is_Member (GB : Group_Budget; T : Ada.Task_Identification.Task_Id) return Boolean;
+  function Is_A_Group_Member (T : Ada.Task_Identification.Task_Id) return Boolean;
+  function Members (GB : Group_Budget) return Task_Array;
+  procedure Replenish (GB : in out Group_Budget; To : Ada.Real_Time.Time_Span);
+  procedure Add (GB : in out Group_Budget; Interval : Ada.Real_Time.Time_Span);
+  function Budget_Has_Expired (GB : Group_Budget) return Boolean;
+  function Budget_Remaining (GB : Group_Budget) return Ada.Real_Time.Time_Span;
+  procedure Set_Handler (GB : in out Group_Budget; Handler : Group_Budget_Handler);
+  function Current_Handler (GB : Group_Budget) return Group_Budget_Handler;
+  procedure Cancel_Handler (GB : in out Group_Budget; Cancelled : out Boolean);
+  Group_Budget_Error : exception;
+private
+  type Member is record
+    Id   : Ada.Task_Identification.Task_Id;
+    Seen : CPU_Time;
+  end record;
+  type Member_List is array (Positive range <>) of Member;
+  type Member_List_Access is access Member_List;
+  type Group_Budget (CPU : System.Multiprocessors.CPU := System.Multiprocessors.CPU'First) is
+    new Ada.Finalization.Limited_Controlled with record
+      Tasks     : Member_List_Access;
+      Count     : Natural   := 0;
+      Remaining : Time_Span := Time_Span_Zero;
+      Handler   : Group_Budget_Handler;
+      Fired     : Boolean   := True;
+    end record;
+  overriding procedure Finalize (GB : in out Group_Budget);
+end Ada.Execution_Time.Group_Budgets;
+with Ada.Real_Time.Timing_Events;
+with System.Address_To_Access_Conversions;
+package body Ada.Execution_Time.Group_Budgets is
+  use Ada.Task_Identification;
+  use Ada.Real_Time.Timing_Events;
+  Period : constant Time_Span := Milliseconds (1);
+  -- A budget is reached through its address, since some of the operations
+  -- that charge it are functions, with the budget as an in parameter.
+  package Budget_Addresses is new System.Address_To_Access_Conversions (Group_Budget'Class);
+  subtype Budget_Access is Budget_Addresses.Object_Pointer;
+  use type Budget_Access;
+  type Budget_List is array (Positive range <>) of Budget_Access;
+  type Budget_List_Access is access Budget_List;
+
+  -- Every budget with members or a handler, so that a task's group can be
+  -- found and the budgets with handlers polled. Each budget's own state is
+  -- read and written only here.
+  protected Registry is
+    procedure Enter (GB : Budget_Access; T : Task_Id);
+    procedure Leave (GB : Budget_Access; T : Task_Id);
+    function Member_Of (GB : Budget_Access; T : Task_Id) return Boolean;
+    function Grouped (T : Task_Id) return Boolean;
+    procedure Charge (GB : Budget_Access);
+    procedure Reload (GB : Budget_Access; To : Time_Span; Added : Boolean);
+    procedure Handle (GB : Budget_Access; Handler : Group_Budget_Handler; Start : out Boolean;
+                      Was_Set : out Boolean);
+    procedure Take_Exhausted (Due : out Budget_Access; Handler : out Group_Budget_Handler);
+    procedure Settle (Again : out Boolean);
+    procedure Forget (GB : Budget_Access);
+  private
+    Set     : Budget_List_Access;
+    Count   : Natural := 0;
+    Polling : Boolean := False;
+  end Registry;
+
+  protected Ticker is
+    pragma Priority (System.Priority'Last);
+    procedure Poll (Event : in out Timing_Event);
+  end Ticker;
+  Tick_Event : Timing_Event;
+
+  function Used_By (T : Task_Id; Before : CPU_Time) return CPU_Time is
+    begin
+      return (if Is_Terminated (T) then Before else Clock (T));
+    exception
+      when Tasking_Error => return Before;
+    end;
+
+  protected body Registry is
+    function Index_Of (GB : Budget_Access) return Natural is
+      begin
+        for I in 1 .. Count loop
+          if Set (I) = GB then return I; end if;
+        end loop;
+        return 0;
+      end;
+    procedure Keep (GB : Budget_Access) is
+      begin
+        if Index_Of (GB) /= 0 then return; end if;
+        if Set = null or else Count = Set'Length then
+          declare
+            Grown : constant Budget_List_Access :=
+              new Budget_List (1 .. (if Set = null then 8 else 2 * Set'Length));
+          begin
+            if Set /= null then Grown (1 .. Count) := Set (1 .. Count); end if;
+            Set := Grown;
+          end;
+        end if;
+        Count       := Count + 1;
+        Set (Count) := GB;
+      end;
+    procedure Drop_If_Idle (GB : Budget_Access) is
+      Found : constant Natural := Index_Of (GB);
+      begin
+        if Found /= 0 and then GB.Count = 0 and then GB.Handler = null then
+          Set (Found) := Set (Count);
+          Count := Count - 1;
+        end if;
+      end;
+    function Position (GB : Budget_Access; T : Task_Id) return Natural is
+      begin
+        for I in 1 .. GB.Count loop
+          if GB.Tasks (I).Id = T then return I; end if;
+        end loop;
+        return 0;
+      end;
+    function Grouped (T : Task_Id) return Boolean is
+      begin
+        for I in 1 .. Count loop
+          if Position (Set (I), T) /= 0 then return True; end if;
+        end loop;
+        return False;
+      end;
+    function Member_Of (GB : Budget_Access; T : Task_Id) return Boolean is
+      (Position (GB, T) /= 0);
+    -- The time the members have used since they were last seen comes off
+    -- the budget, which then counts as exhausted at zero.
+    procedure Charge (GB : Budget_Access) is
+      Now : CPU_Time;
+      begin
+        for I in 1 .. GB.Count loop
+          Now := Used_By (GB.Tasks (I).Id, GB.Tasks (I).Seen);
+          GB.Remaining := GB.Remaining - (Now - GB.Tasks (I).Seen);
+          GB.Tasks (I).Seen := Now;
+        end loop;
+        if GB.Remaining < Time_Span_Zero then
+          GB.Remaining := Time_Span_Zero;
+        end if;
+      end;
+    procedure Enter (GB : Budget_Access; T : Task_Id) is
+      begin
+        if Grouped (T) then
+          raise Group_Budget_Error with "the task is already a member of a group";
+        end if;
+        Charge (GB);
+        if GB.Tasks = null or else GB.Count = GB.Tasks'Length then
+          declare
+            Grown : constant Member_List_Access :=
+              new Member_List (1 .. (if GB.Tasks = null then 4 else 2 * GB.Tasks'Length));
+          begin
+            if GB.Tasks /= null then Grown (1 .. GB.Count) := GB.Tasks (1 .. GB.Count); end if;
+            GB.Tasks := Grown;
+          end;
+        end if;
+        GB.Count := GB.Count + 1;
+        GB.Tasks (GB.Count) := (Id => T, Seen => Used_By (T, CPU_Time_First));
+        Keep (GB);
+      end;
+    procedure Leave (GB : Budget_Access; T : Task_Id) is
+      Found : constant Natural := Position (GB, T);
+      begin
+        if Found = 0 then
+          raise Group_Budget_Error with "the task is not a member of the group";
+        end if;
+        Charge (GB);
+        GB.Tasks (Found) := GB.Tasks (GB.Count);
+        GB.Count := GB.Count - 1;
+        Drop_If_Idle (GB);
+      end;
+    procedure Reload (GB : Budget_Access; To : Time_Span; Added : Boolean) is
+      begin
+        Charge (GB);
+        GB.Remaining := (if Added then GB.Remaining + To else To);
+        if GB.Remaining < Time_Span_Zero then
+          GB.Remaining := Time_Span_Zero;
+        end if;
+        GB.Fired := GB.Remaining = Time_Span_Zero;
+      end;
+    procedure Handle (GB : Budget_Access; Handler : Group_Budget_Handler; Start : out Boolean;
+                      Was_Set : out Boolean) is
+      begin
+        Was_Set    := GB.Handler /= null;
+        GB.Handler := Handler;
+        Start      := False;
+        if Handler = null then
+          Drop_If_Idle (GB);
+        else
+          Keep (GB);
+          Start   := not Polling;
+          Polling := True;
+        end if;
+      end;
+    procedure Take_Exhausted (Due : out Budget_Access; Handler : out Group_Budget_Handler) is
+      begin
+        Due     := null;
+        Handler := null;
+        for I in 1 .. Count loop
+          if Set (I).Handler /= null and then not Set (I).Fired then
+            Charge (Set (I));
+            if Set (I).Remaining = Time_Span_Zero then
+              Set (I).Fired := True;
+              Due     := Set (I);
+              Handler := Set (I).Handler;
+              return;
+            end if;
+          end if;
+        end loop;
+      end;
+    procedure Settle (Again : out Boolean) is
+      begin
+        Polling := False;
+        for I in 1 .. Count loop
+          Polling := Polling or else Set (I).Handler /= null;
+        end loop;
+        Again := Polling;
+      end;
+    procedure Forget (GB : Budget_Access) is
+      Found : constant Natural := Index_Of (GB);
+      begin
+        GB.Count   := 0;
+        GB.Handler := null;
+        if Found /= 0 then
+          Set (Found) := Set (Count);
+          Count := Count - 1;
+        end if;
+      end;
+  end Registry;
+
+  protected body Ticker is
+    procedure Poll (Event : in out Timing_Event) is
+      Due     : Budget_Access;
+      Handler : Group_Budget_Handler;
+      Again   : Boolean;
+      begin
+        loop
+          Registry.Take_Exhausted (Due, Handler);
+          exit when Due = null;
+          Handler.all (Group_Budget (Due.all));
+        end loop;
+        Registry.Settle (Again);
+        if Again then
+          Set_Handler (Event, Period, Poll'Access);
+        end if;
+      end;
+  end Ticker;
+
+  procedure Check (T : Task_Id) is
+    begin
+      if T = Null_Task_Id then
+        raise Program_Error with "the task identifier is Null_Task_Id";
+      elsif Is_Terminated (T) then
+        raise Tasking_Error with "the task has terminated";
+      end if;
+    end;
+  function Self (GB : Group_Budget'Class) return Budget_Access is
+    (Budget_Addresses.To_Pointer (GB'Address));
+  procedure Add_Task (GB : in out Group_Budget; T : Task_Id) is
+    begin
+      Check (T);
+      Registry.Enter (Self (GB), T);
+    end;
+  procedure Remove_Task (GB : in out Group_Budget; T : Task_Id) is
+    begin
+      Check (T);
+      Registry.Leave (Self (GB), T);
+    end;
+  function Is_Member (GB : Group_Budget; T : Task_Id) return Boolean is
+    begin
+      Check (T);
+      return Registry.Member_Of (Self (GB), T);
+    end;
+  function Is_A_Group_Member (T : Task_Id) return Boolean is
+    begin
+      Check (T);
+      return Registry.Grouped (T);
+    end;
+  function Members (GB : Group_Budget) return Task_Array is
+    (for I in 1 .. GB.Count => GB.Tasks (I).Id);
+  procedure Replenish (GB : in out Group_Budget; To : Time_Span) is
+    begin
+      if To <= Time_Span_Zero then
+        raise Group_Budget_Error with "a budget is replenished with a positive time";
+      end if;
+      Registry.Reload (Self (GB), To, Added => False);
+    end;
+  procedure Add (GB : in out Group_Budget; Interval : Time_Span) is
+    begin
+      Registry.Reload (Self (GB), Interval, Added => True);
+    end;
+  function Budget_Remaining (GB : Group_Budget) return Time_Span is
+    begin
+      Registry.Charge (Self (GB));
+      return GB.Remaining;
+    end;
+  function Budget_Has_Expired (GB : Group_Budget) return Boolean is
+    (Budget_Remaining (GB) = Time_Span_Zero);
+  procedure Set_Handler (GB : in out Group_Budget; Handler : Group_Budget_Handler) is
+    Start   : Boolean;
+    Was_Set : Boolean;
+    begin
+      Registry.Handle (Self (GB), Handler, Start, Was_Set);
+      if Start then
+        Set_Handler (Tick_Event, Time_Span_Zero, Ticker.Poll'Access);
+      end if;
+    end;
+  function Current_Handler (GB : Group_Budget) return Group_Budget_Handler is (GB.Handler);
+  procedure Cancel_Handler (GB : in out Group_Budget; Cancelled : out Boolean) is
+    Start : Boolean;
+    begin
+      Registry.Handle (Self (GB), null, Start, Cancelled);
+    end;
+  procedure Finalize (GB : in out Group_Budget) is
+    begin
+      Registry.Forget (Self (GB));
+    end;
+end Ada.Execution_Time.Group_Budgets;
+with System;
+with Ada.Real_Time;
+package Ada.Dispatching.Round_Robin is
+  -- The quanta are kept for the priorities the partition dispatches round
+  -- robin, but a task is not preempted when its quantum is used up: those
+  -- priorities are dispatched as FIFO_Within_Priorities.
+  Default_Quantum : constant Ada.Real_Time.Time_Span := Ada.Real_Time.Milliseconds (10);
+  procedure Set_Quantum (Pri : System.Priority; Quantum : Ada.Real_Time.Time_Span);
+  procedure Set_Quantum (Low, High : System.Priority; Quantum : Ada.Real_Time.Time_Span);
+  function Actual_Quantum (Pri : System.Priority) return Ada.Real_Time.Time_Span;
+  function Is_Round_Robin (Pri : System.Priority) return Boolean;
+end Ada.Dispatching.Round_Robin;
+with Interfaces;
+package body Ada.Dispatching.Round_Robin is
+  use type Ada.Real_Time.Time_Span;
+  use type Interfaces.Unsigned_8;
+  Policy : Interfaces.Unsigned_8;
+  pragma Import (Llvm, Policy, "__ada_dispatching_policy");
+  Round_Robin_Within_Priorities : constant := 3;
+  type Quantum_Table is array (System.Priority) of Ada.Real_Time.Time_Span;
+  protected Quanta is
+    procedure Set (Low, High : System.Priority; Quantum : Ada.Real_Time.Time_Span);
+    function Get (Pri : System.Priority) return Ada.Real_Time.Time_Span;
+  private
+    Table : Quantum_Table := (others => Default_Quantum);
+  end Quanta;
+  protected body Quanta is
+    procedure Set (Low, High : System.Priority; Quantum : Ada.Real_Time.Time_Span) is
+      begin
+        Table (Low .. High) := (others => Quantum);
+      end;
+    function Get (Pri : System.Priority) return Ada.Real_Time.Time_Span is (Table (Pri));
+  end Quanta;
+  function Is_Round_Robin (Pri : System.Priority) return Boolean is
+    pragma Unreferenced (Pri);
+    begin
+      return Policy = Round_Robin_Within_Priorities;
+    end;
+  procedure Require (Low, High : System.Priority) is
+    begin
+      for Pri in Low .. High loop
+        if not Is_Round_Robin (Pri) then
+          raise Dispatching_Policy_Error with "the priority is not dispatched round robin";
+        end if;
+      end loop;
+    end;
+  procedure Set_Quantum (Low, High : System.Priority; Quantum : Ada.Real_Time.Time_Span) is
+    begin
+      Require (Low, High);
+      Quanta.Set (Low, High, Quantum);
+    end;
+  procedure Set_Quantum (Pri : System.Priority; Quantum : Ada.Real_Time.Time_Span) is
+    begin
+      Set_Quantum (Pri, Pri, Quantum);
+    end;
+  function Actual_Quantum (Pri : System.Priority) return Ada.Real_Time.Time_Span is
+    begin
+      Require (Pri, Pri);
+      return Quanta.Get (Pri);
+    end;
+end Ada.Dispatching.Round_Robin;
+with Ada.Real_Time;
+with Ada.Task_Identification;
+package Ada.Dispatching.EDF is
+  -- A task's deadlines are kept and reported, but tasks are dispatched by
+  -- priority, as FIFO_Within_Priorities, not by deadline.
+  subtype Deadline is Ada.Real_Time.Time;
+  subtype Relative_Deadline is Ada.Real_Time.Time_Span;
+  Default_Deadline          : constant Deadline          := Ada.Real_Time.Time_Last;
+  Default_Relative_Deadline : constant Relative_Deadline := Ada.Real_Time.Time_Span_Last;
+  procedure Set_Deadline (D : Deadline;
+                          T : Ada.Task_Identification.Task_Id :=
+                                Ada.Task_Identification.Current_Task);
+  function Get_Deadline (T : Ada.Task_Identification.Task_Id :=
+                               Ada.Task_Identification.Current_Task) return Deadline;
+  procedure Set_Relative_Deadline (D : Relative_Deadline;
+                                   T : Ada.Task_Identification.Task_Id :=
+                                         Ada.Task_Identification.Current_Task);
+  function Get_Relative_Deadline (T : Ada.Task_Identification.Task_Id :=
+                                        Ada.Task_Identification.Current_Task)
+    return Relative_Deadline;
+  procedure Delay_Until_And_Set_Deadline (Delay_Until_Time : Ada.Real_Time.Time;
+                                          Deadline_Offset  : Ada.Real_Time.Time_Span);
+  function Get_Last_Release_Time (T : Ada.Task_Identification.Task_Id :=
+                                        Ada.Task_Identification.Current_Task)
+    return Ada.Real_Time.Time;
+end Ada.Dispatching.EDF;
+with Ada.Task_Attributes;
+package body Ada.Dispatching.EDF is
+  use Ada.Task_Identification;
+  use type Ada.Real_Time.Time;
+  type Timing is record
+    Absolute : Deadline;
+    Relative : Relative_Deadline;
+    Release  : Ada.Real_Time.Time;
+  end record;
+  package Timings is new Ada.Task_Attributes
+    (Timing, (Default_Deadline, Default_Relative_Deadline, Ada.Real_Time.Time_First));
+  procedure Check (T : Task_Id) is
+    begin
+      if T = Null_Task_Id then
+        raise Program_Error with "the task identifier is Null_Task_Id";
+      elsif Is_Terminated (T) then
+        raise Tasking_Error with "the task has terminated";
+      end if;
+    end;
+  procedure Set_Deadline (D : Deadline; T : Task_Id := Current_Task) is
+    Now : Timing;
+    begin
+      Check (T);
+      Now          := Timings.Value (T);
+      Now.Absolute := D;
+      Timings.Set_Value (Now, T);
+    end;
+  function Get_Deadline (T : Task_Id := Current_Task) return Deadline is
+    begin
+      Check (T);
+      return Timings.Value (T).Absolute;
+    end;
+  procedure Set_Relative_Deadline (D : Relative_Deadline; T : Task_Id := Current_Task) is
+    Now : Timing;
+    begin
+      Check (T);
+      Now          := Timings.Value (T);
+      Now.Relative := D;
+      Timings.Set_Value (Now, T);
+    end;
+  function Get_Relative_Deadline (T : Task_Id := Current_Task) return Relative_Deadline is
+    begin
+      Check (T);
+      return Timings.Value (T).Relative;
+    end;
+  procedure Delay_Until_And_Set_Deadline (Delay_Until_Time : Ada.Real_Time.Time;
+                                          Deadline_Offset  : Ada.Real_Time.Time_Span) is
+    Now : Timing;
+    begin
+      delay until Delay_Until_Time;
+      Now          := Timings.Value;
+      Now.Absolute := Delay_Until_Time + Deadline_Offset;
+      Now.Release  := Delay_Until_Time;
+      Timings.Set_Value (Now);
+    end;
+  function Get_Last_Release_Time (T : Task_Id := Current_Task) return Ada.Real_Time.Time is
+    begin
+      Check (T);
+      return Timings.Value (T).Release;
+    end;
+end Ada.Dispatching.EDF;
+with Ada.Real_Time;
+package Ada.Synchronous_Task_Control.EDF is
+  procedure Suspend_Until_True_And_Set_Deadline (S  : in out Suspension_Object;
+                                                 TS : Ada.Real_Time.Time_Span);
+end Ada.Synchronous_Task_Control.EDF;
+with Ada.Dispatching.EDF;
+package body Ada.Synchronous_Task_Control.EDF is
+  procedure Suspend_Until_True_And_Set_Deadline (S  : in out Suspension_Object;
+                                                 TS : Ada.Real_Time.Time_Span) is
+    use type Ada.Real_Time.Time;
+    begin
+      Suspend_Until_True (S);
+      Ada.Dispatching.EDF.Set_Deadline (Ada.Real_Time.Clock + TS);
+    end;
+end Ada.Synchronous_Task_Control.EDF;
+with Ada.Real_Time;
+with Ada.Task_Identification;
+package System.Multiprocessors.Dispatching_Domains is
+  -- A domain's processors are given to its tasks' threads where the system
+  -- lets a thread's processors be chosen; elsewhere the domains are kept and
+  -- reported, and the threads run where the system puts them.
+  Dispatching_Domain_Error : exception;
+  type Dispatching_Domain (<>) is limited private;
+  System_Dispatching_Domain : constant Dispatching_Domain;
+  function Create (First : CPU; Last : CPU_Range) return Dispatching_Domain;
+  function Get_First_CPU (Domain : Dispatching_Domain) return CPU;
+  function Get_Last_CPU (Domain : Dispatching_Domain) return CPU_Range;
+  type CPU_Set is array (CPU range <>) of Boolean;
+  function Create (Set : CPU_Set) return Dispatching_Domain;
+  function Get_CPU_Set (Domain : Dispatching_Domain) return CPU_Set;
+  function Get_Dispatching_Domain (T : Ada.Task_Identification.Task_Id :=
+                                         Ada.Task_Identification.Current_Task)
+    return Dispatching_Domain;
+  procedure Assign_Task (Domain : in out Dispatching_Domain;
+                         CPU    : CPU_Range := Not_A_Specific_CPU;
+                         T      : Ada.Task_Identification.Task_Id :=
+                                    Ada.Task_Identification.Current_Task);
+  procedure Set_CPU (CPU : CPU_Range;
+                     T   : Ada.Task_Identification.Task_Id :=
+                             Ada.Task_Identification.Current_Task);
+  function Get_CPU (T : Ada.Task_Identification.Task_Id :=
+                          Ada.Task_Identification.Current_Task) return CPU_Range;
+  procedure Delay_Until_And_Set_CPU (Delay_Until_Time : Ada.Real_Time.Time; CPU : CPU_Range);
+private
+  type Dispatching_Domain is limited record
+    Index : Natural := 0;
+  end record;
+  System_Dispatching_Domain : constant Dispatching_Domain := (Index => 0);
+end System.Multiprocessors.Dispatching_Domains;
+with Ada.Task_Attributes;
+with Interfaces;
+package body System.Multiprocessors.Dispatching_Domains is
+  use Ada.Task_Identification;
+  use type Interfaces.Unsigned_64;
+  CPUs : constant CPU := Number_Of_CPUs;
+  type Owner_Table is array (CPU range 1 .. CPUs) of Natural;
+  type Placement is record
+    Domain   : Natural   := 0;
+    Assigned : Boolean   := False;
+    Chosen   : CPU_Range := Not_A_Specific_CPU;
+  end record;
+  package Placements is new Ada.Task_Attributes (Placement, (others => <>));
+  -- Each processor belongs to one domain, 0 being the system's.
+  protected Domains is
+    procedure Make (Set : CPU_Set; Index : out Natural);
+    function Owner (C : CPU) return Natural;
+  private
+    Owners : Owner_Table := (others => 0);
+    Made   : Natural     := 0;
+  end Domains;
+  protected body Domains is
+    procedure Make (Set : CPU_Set; Index : out Natural) is
+      Any    : Boolean := False;
+      Spared : Boolean := False;
+      begin
+        for C in Set'Range loop
+          if Set (C) and then (C > CPUs or else Owners (C) /= 0) then
+            raise Dispatching_Domain_Error with "a processor is not in the system domain";
+          end if;
+          Any := Any or else Set (C);
+        end loop;
+        if not Any then
+          raise Dispatching_Domain_Error with "the domain has no processor";
+        end if;
+        for C in Owners'Range loop
+          Spared := Spared or else
+            (Owners (C) = 0 and then not (C in Set'Range and then Set (C)));
+        end loop;
+        if not Spared then
+          raise Dispatching_Domain_Error with "the system domain would have no processor";
+        end if;
+        Made  := Made + 1;
+        Index := Made;
+        for C in Set'Range loop
+          if Set (C) then Owners (C) := Made; end if;
+        end loop;
+      end;
+    function Owner (C : CPU) return Natural is (Owners (C));
+  end Domains;
+
+  function Task_Set_CPUs (T : Task_Id; Mask : System.Address; Bytes : Interfaces.Integer_64)
+    return Interfaces.Integer_32;
+  pragma Import (Llvm, Task_Set_CPUs, "__ada_task_set_cpus");
+
+  procedure Check (T : Task_Id) is
+    begin
+      if T = Null_Task_Id then
+        raise Program_Error with "the task identifier is Null_Task_Id";
+      elsif Is_Terminated (T) then
+        raise Tasking_Error with "the task has terminated";
+      end if;
+    end;
+  function In_Domain (Index : Natural; C : CPU_Range) return Boolean is
+    (C in 1 .. CPUs and then Domains.Owner (C) = Index);
+  -- Give the thread of T the processor C, or every processor of its domain.
+  procedure Place (T : Task_Id; Index : Natural; C : CPU_Range) is
+    use type Interfaces.Integer_32;
+    Words : constant Positive := (Natural (CPUs) + 63) / 64;
+    Mask  : array (1 .. Words) of Interfaces.Unsigned_64 := (others => 0);
+    procedure Include (P : CPU) is
+      begin
+        Mask (Natural (P - 1) / 64 + 1) :=
+          Mask (Natural (P - 1) / 64 + 1) or Interfaces.Shift_Left (Interfaces.Unsigned_64'(1), Natural (P - 1) mod 64);
+      end;
+    begin
+      if C /= Not_A_Specific_CPU then
+        Include (C);
+      else
+        for P in 1 .. CPUs loop
+          if Domains.Owner (P) = Index then Include (P); end if;
+        end loop;
+      end if;
+      if Task_Set_CPUs (T, Mask'Address, Interfaces.Integer_64 (Words * 8)) = 2 then
+        raise Dispatching_Domain_Error with "the system refused the task's processors";
+      end if;
+    end;
+
+  function Create (Set : CPU_Set) return Dispatching_Domain is
+    Index : Natural;
+    begin
+      Domains.Make (Set, Index);
+      return (Index => Index);
+    end;
+  function Create (First : CPU; Last : CPU_Range) return Dispatching_Domain is
+    begin
+      if Last < First then
+        raise Dispatching_Domain_Error with "the domain has no processor";
+      end if;
+      return Create (CPU_Set'(First .. Last => True));
+    end;
+  function Get_CPU_Set (Domain : Dispatching_Domain) return CPU_Set is
+    (for C in 1 .. CPUs => Domains.Owner (C) = Domain.Index);
+  function Get_First_CPU (Domain : Dispatching_Domain) return CPU is
+    begin
+      for C in 1 .. CPUs loop
+        if Domains.Owner (C) = Domain.Index then return C; end if;
+      end loop;
+      raise Dispatching_Domain_Error with "the domain has no processor";
+    end;
+  function Get_Last_CPU (Domain : Dispatching_Domain) return CPU_Range is
+    begin
+      for C in reverse 1 .. CPUs loop
+        if Domains.Owner (C) = Domain.Index then return C; end if;
+      end loop;
+      return Not_A_Specific_CPU;
+    end;
+  function Get_Dispatching_Domain (T : Task_Id := Current_Task) return Dispatching_Domain is
+    begin
+      Check (T);
+      return (Index => Placements.Value (T).Domain);
+    end;
+  procedure Assign_Task (Domain : in out Dispatching_Domain;
+                         CPU    : CPU_Range := Not_A_Specific_CPU;
+                         T      : Task_Id := Current_Task) is
+    Now : Placement;
+    begin
+      Check (T);
+      Now := Placements.Value (T);
+      if Now.Assigned or else (Now.Domain /= 0 and then Now.Domain /= Domain.Index) then
+        raise Dispatching_Domain_Error with "the task is already assigned to a domain";
+      elsif CPU /= Not_A_Specific_CPU and then not In_Domain (Domain.Index, CPU) then
+        raise Dispatching_Domain_Error with "the processor is not in the domain";
+      end if;
+      Place (T, Domain.Index, CPU);
+      Placements.Set_Value ((Domain => Domain.Index, Assigned => Domain.Index /= 0,
+                             Chosen => CPU), T);
+    end;
+  procedure Set_CPU (CPU : CPU_Range; T : Task_Id := Current_Task) is
+    Now : Placement;
+    begin
+      Check (T);
+      Now := Placements.Value (T);
+      if CPU /= Not_A_Specific_CPU and then not In_Domain (Now.Domain, CPU) then
+        raise Dispatching_Domain_Error with "the processor is not in the task's domain";
+      end if;
+      Place (T, Now.Domain, CPU);
+      Now.Chosen := CPU;
+      Placements.Set_Value (Now, T);
+    end;
+  function Get_CPU (T : Task_Id := Current_Task) return CPU_Range is
+    begin
+      Check (T);
+      return Placements.Value (T).Chosen;
+    end;
+  procedure Delay_Until_And_Set_CPU (Delay_Until_Time : Ada.Real_Time.Time; CPU : CPU_Range) is
+    begin
+      delay until Delay_Until_Time;
+      Set_CPU (CPU);
+    end;
+end System.Multiprocessors.Dispatching_Domains;

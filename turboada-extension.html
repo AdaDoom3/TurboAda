@@ -5680,8 +5680,9 @@ const Library_Texts =
   Rows_Of ('RUNTIME_LIBRARY_LIST')
     .map (({ Arguments }) => Library_Text (Defined_Text (Arguments[1][0])));
 
+// A private child is no unit a program may name, so it is not listed.
 const Library_Unit =
-  /^(?:private\s+)?(?:generic\s+)?(?:package|procedure|function)\s+(?!body\b)([A-Za-z][\w.]*)/gm;
+  /^(?!private\s)(?:generic\s+)?(?:package|procedure|function)\s+(?!body\b)([A-Za-z][\w.]*)/gm;
 
 const Library_Renaming =
   /^(?:generic\s+)?package\s+([A-Za-z][\w.]*)\s+renames\s+([A-Za-z][\w.]*)\s*;/gm;

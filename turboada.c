@@ -4065,6 +4065,7 @@ Overriding_Indicator Stated_Overriding_Indicator (const Node *declaration) {
 }
 
 Attribute_Kind Attribute_Kind_From_Name (Slice designator) {
+  if (Slices_Match (designator, S ("UNRESTRICTED_ACCESS"))) return ATTRIBUTE_UNCHECKED_ACCESS;
   for (int kind = ATTRIBUTE_UNKNOWN + 1; kind < ATTRIBUTE_KIND_COUNT; kind++)
     if (Slices_Match (designator, Attribute_Properties_Table[kind].designator))
       return (Attribute_Kind) kind;
@@ -4099,6 +4100,12 @@ Aspect_Kind Aspect_Kind_From_Name (Slice designator) {
       return (Aspect_Kind) kind;
   const Aspect_Alias *alias = Aspect_Alias_Named (designator);
   return alias ? alias->stands_for : ASPECT_NONE;
+}
+
+bool Aspect_Is_For_Verification (Slice designator) {
+  for (u32 i = 0; i < Count_Of (Verification_Aspect_Table); i++)
+    if (Slices_Match (designator, Verification_Aspect_Table[i])) return true;
+  return false;
 }
 
 const Aspect_Alias *Aspect_Alias_Named (Slice designator) {
@@ -5355,6 +5362,7 @@ Node *Make_Value_Sequence_Reduction (Node *attribute) {
                                                 : &step->attribute.arguments;
   node->reduction.iteration.kind   = iterated->association.iteration.kind;
   node->reduction.iteration.scheme = scheme;
+  node->reduction.iteration.filter = iterated->association.iteration.filter;
   arguments->items[1]              = iterated->association.expression;
   return node;
 }
@@ -6532,6 +6540,7 @@ Node_List Parse_Aspect_Specifications (Parser *parser) {
     Node_List_Push (&item->association.choices, mark);
     if (Parser_Match (parser, TK_ARROW))
       item->association.expression = Parse_Expression (parser);
+    if (kind == ASPECT_NONE and Aspect_Is_For_Verification (mark->string_value.text)) continue;
     Node_List_Push (&aspects, item);
   } while (Parser_Match (parser, TK_COMMA));
   return aspects;
@@ -6819,6 +6828,14 @@ Node *Parse_Loop_Statement (Parser *parser, Slice name) {
   }
   Parser_Expect (parser, TK_LOOP);
   Parse_Statement_Sequence (parser, &node->loop_statement.statements);
+  Node *filter = node->loop_statement.iteration.filter;
+  if (filter) {
+    Node *guard = Statement_Under_Filter (filter, &node->loop_statement.statements,
+                                          filter->location);
+    node->loop_statement.statements       = (Node_List){ 0 };
+    node->loop_statement.iteration.filter = NULL;
+    Node_List_Push (&node->loop_statement.statements, guard);
+  }
   Parser_Expect (parser, TK_END);
   Parser_Expect (parser, TK_LOOP);
   Parser_Check_End_Name (parser, name, END_NAME_IS_REQUIRED);
@@ -7084,6 +7101,18 @@ void Parse_For_Iteration_Scheme (Parser *parser, Node *construct, Node_List *cho
     else         scheme->binary.right = Parse_Range (parser);
   }
   iteration->scheme = scheme;
+  if (Parser_At (parser, TK_WHEN)) {
+    Extension_Is_Enabled (Get_Location (parser), "an iterator filter");
+    Parser_Advance (parser);
+    iteration->filter = Parse_Expression (parser);
+  }
+}
+
+Node *Statement_Under_Filter (Node *filter, Node_List *statements, Location at) {
+  Node *guard = Node_New (NK_IF, at);
+  guard->if_statement.condition       = filter;
+  guard->if_statement.then_statements = *statements;
+  return guard;
 }
 
 void Stamp_Pragma_Regions (Node_List *items, Location region_end, bool in_package_specification) {
@@ -7106,6 +7135,7 @@ bool Parse_Body_Trailer (Parser *parser, Node *node, bool *is_separate, Node_Lis
       Separate_Stub_Count++;
       Node_List  stub_aspects = Parse_Aspect_Specifications (parser);
       Node_List *aspects      = Own_Aspects_Of (node);
+      if (node->kind == NK_PACKAGE_BODY) Refuse_Package_Body_Aspects (&stub_aspects);
       for (u32 i = 0; aspects and i < stub_aspects.count; i++)
         Node_List_Push (aspects, stub_aspects.items[i]);
       return true;
@@ -7684,10 +7714,16 @@ Node *Parse_Generic_Instantiation (Parser *parser, Location location, Token_Kind
 Node *Parse_Expression_Function_Return (Parser *parser, Node *node) {
   Location location = Get_Location (parser);
   Extension_Is_Enabled (location, "an expression function");
-  Parser_Expect (parser, TK_LPAREN);
-  Node *expression = Parse_Aggregate_Or_Operand_In_Parentheses (parser, location);
-  node->subprogram_body.end_location = Get_Location (parser);
-  Parser_Expect (parser, TK_RPAREN);
+  Node *expression = NULL;
+  if (Parser_At (parser, TK_LBRACKET)) {
+    expression = Parse_Bracketed_Aggregate (parser);
+    node->subprogram_body.end_location = (parser->token - 1)->location;
+  } else {
+    Parser_Expect (parser, TK_LPAREN);
+    expression = Parse_Aggregate_Or_Operand_In_Parentheses (parser, location);
+    node->subprogram_body.end_location = Get_Location (parser);
+    Parser_Expect (parser, TK_RPAREN);
+  }
   Node *return_statement = Node_New (NK_RETURN, expression->location);
   return_statement->return_statement.expression = expression;
   return return_statement;
@@ -7703,7 +7739,9 @@ Node *Parse_Null_Procedure_Statement (Parser *parser, Node *node) {
 bool Parse_Basic_Declaration_Trailer (Parser *parser, Node *node) {
   bool is_function = node->kind == NK_FUNCTION_BODY;
   if (not Parser_At (parser, TK_IS)
-      or not Parser_Peek_At (parser, is_function ? TK_LPAREN : TK_NULL))
+      or not (is_function ? Parser_Peek_At (parser, TK_LPAREN)
+                              or Parser_Peek_At (parser, TK_LBRACKET)
+                          : Parser_Peek_At (parser, TK_NULL)))
     return false;
   Parser_Advance (parser);
   Node_List_Push (&node->subprogram_body.statements,
@@ -7773,10 +7811,20 @@ Node *Parse_Package_Specification (Parser *parser, Location location, Slice name
   return node;
 }
 
+void Refuse_Package_Body_Aspects (const Node_List *aspects) {
+  for (u32 i = 0; i < aspects->count; i++) {
+    Slice spelling = aspects->items[i]->association.choices.items[0]->string_value.text;
+    Reject (aspects->items[i], "'%.*s' does not name an aspect of a package body",
+            (int) spelling.length, spelling.data);
+  }
+}
+
 Node *Parse_Package_Body (Parser *parser) {
   Location at   = Get_Location (parser);
   Node    *node = Node_New (NK_PACKAGE_BODY, at);
   node->package_body.name = Parse_Child_Unit_Prefix (parser, at, Parse_Identifier (parser));
+  Node_List aspects = Parse_Aspect_Specifications (parser);
+  Refuse_Package_Body_Aspects (&aspects);
   if (not Parse_Body_Trailer (parser, node, &node->package_body.subunit.is_separate,
                               &node->package_body.declarations, &node->package_body.statements,
                               &node->package_body.handlers, &node->package_body.end_location, true))
@@ -8704,6 +8752,8 @@ Compilation_Unit_Outline Skim_Compilation_Unit (Skimmer *skimmer) {
         shared = shared or (header != TK_EOF and not regions.count);
         break;
       case TK_IS:
+        if (next == TK_IDENTIFIER and Slices_Match (skimmer->text, S ("abstract")))
+          next = TK_ABSTRACT;
         if (header != TK_EOF and not regions.count and leading == header) {
           completed = next != TK_NEW;
           shared    = shared or next == TK_NEW;
@@ -8769,7 +8819,8 @@ bool Skim_Opens_A_Region (Token_Kind leading, Token_Kind after_is) {
     case TK_PACKAGE: case TK_PROCEDURE: case TK_FUNCTION: case TK_TASK: case TK_PROTECTED:
                                                                           case TK_ENTRY:
       return after_is != TK_NEW and after_is != TK_SEPARATE and after_is != TK_NULL
-             and after_is != TK_LPAREN and after_is != TK_LBRACKET and after_is != TK_BOX;
+             and after_is != TK_ABSTRACT and after_is != TK_LPAREN and after_is != TK_LBRACKET
+             and after_is != TK_BOX;
     default:
       return false;
   }
@@ -9207,10 +9258,17 @@ bool Declared_In_Sight_Of_Other_Units (const Symbol *declared) {
   return true;
 }
 
+bool Declared_In_A_Runtime_Library_Unit (const Symbol *declared) {
+  const Symbol *unit = Library_Unit_Holding ((Symbol *) declared);
+  return unit and unit->location.file
+         and Runtime_Library_Named (File_Name (unit->location.file)) != NULL;
+}
+
 bool Other_Modules_See (const Type *type) {
   Symbol *declared = type->defining_symbol;
   return Declared_In_Sight_Of_Other_Units (declared)
-         and (Output_Of_This_Compilation == COMPILE_OUTPUT_KEPT
+         and ((Output_Of_This_Compilation == COMPILE_OUTPUT_KEPT
+               and not Declared_In_A_Runtime_Library_Unit (declared))
               or Precompiled_Code_Exists (Unit_Full_Name (Library_Unit_Holding (declared)))
               or Precompiled_Code_Carries_The_Tag (Expanded_Type_Name ((Type *) type)));
 }
@@ -11898,8 +11956,30 @@ bool Type_Has_Shared_Part (Type *type, Shared_Access_Kind at_least) {
                                                      .context = &at_least }) != NULL;
 }
 
+bool Target_Has_Pointer_Pair_Atomics (void) {
+  u32 pair = 2 * Target_Pointer_Bits ();
+  if (pair <= Target.architecture->atomic_bits) return true;
+  return pair == 128 and (Target.architecture == &Target_Architectures[TARGET_ARCHITECTURE_X86_64]
+                          or Target.architecture
+                             == &Target_Architectures[TARGET_ARCHITECTURE_ARM64]);
+}
+
+bool Type_Is_An_Atomic_Pointer_Pair (Type *type) {
+  Type *view = Get_Underlying (type);
+  return view and Is_Access_To_Subprogram (view)
+         and To_Representation (view).type.kind == LL_FAT_PTR
+         and Static_Size_Or (view, 0) == 2 * Target_Pointer_Bytes ()
+         and Target_Has_Pointer_Pair_Atomics ();
+}
+
+bool Representation_Is_An_Atomic_Pair (Shared_Access_Kind shared, Representation representation) {
+  return shared == SHARED_ACCESS_ATOMIC and representation.type.kind == LL_FAT_PTR
+         and Target_Has_Pointer_Pair_Atomics ();
+}
+
 bool Type_Admits_Indivisible_Access (Type *type) {
   Type *view = Get_Underlying (type);
+  if (Type_Is_An_Atomic_Pointer_Pair (view)) return true;
   if (not Size_Is_Indivisible (Static_Size_Or (view, 0))) return false;
   return Is_Composite (view) or Llvm_Is_Indivisible (To_Representation (view).type);
 }
@@ -11916,7 +11996,9 @@ bool Type_Has_Protected_Part (Type *type) {
 
 u64 Atomic_Access_Alignment (Type *type, Shared_Access_Kind shared) {
   u64 bytes = Static_Size_Or (type, 0);
-  return shared == SHARED_ACCESS_ATOMIC and Size_Is_Indivisible (bytes) ? bytes : 1;
+  return shared == SHARED_ACCESS_ATOMIC and (Size_Is_Indivisible (bytes)
+                                             or Type_Is_An_Atomic_Pointer_Pair (type))
+         ? bytes : 1;
 }
 
 u64 Part_Required_Alignment (Type *type, Shared_Access_Kind shared) {
@@ -12956,9 +13038,38 @@ void Mark_Package_Level_Objects (Node_List *declarations) {
     for (u32 j = 0; j < declaration->object_declaration.names.count; j++) {
       Node *name_node = declaration->object_declaration.names.items[j];
       if (name_node and name_node->symbol)
-        name_node->symbol->is_package_level = true;
+        Mark_Object_Package_Level (name_node->symbol);
     }
   }
+}
+
+void Mark_Object_Package_Level (Symbol *object) {
+  object->is_package_level = true;
+  Symbol *slots[] = { Renaming_Field (object, address_slot),
+                      Renaming_Field (object, element_start_slot), object->address_cell };
+  for (u32 i = 0; i < sizeof slots / sizeof *slots; i++)
+    if (slots[i] and slots[i] != object) slots[i]->is_package_level = true;
+}
+
+bool Aliased_In_Formal_Is_By_Reference (Parameter_Mode_Kind mode, bool is_aliased, Type *type) {
+  return mode == MODE_IN and is_aliased and type
+         and (Has_Scalar_Representation (type) or Is_Access (type));
+}
+
+bool Formal_Is_By_Reference (const Parameter_Info *formal) {
+  return formal and (Parameter_Is_By_Reference (formal->mode)
+                     or Aliased_In_Formal_Is_By_Reference (formal->mode, formal->is_aliased,
+                                                           formal->parameter_type));
+}
+
+bool Formal_Symbol_Is_Aliased_In_By_Reference (Symbol *parameter) {
+  if (not parameter or not parameter->is_aliased or Get_Parameter_Mode (parameter) != MODE_IN)
+    return false;
+  Symbol *owner = parameter->parent;
+  for (u32 i = 0; owner and owner->parameters and i < owner->parameter_count; i++)
+    if (owner->parameters[i].parameter_symbol == parameter)
+      return Formal_Is_By_Reference (&owner->parameters[i]);
+  return false;
 }
 
 bool Parameter_Passed_By_Reference (Parameter_Mode_Kind mode, Type *type) {
@@ -13262,7 +13373,8 @@ bool Hidden_By_The_Visibility_Cutoff (Symbol *symbol, Scope *scope) {
          (not Semantics->cutoff_applies_to_scope or
           scope == Semantics->cutoff_applies_to_scope) and
          symbol->creation_sequence > Semantics->visibility_cutoff and
-         not Scope_Encloses (Semantics->cutoff_exempt_scope, scope);
+         not Scope_Encloses (Semantics->cutoff_exempt_scope, scope) and
+         not Is_Child_Library_Unit (symbol);
 }
 
 bool Hidden_By_A_Missing_With_Clause (Symbol *symbol, Scope *scope) {
@@ -16715,7 +16827,8 @@ Region Region_Of_Type_Declaration (Type *type) {
 
 bool Parameter_View_Is_The_Actuals (Symbol *symbol) {
   return symbol and symbol->kind == SYMBOL_PARAMETER
-         and Parameter_Passed_By_Reference (Get_Parameter_Mode (symbol), symbol->type);
+         and (Parameter_Passed_By_Reference (Get_Parameter_Mode (symbol), symbol->type)
+              or Formal_Symbol_Is_Aliased_In_By_Reference (symbol));
 }
 
 bool Names_A_Discriminant_Of_The_Current_Instance (const Symbol *symbol) {
@@ -25106,6 +25219,10 @@ Type *Resolve_Attribute (Node *node) {
     return Resolve_Partition_Id_Attribute (node);
   if (node->attribute.kind == ATTRIBUTE_VERSION or node->attribute.kind == ATTRIBUTE_BODY_VERSION)
     return Resolve_Version_Attribute (node);
+  if (node->attribute.kind == ATTRIBUTE_TO_ADDRESS)
+    return Resolve_To_Address_Attribute (node);
+  if (node->attribute.kind == ATTRIBUTE_ADDRESS_SIZE)
+    return Resolve_Address_Size_Attribute (node);
   if (Is_Stream_Attribute (node->attribute.kind)) {
     Reject (node,
             "'%.*s is a procedure; it is called by a statement of its own and yields no value",
@@ -26716,6 +26833,11 @@ bool Reuse_Settled_Interpretation (Node *node) {
   return true;
 }
 
+void Resolve_Iteration_Filter (Node *construct) {
+  Iteration *iteration = Get_Iteration (construct);
+  if (iteration and iteration->filter) Resolve_Condition (iteration->filter);
+}
+
 Type *Resolve_Quantified_Expression (Node *node) {
   if (Reuse_Settled_Interpretation (node)) return node->type;
   Type                   *type      = Is_Boolean (node->type) ? Get_Base (node->type)
@@ -26728,6 +26850,7 @@ Type *Resolve_Quantified_Expression (Node *node) {
   Enter_Statement_Scope (node, NULL);
   Seed_Context (predicate, type);
   rule->resolve (node);
+  Resolve_Iteration_Filter (node);
   Resolve_Boolean_Expression (predicate, false);
   Symbol_Manager_Pop_Scope ();
 
@@ -26758,6 +26881,7 @@ Type *Resolve_Reduction_Expression (Node *node) {
   Resolve_Expression (initial);
   Enter_Statement_Scope (node, NULL);
   rule->resolve (node);
+  Resolve_Iteration_Filter (node);
   if (not type) type = Reduction_Type_Without_Context (node);
   Require_One_Interpretation (initial, type, errors_before);
   if (type and initial->type and not Type_Covers_Strict (type, initial->type)) {
@@ -27008,6 +27132,7 @@ void Resolve_Iterated_Association (Node *item, Type *aggregate_type) {
     parameter->is_loop_parameter = true;
     Symbol_Add (parameter);
   }
+  Resolve_Iteration_Filter (item);
   Resolve_Expression (item->association.expression);
   Symbol_Manager_Pop_Scope ();
 }
@@ -29802,6 +29927,11 @@ const char *Why_Not_An_Aliased_View (Node *name) {
   }
 }
 
+bool Attribute_Is_Unrestricted (const Node *node) {
+  return node and node->kind == NK_ATTRIBUTE and node->attribute.kind == ATTRIBUTE_UNCHECKED_ACCESS
+         and Slices_Match (node->attribute.name, S ("UNRESTRICTED_ACCESS"));
+}
+
 Type *Resolve_Object_Access_Attribute (Node *node, Type *access_type) {
   Node  *prefix = node->attribute.prefix;
   Slice  name   = node->attribute.name;
@@ -29825,13 +29955,22 @@ Type *Resolve_Object_Access_Attribute (Node *node, Type *access_type) {
   Take_Current_Protected_Instance (prefix);
   Mark_Name_As_Escaping_Assignment_Analysis (prefix);
 
-  const char *not_aliased = Why_Not_An_Aliased_View (prefix);
+  bool        unrestricted = Attribute_Is_Unrestricted (node);
+  const char *not_aliased  = unrestricted ? NULL : Why_Not_An_Aliased_View (prefix);
+  if (unrestricted and not Extension_Is_Enabled (node->location, "'Unrestricted_Access")) {
+    node->type = NULL;
+    return NULL;
+  }
   if (not_aliased) {
     Reject (node, "the prefix of '%.*s must denote an aliased view of an object; %s",
             (int) name.length, name.data, not_aliased);
     return node->type;
   }
-  switch (Classify_Designation_Refusal (access_type, Designated_View_Of_Name (prefix))) {
+  Designation_Refusal_Kind refusal = Classify_Designation_Refusal (
+    access_type, Designated_View_Of_Name (prefix));
+  if (unrestricted and refusal == DESIGNATION_REFUSED_CONSTANT_VIEW_KIND)
+    refusal = DESIGNATION_ACCEPTED;
+  switch (refusal) {
     case DESIGNATION_ACCEPTED:
     case DESIGNATION_REFUSAL_COUNT:
       break;
@@ -32235,6 +32374,14 @@ Node *Container_Iterated_Loop (Node *item, Node *body, Location at) {
     scheme->binary.right = item->association.choices.items[0];
   }
   Node_List_Push (&loop->loop_statement.statements, body);
+  Node *filter = loop->loop_statement.iteration.filter;
+  if (filter) {
+    Node *guard = Statement_Under_Filter (filter, &loop->loop_statement.statements,
+                                          filter->location);
+    loop->loop_statement.statements       = (Node_List){ 0 };
+    loop->loop_statement.iteration.filter = NULL;
+    Node_List_Push (&loop->loop_statement.statements, guard);
+  }
   return loop;
 }
 
@@ -35510,6 +35657,18 @@ bool Aspect_Item_Names_A_Subprogram (const Node *declaration, const Node *item) 
   return false;
 }
 
+bool Aspect_May_Be_Given_On_A_Formal_Type (Aspect_Kind kind, u32 classes) {
+  if (not (classes & ASPECT_BEARER_GENERIC_FORMAL) or not (classes & ASPECT_ON_TYPE)) return false;
+  switch (kind) {
+    case ASPECT_ATOMIC: case ASPECT_VOLATILE: case ASPECT_INDEPENDENT:
+    case ASPECT_ATOMIC_COMPONENTS: case ASPECT_VOLATILE_COMPONENTS:
+    case ASPECT_INDEPENDENT_COMPONENTS:
+      return true;
+    default:
+      return false;
+  }
+}
+
 Admitted_Aspects Admit_Aspect (Admitted_Aspects admitted, Node *item, const Aspect_Bearer *bearer) {
   Node                    *mark       = item->association.choices.items[0];
   Node                    *definition = item->association.expression;
@@ -35532,7 +35691,8 @@ Admitted_Aspects Admit_Aspect (Admitted_Aspects admitted, Node *item, const Aspe
                                      meant.data);
   if (row->definer == ASPECT_LANGUAGE_DEFINED and
       (bearer->classes &
-       (ASPECT_BEARER_RENAMES | ASPECT_BEARER_GENERIC_FORMAL))) {
+       (ASPECT_BEARER_RENAMES | ASPECT_BEARER_GENERIC_FORMAL)) and
+      not Aspect_May_Be_Given_On_A_Formal_Type (kind, bearer->classes)) {
     Reject (mark, "no language-defined aspect may be specified on %s",
             bearer->classes & ASPECT_BEARER_RENAMES ? "a renaming declaration"
                                                     : "a generic formal parameter declaration");
@@ -36517,6 +36677,14 @@ void Elaborate_Package_Specification (Symbol *package, Node *specification,
                                       Package_Elaboration how) {
   Package_Part saved_part    = Semantics->package_part;
   int          errors_before = Error_Count;
+  Node        *compilation   = Semantics->compilation_unit;
+  if (package and compilation and compilation->kind == NK_COMPILATION_UNIT
+      and compilation->compilation_unit.unit == specification
+      and compilation->compilation_unit.parent_unit
+      and not compilation->compilation_unit.separate_parent
+      and Unit_Field (package, child_kind) == CHILD_UNIT_NONE)
+    Unit_Of (package)->child_kind = compilation->compilation_unit.is_private_child
+                                    ? CHILD_UNIT_PRIVATE : CHILD_UNIT_PUBLIC;
   Resolve_Package_Part (specification, true);
   if (package and how.export_between_parts) {
     Populate_Package_Exports (package, specification);
@@ -40322,7 +40490,8 @@ void Resolve_Pragma_Thread_Local_Storage (Node *node) {
     Reject (named ? named : node,
             "pragma Thread_Local_Storage must name a variable of a static size whose type needs no "
             "finalization and holds no task, declared once for the whole program "
-            "(in a package or in the main subprogram's own declarations) with no initial value, "
+            "(in a package or in the main subprogram's own declarations) "
+            "with no initial value or a static one, "
             "no address clause and no import or export");
     return;
   }
@@ -40379,7 +40548,9 @@ bool Thread_Local_Storage_Admits (Symbol *entity) {
          and Measure_Object_Bytes (type) > 0 and not Needs_Finalization (type)
          and not Is_Task (type) and not Has_Task_Component (type) and not entity->is_imported
          and not entity->is_exported and not entity->address_clause and made
-         and made->kind == NK_OBJECT_DECLARATION and not made->object_declaration.initial
+         and made->kind == NK_OBJECT_DECLARATION
+         and (not made->object_declaration.initial
+              or Static_Image_Of (type, made->object_declaration.initial))
          and not made->object_declaration.is_rename and Object_Lives_Once_Per_Program (entity);
 }
 
@@ -44181,6 +44352,66 @@ u32 Version_Of_Unit_Named (Slice name, Compilation_Unit_Shape shape, u32 depth) 
                + Version_Of_Unit_Named (name, COMPILATION_UNIT_IS_A_DECLARATION, depth + 1)) | 1;
   Key_Map_Put (&Unit_Versions, (uintptr_t) unit, version);
   return version;
+}
+
+bool Prefix_Names_The_Predefined_Package (Node *attribute, const char *package) {
+  Node   *prefix  = attribute->attribute.prefix;
+  Resolve_Name (prefix, NAME_AS_ENTITY);
+  Symbol *denoted = prefix->symbol ? Unalias (prefix->symbol) : NULL;
+  if (denoted and denoted->kind == SYMBOL_PACKAGE
+      and Slices_Match (denoted->name, Slice_Of_Text (package))
+      and (not denoted->parent or denoted->parent->kind != SYMBOL_PACKAGE
+           or Slices_Match (denoted->parent->name, S ("STANDARD"))))
+    return true;
+  Reject (attribute, "the prefix of '%.*s is the package %s",
+          (int) attribute->attribute.name.length, attribute->attribute.name.data, package);
+  return false;
+}
+
+Type *Resolve_Address_Size_Attribute (Node *attribute) {
+  if (not Extension_Is_Enabled (attribute->location, "'Address_Size")
+      or not Prefix_Names_The_Predefined_Package (attribute, "STANDARD")) {
+    attribute->type = NULL;
+    return NULL;
+  }
+  Node_Become (attribute, Integer_Literal_Node (Target_Pointer_Bits (), attribute->location));
+  attribute->type = Semantics->type_universal_integer;
+  return attribute->type;
+}
+
+Type *Resolve_To_Address_Attribute (Node *attribute) {
+  if (not Extension_Is_Enabled (attribute->location, "'To_Address")
+      or not Prefix_Names_The_Predefined_Package (attribute, "SYSTEM")) {
+    attribute->type = NULL;
+    return NULL;
+  }
+  if (attribute->attribute.arguments.count != 1) {
+    Reject (attribute, "'To_Address takes one argument, an integer");
+    attribute->type = NULL;
+    return NULL;
+  }
+  Node *operand = Get_Attribute_Operand (attribute, 0);
+  Seed_Context (operand, NULL);
+  Type *given = Resolve_Expression (operand);
+  if (not given or not Is_Integer_Like (given)) {
+    Reject (operand, "the argument of 'To_Address is an integer");
+    attribute->type = NULL;
+    return NULL;
+  }
+  Static_Value value = Static_Value_Of (operand);
+  if (value.kind == STATIC_VALUE_INTEGER) {
+    u32  bits = Target_Pointer_Bits ();
+    i128 span = (i128) 1 << bits;
+    if (value.integer < -(span / 2) or value.integer >= span) {
+      Reject (operand, "the argument of 'To_Address is outside the addresses of this target");
+      attribute->type = NULL;
+      return NULL;
+    }
+    i128 address = value.integer >= span / 2 ? value.integer - span : value.integer;
+    Node_Become (attribute, Integer_Literal_Node (address, attribute->location));
+  }
+  attribute->type = Semantics->type_address;
+  return attribute->type;
 }
 
 Type *Resolve_Version_Attribute (Node *attribute) {
@@ -48618,12 +48849,22 @@ const Restricted_Name_Entity *Find_Restriction (Restricted_Name_Rule rule, Type 
                                     : &Restricted_Names.items[search.found];
 }
 
+bool Restriction_Holds_At (const Restricted_Name_Entity *entry, Location where) {
+  if (entry->full_declaration.line == UINT32_MAX)
+    return where.file != entry->restricted_from.file
+           or not Location_Precedes (where, entry->restricted_from);
+  if (where.file == entry->full_declaration.file)
+    return Location_Precedes (where, entry->full_declaration)
+           and (where.file != entry->restricted_from.file
+                or not Location_Precedes (where, entry->restricted_from));
+  return where.file == entry->restricted_from.file
+         and not Location_Precedes (where, entry->restricted_from);
+}
+
 void Earliest_Restriction (Restriction_Search *search, const void *identity) {
   For_Each_Keyed (&Restricted_Names.by_identity, (uintptr_t) identity, i) {
     const Restricted_Name_Entity *entry = &Restricted_Names.items[i];
-    if (entry->rule == search->rule and
-        Location_Precedes (search->where, entry->full_declaration) and
-        not Location_Precedes (search->where, entry->restricted_from)) {
+    if (entry->rule == search->rule and Restriction_Holds_At (entry, search->where)) {
       search->found = i < search->found ? i : search->found;
       return;
     }
@@ -48646,7 +48887,7 @@ bool Names_A_Constant_Still_Deferred (const Node *name) {
   For_Each_Keyed (&Restricted_Names.by_identity, (uintptr_t) Unalias (name->symbol), i) {
     const Restricted_Name_Entity *entry = &Restricted_Names.items[i];
     if (entry->rule == RESTRICTED_NAME_DEFERRED_CONSTANT and
-        Location_Precedes (name->location, entry->full_declaration))
+        Restriction_Holds_At (entry, name->location))
       return true;
   }
   return false;
@@ -50120,6 +50361,11 @@ bool Search_Own_Name (Node *node, const Own_Name_Search *search) {
                     and node->symbol and Unalias (node->symbol) == search->declared);
   if (found and search->extent == HIDING_ONLY_BY_SELECTION
       and not search->within_a_selector and node->kind != NK_SELECTED)
+    found = false;
+  if (found and Language_Extensions
+      and node->kind == NK_SELECTED and node->symbol and not search->declared
+      and search->designator.operator_token == TK_EOF
+      and not Is_Overloadable (Unalias (node->symbol)))
     found = false;
   if (found and search->construct)
     Reject (node,
@@ -53828,7 +54074,8 @@ void Check_Legality_Of_Node (Node *node, Name_Position_Kind position,
       case NK_ATTRIBUTE:
         Enforce_Named_Restriction (RESTRICTION_NO_USE_OF_ATTRIBUTE, node->attribute.name,
                                    node->location, "the attribute");
-        if (Attribute_Is_The_Implementations_Own[node->attribute.kind])
+        if (Attribute_Is_The_Implementations_Own[node->attribute.kind]
+            or Attribute_Is_Unrestricted (node))
           Enforce_Restriction (RESTRICTION_NO_IMPLEMENTATION_ATTRIBUTES, node->location,
                                "attribute %.*s, which this implementation defines",
                                (int) node->attribute.name.length, node->attribute.name.data);
@@ -56978,7 +57225,7 @@ u32 Digest_Profile (Symbol *symbol) {
 
 bool Subprogram_Can_Be_Named_By_Another_Compilation (const Symbol *symbol) {
   if (Is_Protected_Entry (symbol))
-    return Symbol_Names_A_Subunit (symbol->protected_owner);
+    return Protected_Body_Lies_In_A_Subunit (symbol->protected_owner);
   if (not Is_Subprogram (symbol)) return false;
   for (const Scope *level = symbol->defining_scope; level and level->parent;
        level = level->owner->defining_scope) {
@@ -57414,9 +57661,19 @@ I1 Emit_In_Range (const Type *type, Value tested, Value low_value, Value high_va
   return Emit_And_I1 (at_least, at_most);
 }
 
+const char *Thread_Local_Initial_Image (Symbol *symbol) {
+  Node *made = symbol->declaration;
+  if (not symbol->is_thread_local or not made or made->kind != NK_OBJECT_DECLARATION
+      or not made->object_declaration.initial)
+    return NULL;
+  return Static_Image_Of (symbol->type, made->object_declaration.initial);
+}
+
 Instance_Cell Instance_Cell_Of (Symbol *symbol, Type *fallback_type) {
   if (symbol->is_collection_head)
     return (Instance_Cell){ COLLECTION_HEAD_CELL_TYPE, "zeroinitializer" };
+  const char *thread_image = Thread_Local_Initial_Image (symbol);
+  if (thread_image) return (Instance_Cell){ thread_image, "" };
   if (Symbol_Cell_Holds_A_View_Start (symbol))
     return (Instance_Cell){ VIEW_CELL_TYPE, "zeroinitializer" };
   if (Symbol_Cell_Holds_An_Address (symbol) or symbol->storage_is_indirect)
@@ -59215,7 +59472,40 @@ void Emit_Memcpy_To_Symbol (Symbol *destination, u32 source, i64 bytes, const ch
 Shared_Access_Kind Shared_Access_For_Representation (Shared_Access_Kind shared,
                                                      Representation representation) {
   return shared == SHARED_ACCESS_ATOMIC and not Llvm_Is_Indivisible (representation.type)
+         and not Representation_Is_An_Atomic_Pair (shared, representation)
            ? SHARED_ACCESS_VOLATILE : shared;
+}
+
+Value Emit_Atomic_Pair_Load (u32 address, Representation representation) {
+  u32  half  = Target_Pointer_Bits ();
+  u32  whole = 2 * half;
+  bool big   = Target_Is_Big_Endian ();
+  u32  word  = Emit_Result ("load atomic i%u, ptr %s seq_cst, align %u  ; indivisible pair\n",
+                            whole, REG (address), whole / Bits_Per_Unit);
+  u32  low   = Emit_Result ("trunc i%u %s to i%u\n", whole, REG (word), half);
+  u32  upper = Emit_Result ("lshr i%u %s, %u\n", whole, REG (word), half);
+  u32  high  = Emit_Result ("trunc i%u %s to i%u\n", whole, REG (upper), half);
+  u32  first = Emit_Result ("inttoptr i%u %s to ptr\n", half, REG (big ? high : low));
+  u32  other = Emit_Result ("inttoptr i%u %s to ptr\n", half, REG (big ? low : high));
+  u32  some  = Emit_Result ("insertvalue " FAT_PTR_TYPE " poison, ptr %s, 0\n", REG (first));
+  return Wrap (Emit_Result ("insertvalue " FAT_PTR_TYPE " %s, ptr %s, 1\n", REG (some),
+                            REG (other)), representation);
+}
+
+void Emit_Atomic_Pair_Store (u32 value, u32 address) {
+  u32  half   = Target_Pointer_Bits ();
+  u32  whole  = 2 * half;
+  bool big    = Target_Is_Big_Endian ();
+  u32  first  = Emit_Result ("extractvalue " FAT_PTR_TYPE " %s, 0\n", REG (value));
+  u32  other  = Emit_Result ("extractvalue " FAT_PTR_TYPE " %s, 1\n", REG (value));
+  u32  low    = Emit_Result ("ptrtoint ptr %s to i%u\n", REG (big ? other : first), half);
+  u32  high   = Emit_Result ("ptrtoint ptr %s to i%u\n", REG (big ? first : other), half);
+  u32  wide_l = Emit_Result ("zext i%u %s to i%u\n", half, REG (low), whole);
+  u32  wide_h = Emit_Result ("zext i%u %s to i%u\n", half, REG (high), whole);
+  u32  moved  = Emit_Result ("shl i%u %s, %u\n", whole, REG (wide_h), half);
+  u32  word   = Emit_Result ("or i%u %s, %s\n", whole, REG (moved), REG (wide_l));
+  Emit ("  store atomic i%u %s, ptr %s seq_cst, align %u  ; indivisible pair\n", whole,
+        REG (word), REG (address), whole / Bits_Per_Unit);
 }
 
 const char *Access_Contract (Shared_Access_Kind shared, Representation representation) {
@@ -59834,10 +60124,14 @@ Value Emit_Load_Fat_Pointer (Symbol *symbol) {
   if (formal) return Wrap (formal->fat, FAT_POINTER_REPRESENTATION);
   if (symbol and Renaming_Field (symbol, address_slot))
     return Emit_Load_Fat_Pointer_From_Temp (Emit_Rename_Address (symbol));
+  Shared_Access_Kind shared = Shared_Access_For_Representation (Object_Shared_Access (symbol),
+                                                                FAT_POINTER_REPRESENTATION);
+  if (Representation_Is_An_Atomic_Pair (shared, FAT_POINTER_REPRESENTATION)
+      and not Overlay_Cell_Holds_A_Descriptor (symbol))
+    return Emit_Atomic_Pair_Load (Emit_Symbol_Address (symbol), FAT_POINTER_REPRESENTATION);
   u32 fat_pointer = Emit_Temp ();
   Emit ("  %s = load %s" FAT_PTR_TYPE ", ptr ", REG (fat_pointer),
-        Shared_Access_Property_Table[Shared_Access_For_Representation (
-          Object_Shared_Access (symbol), FAT_POINTER_REPRESENTATION)].qualifier);
+        Shared_Access_Property_Table[shared].qualifier);
   Emit_Symbol_Storage (Overlay_Cell_Holds_A_Descriptor (symbol) ? symbol->address_cell
                                                                 : symbol);
   Emit ("\n");
@@ -60889,11 +61183,22 @@ void Emit_Choice_Parameter (Symbol *parameter) {
 }
 
 bool Type_Is_Built_In_Place (const Type *type) {
-  return type and not Is_Class_Wide (type)
-         and Frozen_Type_Fact (&((Type *) type)->built_in_place, type,
-                                    Has_Static_Size (type)
-                                    or Measure_Default_Discriminant_Record_Bytes ((Type *) type)
-                                    ? Immutably_Limited_Part_Step : Built_In_Place_Step);
+  if (not type or Is_Class_Wide (type)) return false;
+  bool sized = Has_Static_Size (type)
+               or Measure_Default_Discriminant_Record_Bytes ((Type *) type);
+  return Frozen_Type_Fact (&((Type *) type)->built_in_place, type,
+                           sized ? Immutably_Limited_Part_Step
+                           : Is_Record (Get_Underlying ((Type *) type))
+                             ? Uncopyable_Part_Step : Built_In_Place_Step);
+}
+
+Constituent_Verdict Uncopyable_Part_Step (const Type *type, const Constituent_Walk *walk) {
+  (void) walk;
+  if (type->kind == TYPE_TASK or Is_Protected ((Type *) type)
+      or Type_Descends_From (type, Semantics->type_limited_controlled))
+    return CONSTITUENT_FOUND;
+  if (type->kind == TYPE_RECORD) return CONSTITUENT_COMPONENTS;
+  return type->kind == TYPE_ARRAY ? CONSTITUENT_ELEMENT : CONSTITUENT_NONE;
 }
 
 Constituent_Verdict Immutably_Limited_Part_Step (const Type *type, const Constituent_Walk *walk) {
@@ -62441,6 +62746,9 @@ Value Emit_Object_Value (Symbol *symbol, Type *type) {
                  : Emit_Symbol_Address (symbol);
   Shared_Access_Kind shared =
     Shared_Access_For_Representation (Object_Shared_Access (symbol), representation);
+  if (Representation_Is_An_Atomic_Pair (shared, representation))
+    return Emit_Atomic_Pair_Load (renamed ? address : Emit_Symbol_Address (symbol),
+                                  representation);
   Emit ("  %s = load %s%s, ptr ", REG (reg),
         Shared_Access_Property_Table[shared].qualifier, Spell_Type (representation.type));
   if (renamed) Emit ("%s", REG (address));
@@ -65919,7 +66227,9 @@ void Bind_By_Reference_Actual (Symbol *symbol, u32 slot,
     actual_address               = Lower_Composite_Address (peeled);
   }
 
-  bool copy_semantics = formal_type and
+  bool passes_the_object = symbol->parameters[slot].is_aliased and actual_address != 0 and
+                           not actual_conversion;
+  bool copy_semantics = formal_type and not passes_the_object and
     (Has_Scalar_Representation (formal_type) or Is_Access (formal_type));
   if (copy_semantics) {
     Representation formal_representation = To_Representation (formal_type);
@@ -66374,6 +66684,8 @@ Value Lower_Indexed_Component (Node *node) {
   if (element_is_composite) return Wrap (address, POINTER_REPRESENTATION);
   Shared_Access_Kind shared =
     Shared_Access_For_Representation (Name_Shared_Access (node), element_representation);
+  if (Representation_Is_An_Atomic_Pair (shared, element_representation))
+    return Emit_Atomic_Pair_Load (address, element_representation);
   Emit_Name_Next ("a.elt");
   return Wrap (Emit_Result ("load %s%s, ptr %s%s%s  ; A (I)\n",
                             Shared_Access_Property_Table[shared].qualifier,
@@ -68953,7 +69265,7 @@ Value Lower_Call (Node *site, Symbol *named, Node_List actuals) {
       binding[formal_index].actual     = actual;
       binding[formal_index].is_by_reference =
         symbol->parameters and formal_index < symbol->parameter_count and
-        Parameter_Is_By_Reference (symbol->parameters[formal_index].mode);
+        Formal_Is_By_Reference (&symbol->parameters[formal_index]);
 
       if (binding[formal_index].is_by_reference)
         Bind_By_Reference_Actual (symbol, formal_index, actual,
@@ -69091,7 +69403,7 @@ void Bind_Held_Actual (Symbol *symbol, u32 slot, u32 address, Type *held_type,
   Type           *formal_type = formal->parameter_type;
   Type           *held_view   = Get_Underlying (held_type);
   binding->is_covered = true;
-  if (Parameter_Is_By_Reference (formal->mode) or
+  if (Formal_Is_By_Reference (formal) or
       (Is_Access (Get_Underlying (formal_type)) and
        not Is_Access (held_view))) {
     binding->representation = POINTER_REPRESENTATION;
@@ -70977,6 +71289,11 @@ Value Emit_Run_Time_Element_Bits (Node *prefix, Type *sized_type,
     arithmetic_representation);
 }
 
+Value Lower_To_Address_Attribute (const Attribute_Context *context) {
+  Value operand = Lower_Expression (Get_Attribute_Operand (context->node, 0));
+  return Emit_Coerce (operand, To_Representation (Semantics->type_address));
+}
+
 Value Lower_Address_Attribute (const Attribute_Context *context) {
   return Emit_Address_Attribute (context->prefix, context->result);
 }
@@ -71689,6 +72006,8 @@ Value Emit_Shared_Component_Load (u32 base, Type *record_type,
   }
   Representation     representation = To_Representation (component->component_type);
   Shared_Access_Kind held           = Shared_Access_For_Representation (shared, representation);
+  if (Representation_Is_An_Atomic_Pair (held, representation))
+    return Emit_Atomic_Pair_Load (field_address, representation);
   return Wrap (Emit_Result ("load %s%s, ptr %s%s%s  ; .%.*s\n",
                             Shared_Access_Property_Table[held].qualifier,
                             Spell_Type (representation.type),
@@ -71982,6 +72301,8 @@ Value Emit_View_Load (Object_View view, Representation representation) {
       return Emit_Locus_Load (view.window, view.type);
     case VIEW_WORD_KIND: {
       Shared_Access_Kind shared = Shared_Access_For_Representation (view.shared, representation);
+      if (Representation_Is_An_Atomic_Pair (shared, representation))
+        return Emit_Atomic_Pair_Load (view.address, representation);
       return Wrap (Emit_Result ("load %s%s, ptr %s%s\n",
                                 Shared_Access_Property_Table[shared].qualifier,
                                 Spell_Type (representation.type), REG (view.address),
@@ -72007,6 +72328,10 @@ void Emit_View_Store (Object_View view, Value value, const char *what) {
     case VIEW_WORD_KIND: {
       Shared_Access_Kind shared = Shared_Access_For_Representation (view.shared,
                                                                     value.representation);
+      if (Representation_Is_An_Atomic_Pair (shared, value.representation)) {
+        Emit_Atomic_Pair_Store (value.reg, view.address);
+        return;
+      }
       Emit ("  store %s%s %s, ptr %s%s%s  ; %s\n",
             Shared_Access_Property_Table[shared].qualifier,
             Spell_Type (value.representation.type), REG (value.reg), REG (view.address),
@@ -78473,7 +78798,9 @@ const char *Spell_Interface_Table (Type *type, Type *interface) {
   Interface_Table_Pair *known = cg->module.interface_tables.items;
   u32                   count = cg->module.interface_tables.count;
   u32                   at    = 0;
-  while (at < count and (known[at].type != pair.type or known[at].interface != pair.interface))
+  while (at < count and (known[at].type != pair.type or known[at].interface != pair.interface)
+         and not (Slices_Match (Tagged_Type_Name (known[at].type), of)
+                  and Slices_Match (Tagged_Type_Name (known[at].interface), named)))
     at++;
   if (at == count) {
     Vector_Push (cg->module.interface_tables, pair);
@@ -78949,7 +79276,14 @@ void Emit_Class_Wide_Controlled_Operation (Type *type, Value value,
 }
 
 void Emit_Tagged_Transfer_Rule (Type *type, Transfer_Kind kind, u32 target, u32 source) {
-  if (not Type_Carries_Its_Tag (type) or Class_Wide_Is_Fat (type)) return;
+  if (not Type_Carries_Its_Tag (type)) return;
+  if (Class_Wide_Is_Fat (type)) {
+    if (kind == TRANSFER_INITIALIZE_KIND)
+      Emit ("  store ptr %s, ptr %s  ; a class-wide object takes its value's tag\n",
+            REG (Emit_Result ("load ptr, ptr %s  ; the value's tag\n", REG (source))),
+            REG (target));
+    return;
+  }
   if (kind == TRANSFER_INITIALIZE_KIND and Is_Specific_Tagged (type))
     Emit_Tag_Store (type, target);
   else if (kind == TRANSFER_INITIALIZE_KIND)
@@ -85500,7 +85834,7 @@ C_Aggregate_Plan Plan_C_Result (Symbol *function) {
 void Spend_C_Registers (Symbol *subprogram, u32 index, u32 *general, u32 *vector) {
   const Parameter_Info *formal         = &subprogram->parameters[index];
   Llvm_Type             representation =
-    (Parameter_Is_By_Reference (formal->mode) or not formal->parameter_type or
+    (Formal_Is_By_Reference (formal) or not formal->parameter_type or
      Formal_Is_Passed_By_Address (subprogram, index)
      ? POINTER_REPRESENTATION : To_Representation (formal->parameter_type)).type;
   if (Llvm_Is_Float (representation)) {
@@ -87517,6 +87851,8 @@ Value Lower_Unary_Operation (Node *node) {
                                                       : Pick_Arithmetic_Representation ();
       Shared_Access_Kind shared =
         Shared_Access_For_Representation (Type_Shared_Access (designated), type_representation);
+      if (Representation_Is_An_Atomic_Pair (shared, type_representation))
+        return Emit_Atomic_Pair_Load (operand, type_representation);
       Emit ("  %s = load %s%s, ptr %s%s  ; .ALL dereference\n",
             REG (result), Shared_Access_Property_Table[shared].qualifier,
             Spell_Type (type_representation.type), REG (operand),
@@ -89398,7 +89734,31 @@ bool Plan_Unroll_And_Jam (Node *node, Unroll_And_Jam *plan) {
   return true;
 }
 
+void Lower_Filtered_Body (Node *construct, const Loop_Body *body) {
+  const Loop_Body *inner  = body->data;
+  Node            *filter = Get_Iteration (construct)->filter;
+  Iteration_Temps  temps;
+  Emit_Iteration_Temps_Enter (&temps, filter);
+  Emit ("  ; -- the iterator filter, for this value of the loop parameter\n");
+  Value holds = Lower_Expression (filter);
+  Emit_Iteration_Temps_Exit (&temps);
+  u32 taken   = Emit_Label ();
+  u32 skipped = Emit_Label ();
+  Emit_Branch (Truth_Of (holds), taken, skipped);
+  Emit_Label_Here (taken);
+  inner->lower (construct, inner);
+  Emit_Branch_If_Needed (skipped);
+  Emit_Label_Here (skipped);
+}
+
 void Lower_Iteration (Node *construct, const Loop_Body *body) {
+  Iteration *iteration = Get_Iteration (construct);
+  if (iteration and iteration->filter and body->lower != Lower_Filtered_Body) {
+    Loop_Body filtered = { .lower = Lower_Filtered_Body, .decided = body->decided,
+                           .data = (void *) body };
+    Lower_Iteration (construct, &filtered);
+    return;
+  }
   Walk_Tree (construct, Forget_Assigned_Visit, construct);
   if (Get_Cursor_Plan (construct)) {
     Lower_Cursor_Loop (construct, body);
@@ -95354,6 +95714,10 @@ void Emit_Store_To_Symbol (Symbol *symbol, Representation representation, u32 va
                            const char *comment) {
   Shared_Access_Kind shared =
     Shared_Access_For_Representation (Object_Shared_Access (symbol), representation);
+  if (Representation_Is_An_Atomic_Pair (shared, representation)) {
+    Emit_Atomic_Pair_Store (value, Emit_Symbol_Address (symbol));
+    return;
+  }
   Emit ("  store %s%s %s, ptr ", Shared_Access_Property_Table[shared].qualifier,
         Spell_Type (representation.type), REG (value));
   Emit_Symbol_Storage (symbol);
@@ -95636,8 +96000,9 @@ void Lower_Library_Global_Object (Node               *node,
   }
   if (symbol->is_exported) Note_Exported_Definition (symbol);
 
-  Linkage constant_linkage = symbol->defining_scope and
-                             Scope_Holds_A_Separate_Stub (symbol->defining_scope)
+  Linkage constant_linkage = not cg->module.generating_loaded_unit
+                             or (symbol->defining_scope and
+                                 Scope_Holds_A_Separate_Stub (symbol->defining_scope))
                                ? LINKAGE_ONE_OF_MANY : LINKAGE_SHARED;
 
   if (node->object_declaration.is_constant and node->object_declaration.initial) {
@@ -95699,7 +96064,8 @@ void Lower_Library_Global_Object (Node               *node,
     has_static_value = true;
   }
   const char *static_image =
-    initializer and not has_static_value and (shape->is_record or shape->is_constrained_array) and
+    initializer and not has_static_value and
+    (shape->is_record or shape->is_constrained_array or symbol->is_thread_local) and
     not Llvm_Is_Fat_Pointer (shape->representation.type) and not symbol->address_cell and
     To_Bytes (symbol->specified_bit_size) <= Static_Size_Or (shape->type, 0)
       ? Static_Image_Of (shape->type, initializer) : NULL;
@@ -96865,6 +97231,11 @@ void Lower_Object_Declaration (Node *node) {
           }
           if (tasks_after_initialization)
             Emit_Object_Task_Elaboration (symbol, type);
+          if (Thread_Local_Initial_Image (symbol)) {
+            Finish_Declared_Object (symbol, type, node,
+                                    Register_Library_Finalizable_Object);
+            continue;
+          }
 
           Pending_Elaboration_Kind kind =
               type and (Is_Record (type) or (Is_Constrained_Array (type) and
@@ -97718,7 +98089,7 @@ void Emit_Declared_Formals (Symbol *symbol, bool with_names, bool *need_comma) {
     Type          *formal_type         = symbol->parameters ? symbol->parameters[i].parameter_type
                                                             : NULL;
     bool           by_reference        = symbol->parameters and
-                                         Parameter_Is_By_Reference (symbol->parameters[i].mode);
+                                         Formal_Is_By_Reference (&symbol->parameters[i]);
     bool           by_address          = Formal_Is_Passed_By_Address (symbol, i);
     Representation representation      = by_reference or by_address or
                                          Formal_Passes_C_Data_Pointer (symbol, i)
@@ -98913,7 +99284,8 @@ void Lower_Subprogram_Body (Node *node) {
       }
 
       Emit_C_Formal_Arrival (symbol, i);
-      if (Parameter_Passed_By_Reference (mode, parameter_type)) {
+      if (Parameter_Passed_By_Reference (mode, parameter_type)
+          or Formal_Is_By_Reference (&symbol->parameters[i])) {
         Emit_Local_Reference (parameter_symbol);
         Emit (" = getelementptr i8, ptr %%p%u, i64 0  ; by-ref param\n", i);
 
@@ -98943,6 +99315,7 @@ void Lower_Subprogram_Body (Node *node) {
       cg->debug.descriptor_storage =
         not in_record and
         not Parameter_Passed_By_Reference (mode, parameter_type) and
+        not Formal_Is_By_Reference (&symbol->parameters[i]) and
         Type_Needs_Fat_Pointer (parameter_type);
       Debug_Declare_Variable (parameter_symbol, i + 1);
     }
@@ -100642,6 +101015,11 @@ void Emit_Protected_Entry_Table (Node *node, Symbol *unit) {
   Linkage     linkage = Protected_Entry_Table_Is_Shared (unit) ? Unit_Linkage ()
                                                                : LINKAGE_INTERNAL;
   const char *table   = Spell_Protected_Entry_Table (unit);
+  if (Protected_Body_Lies_In_A_Subunit (unit) and not cg->function.current_function
+      and node->kind == NK_PROTECTED_SPECIFICATION) {
+    Declare_Protected_Entry_Bodies (&node->protected_specification.visible_items);
+    Declare_Protected_Entry_Bodies (&node->protected_specification.private_items);
+  }
   Name_Index_Insert_Exact (&cg->module.emitted_extern_names,
                            Slice_Of_Text (table), 0);
   Emit_String_Object (table + 1, Linkages[linkage].facts,
@@ -100667,6 +101045,9 @@ void Lower_Protected_Declaration (Node *node) {
   if (not Symbol_Emission_Of (unit)->collection_record_defined) {
     Symbol_Emission_Of (unit)->collection_record_defined = true;
     Emit_Protected_Entry_Table (node, unit);
+    if (Protected_Body_Lies_In_A_Subunit (unit) and not cg->function.current_function
+        and node->kind == NK_PROTECTED_SPECIFICATION)
+      Note_Protected_Operations_Called_Across (node);
   }
   Symbol *object = Single_Declaration_Object (node);
   if (cg->function.current_function)
@@ -100816,10 +101197,19 @@ void Emit_Protected_Entry_Index_Binding (Node *item, Symbol *entry) {
   Emit ("\n");
 }
 
+bool Protected_Body_Lies_In_A_Subunit (const Symbol *unit) {
+  for (const Symbol *at = unit; at;
+       at = at->defining_scope ? at->defining_scope->owner : NULL) {
+    if (Symbol_Names_A_Subunit (at)) return true;
+    if (at != unit and at->kind != SYMBOL_PACKAGE) return false;
+  }
+  return false;
+}
+
 void Emit_Protected_Entry_Signature (Symbol              *entry,
                                      Protected_Entry_Part part) {
-  Linkage linkage = Symbol_Names_A_Subunit (entry->protected_owner) ? Unit_Linkage ()
-                                                                    : LINKAGE_INTERNAL;
+  Linkage linkage = Protected_Body_Lies_In_A_Subunit (entry->protected_owner)
+                    ? Unit_Linkage () : LINKAGE_INTERNAL;
   Emit_Definition (Arena_Format ("%s%s", Spell_Symbol (entry), Protected_Entry_Parts[part].suffix),
                    linkage, "define %s%s @", Linkages[linkage].spelling,
                    Protected_Entry_Parts[part].result);
@@ -102862,6 +103252,7 @@ void Emit_Runtime_Storage () {
       : RUNTIME_ROWS (INLINE_REGION_RUNTIME ("", "", "", " nounwind")));
 
   Emit_Runtime_Rows (RUNTIME_ROWS (OWNERSHIP_STATS_RUNTIME LOCK_WORD_WAIT_RUNTIME));
+  Emit_Runtime_Rows (RUNTIME_ROWS (ATOMIC_OPERATIONS_RUNTIME));
   Emit_Runtime_Rows (RUNTIME_ROWS (COLLECTION_CHAIN_RUNTIME));
   Emit_Runtime_Rows (RUNTIME_ROWS (COLLECTION_BUDGET_RUNTIME));
 }
@@ -106178,11 +106569,13 @@ bool Body_Elaboration_Forced_Before (Slice callee, Slice caller) {
 }
 
 u32 *Pending_Predecessors (Elaboration_Vertex *vertex, Elaboration_Edge_Kind kind) {
-  return Elaboration_Edge_Is_Strong[kind] ? &vertex->pending.strong : &vertex->pending.weak;
+  return Elaboration_Edge_Is_Strong[kind] ? &vertex->pending.strong
+         : kind == EDGE_RECORDED_ORDER    ? &vertex->pending.recorded
+                                          : &vertex->pending.weak;
 }
 
 bool Candidate_Precedes (Elaboration_Candidate left, Elaboration_Candidate right) {
-  if (left.freely_elaborable != right.freely_elaborable) return left.freely_elaborable;
+  if (left.rank != right.rank) return left.rank < right.rank;
   const Elaboration_Vertex *first  = Elaboration_Vertex_Numbered (left.vertex);
   const Elaboration_Vertex *second = Elaboration_Vertex_Numbered (right.vertex);
   for (u32 i = 0; i < Count_Of (Elaboration_Preferences); i++) {
@@ -106202,7 +106595,8 @@ void Offer_Elaboration_Candidate (u32 number) {
   if (vertex->pending.strong) return;
   Vector_Push (Library_Elaboration.candidates,
                ((Elaboration_Candidate){ .vertex = number,
-                                         .freely_elaborable = not vertex->pending.weak }));
+                                         .rank   = vertex->pending.weak ? 2
+                                                   : vertex->pending.recorded ? 1 : 0 }));
   Elaboration_Candidate *heap = Library_Elaboration.candidates.items;
   for (u32 at = Library_Elaboration.candidates.count - 1, parent; at > 0; at = parent) {
     parent = (at - 1) / 2;
@@ -106213,7 +106607,43 @@ void Offer_Elaboration_Candidate (u32 number) {
   }
 }
 
+bool Vertex_Waits_On_Itself (u32 start, u32 *marks, u32 stamp) {
+  Vector_Of (u32) stack = { 0 };
+  const Elaboration_Vertex *first = Elaboration_Vertex_Numbered (start);
+  for (u32 i = 0; i < first->predecessors.count; i++)
+    Vector_Push (stack, first->predecessors.items[i]);
+  while (stack.count) {
+    u32 at = stack.items[--stack.count];
+    if (at == start) return true;
+    const Elaboration_Vertex *vertex = Elaboration_Vertex_Numbered (at);
+    if (vertex->elaborated or marks[at] == stamp) continue;
+    marks[at] = stamp;
+    for (u32 i = 0; i < vertex->predecessors.count; i++)
+      Vector_Push (stack, vertex->predecessors.items[i]);
+  }
+  return false;
+}
+
+u32 Take_Cycle_Breaking_Candidate () {
+  Elaboration_Candidate *heap  = Library_Elaboration.candidates.items;
+  u32                    count = Library_Elaboration.candidates.count;
+  u32                   *marks = Arena_Allocate ((Library_Elaboration.vertices.count + 1)
+                                                 * sizeof *marks);
+  memset (marks, 0, (Library_Elaboration.vertices.count + 1) * sizeof *marks);
+  u32 best = UINT32_MAX;
+  for (u32 i = 0; i < count; i++) {
+    if (Elaboration_Vertex_Numbered (heap[i].vertex)->elaborated) continue;
+    if (best != UINT32_MAX and not Candidate_Precedes (heap[i], heap[best])) continue;
+    if (Vertex_Waits_On_Itself (heap[i].vertex, marks, i + 1)) best = i;
+  }
+  return best == UINT32_MAX ? 0 : heap[best].vertex;
+}
+
 u32 Take_Elaboration_Candidate () {
+  if (Library_Elaboration.candidates.count and Library_Elaboration.candidates.items[0].rank) {
+    u32 breaking = Take_Cycle_Breaking_Candidate ();
+    if (breaking) return breaking;
+  }
   while (Library_Elaboration.candidates.count) {
     Elaboration_Candidate *heap  = Library_Elaboration.candidates.items;
     u32                    taken = heap[0].vertex;
@@ -106242,7 +106672,8 @@ void Elaborate_Vertex (u32 number) {
       Offer_Elaboration_Candidate (edge.successor);
   }
   const Elaboration_Vertex *body = Elaboration_Vertex_Numbered (vertex->body);
-  if (body and not body->elaborated and not body->pending.strong and not body->pending.weak)
+  if (body and not body->elaborated and not body->pending.strong and not body->pending.weak
+      and not body->pending.recorded)
     Elaborate_Vertex (vertex->body);
   else if (body)
     Await_Vertex (vertex->body, Library_Elaboration.order.count);
@@ -106257,7 +106688,25 @@ void Await_Vertex (u32 number, u32 stamp) {
     Await_Vertex (vertex->predecessors.items[i], stamp);
 }
 
+void Wire_External_Body_Dependences () {
+  for (u32 number = 1; number <= Library_Elaboration.vertices.count; number++) {
+    const Elaboration_Vertex *body = Elaboration_Vertex_Numbered (number);
+    if (not body->elaborated_externally or body->part != UNIT_BODY or body->symbol) continue;
+    Slice            name  = body->name;
+    char            *path  = ALI_Find (name);
+    ALI_Cache_Entry *entry = path ? ALI_Read (path) : NULL;
+    if (not entry or entry->flags.is_pure) continue;
+    for (u32 i = 0; i < entry->withs.count; i++) {
+      Slice dependence_name = Slice_Of_Text (entry->withs.items[i]);
+      if (Slices_Match (dependence_name, name)) continue;
+      u32 dependence = Find_Elaboration_Vertex (dependence_name, UNIT_SPECIFICATION);
+      if (dependence) Add_Elaboration_Edge (dependence, number, EDGE_WITH);
+    }
+  }
+}
+
 void Defer_To_External_Bodies () {
+  Wire_External_Body_Dependences ();
   for (u32 i = 0; i < Library_Elaboration.vertices.count; i++) {
     const Elaboration_Vertex *specification = &Library_Elaboration.vertices.items[i];
     const Elaboration_Vertex *body          = Elaboration_Vertex_Numbered (specification->body);
@@ -106279,6 +106728,7 @@ bool Compute_Elaboration_Order () {
     vertex->awaited            = 0;
     vertex->pending.strong     = 0;
     vertex->pending.weak       = 0;
+    vertex->pending.recorded   = 0;
     vertex->predecessors.count = 0;
   }
   for (u32 number = 1; number <= vertex_count; number++) {
@@ -108093,6 +108543,29 @@ bool Formal_Access_Profile_Admits (Node *formal, Symbol *wanted, Symbol *given,
                                        SUBPROGRAM_MATCH_DESIGNATED, No_Location);
 }
 
+void Validate_Formal_Shared_Access (Node *formal, Type *actual, Location location) {
+  Node_List *aspects = &formal->generic_type_parameter.aspects;
+  Slice      name    = formal->generic_type_parameter.name;
+  for (u32 i = 0; i < aspects->count; i++) {
+    Node *item = aspects->items[i];
+    if (item->kind != NK_ASSOCIATION or not item->association.choices.count) continue;
+    Aspect_Kind        kind  = Aspect_Of_Item (item);
+    Shared_Access_Kind wants = kind == ASPECT_ATOMIC or kind == ASPECT_ATOMIC_COMPONENTS
+                               ? SHARED_ACCESS_ATOMIC
+                               : kind == ASPECT_VOLATILE or kind == ASPECT_VOLATILE_COMPONENTS
+                               ? SHARED_ACCESS_VOLATILE : SHARED_ACCESS_PLAIN;
+    bool               whole = kind == ASPECT_ATOMIC or kind == ASPECT_VOLATILE;
+    if (wants == SHARED_ACCESS_PLAIN) continue;
+    Shared_Access_Kind has   = whole ? Type_Shared_Access (actual)
+                                     : Type_Component_Shared_Access (actual);
+    if (has >= wants) continue;
+    Slice aspect = item->association.choices.items[0]->string_value.text;
+    Reject_At (location, "the generic formal type '%.*s' is %.*s, so its actual must be %.*s too",
+               (int) name.length, name.data, (int) aspect.length, aspect.data,
+               (int) aspect.length, aspect.data);
+  }
+}
+
 void Validate_Formal_Type_Actual (Symbol *instance_symbol, Generic_Actual_Binding *slot,
                                   const char *role, Location location) {
   Node  *formal      = slot->formal;
@@ -108106,6 +108579,7 @@ void Validate_Formal_Type_Actual (Symbol *instance_symbol, Generic_Actual_Bindin
   if (not Formal_Type_Class_Accepts (definition_kind, actual, role, formal_name, location))
     return;
   Validate_Formal_Tagged_Actual (instance_symbol, formal, actual, location);
+  Validate_Formal_Shared_Access (formal, actual, location);
 
   switch (definition_kind) {
     case FORMAL_TYPE_PRIVATE:
@@ -110423,18 +110897,24 @@ void Adopt_Loaded_Body (Slice unit_name, Node *compilation_unit) {
   Queue_Loaded_Body (compilation_unit);
 }
 
-bool Specification_Declares_A_Generic_Unit (Node *compilation_unit) {
-  Node *unit = compilation_unit ? compilation_unit->compilation_unit.unit : NULL;
-  if (unit and unit->kind == NK_GENERIC_DECLARATION) return true;
-  if (not unit or unit->kind != NK_PACKAGE_SPECIFICATION) return false;
-  Node_List *parts[2] = { &unit->package_specification.visible_declarations,
-                          &unit->package_specification.private_declarations };
+bool Package_Declares_A_Generic_Unit (Node *specification) {
+  if (not specification or specification->kind != NK_PACKAGE_SPECIFICATION) return false;
+  Node_List *parts[2] = { &specification->package_specification.visible_declarations,
+                          &specification->package_specification.private_declarations };
   for (int part = 0; part < 2; part++)
     for (u32 i = 0; i < parts[part]->count; i++) {
       Node *declaration = parts[part]->items[i];
-      if (declaration and declaration->kind == NK_GENERIC_DECLARATION) return true;
+      if (declaration and (declaration->kind == NK_GENERIC_DECLARATION
+                           or Package_Declares_A_Generic_Unit (declaration)))
+        return true;
     }
   return false;
+}
+
+bool Specification_Declares_A_Generic_Unit (Node *compilation_unit) {
+  Node *unit = compilation_unit ? compilation_unit->compilation_unit.unit : NULL;
+  if (unit and unit->kind == NK_GENERIC_DECLARATION) return true;
+  return Package_Declares_A_Generic_Unit (unit);
 }
 
 void Load_Library_Subprogram_Declaration (Slice name) {
@@ -110649,6 +111129,10 @@ bool Catalogued_Body_Is_Out_Of_Date (Slice name) {
 }
 
 void Load_Subunit_Bodies (Slice parent_name, Node *body) {
+  Load_Subunit_Bodies_Queued (parent_name, body, true);
+}
+
+void Load_Subunit_Bodies_Queued (Slice parent_name, Node *body, bool queued) {
   Node_List *declarations = Get_Body_Declarations (body);
   for (u32 i = 0; declarations and i < declarations->count; i++) {
     Node *declaration = declarations->items[i];
@@ -110671,8 +111155,8 @@ void Load_Subunit_Bodies (Slice parent_name, Node *body) {
     Resolve_Compilation_Unit (unit);
     subunit = Catalog_Find (dotted, CATALOG_UNIT_SUBUNIT);
     if (subunit) subunit->loaded = true;
-    Queue_Loaded_Body (unit);
-    Load_Subunit_Bodies (dotted, unit->compilation_unit.unit);
+    if (queued) Queue_Loaded_Body (unit);
+    Load_Subunit_Bodies_Queued (dotted, unit->compilation_unit.unit, queued);
   }
 }
 
@@ -110972,7 +111456,7 @@ void Mark_Exported_Objects_Package_Level (Symbol *package) {
     Symbol *exported = Export_Field (package, items)[i];
     if (exported and (exported->kind == SYMBOL_VARIABLE or
                       exported->kind == SYMBOL_CONSTANT))
-      exported->is_package_level = true;
+      Mark_Object_Package_Level (exported);
   }
   Node *declaration = package ? package->declaration : NULL;
   if (declaration and declaration->kind == NK_PACKAGE_SPECIFICATION)
@@ -111059,7 +111543,7 @@ void Load_Library_Unit_Body (const Library_Unit_Load *load) {
     return;
   }
   Mark_Body_Loaded (name);
-  if (Body_Awaits_A_Unit_Of_This_Compilation (body_compilation_unit))
+  if (Body_Awaits_A_Unit_Of_This_Compilation (name, body_compilation_unit))
     Vector_Push (Deferred_Library_Bodies, ((Deferred_Library_Body){
       .name                  = name,
       .body                  = body_compilation_unit,
@@ -111068,8 +111552,8 @@ void Load_Library_Unit_Body (const Library_Unit_Load *load) {
     Resolve_Library_Body (name, body_compilation_unit, code_already_compiled);
 }
 
-bool Body_Awaits_A_Unit_Of_This_Compilation (Node *body_compilation_unit) {
-  For_Each_Context_Clause_Name (body_compilation_unit->compilation_unit.context,
+bool Context_Awaits_A_Unit_Of_This_Compilation (Node *compilation_unit) {
+  For_Each_Context_Clause_Name (compilation_unit->compilation_unit.context,
                                 WITH_NAMES_WRITTEN_HERE, named) {
     Slice withed = Flatten_Dotted_Name (named);
     if (named->kind == NK_SELECTED and
@@ -111079,6 +111563,39 @@ bool Body_Awaits_A_Unit_Of_This_Compilation (Node *body_compilation_unit) {
       return true;
   }
   return false;
+}
+
+bool Subunits_Await_A_Unit_Of_This_Compilation (Slice parent_name, Node *body) {
+  Node_List *declarations = Get_Body_Declarations (body);
+  for (u32 i = 0; declarations and i < declarations->count; i++) {
+    Slice stub_name = declarations->items[i] ? Get_Stub_Name (declarations->items[i])
+                                             : Empty_Slice;
+    if (stub_name.length == 0) continue;
+    Slice dotted = Qualify_Name (parent_name, stub_name);
+    if (Body_Already_Loaded (dotted) or
+        Unit_Of_This_Compilation (dotted, COMPILATION_UNIT_IS_A_SUBUNIT))
+      continue;
+    char *source = (Catalog_Find (dotted, CATALOG_UNIT_SUBUNIT)
+                    ? Catalog_Read_Source (dotted, CATALOG_UNIT_SUBUNIT)
+                    : Lookup_Path_Body (dotted)).text;
+    if (not source) continue;
+    bool suppressed        = Diagnostics_Suppressed;
+    Diagnostics_Suppressed = true;
+    Parser parser          = Parser_New (source, strlen (source), "subunit");
+    Node  *unit            = Parse_Compilation_Unit (&parser);
+    Diagnostics_Suppressed = suppressed;
+    if (not unit or not unit->compilation_unit.separate_parent) continue;
+    if (Context_Awaits_A_Unit_Of_This_Compilation (unit) or
+        Subunits_Await_A_Unit_Of_This_Compilation (dotted, unit->compilation_unit.unit))
+      return true;
+  }
+  return false;
+}
+
+bool Body_Awaits_A_Unit_Of_This_Compilation (Slice name, Node *body_compilation_unit) {
+  return Context_Awaits_A_Unit_Of_This_Compilation (body_compilation_unit) or
+         Subunits_Await_A_Unit_Of_This_Compilation (name,
+                                                    body_compilation_unit->compilation_unit.unit);
 }
 
 void Resolve_Library_Body (Slice name, Node *body_compilation_unit, bool code_already_compiled) {
@@ -111098,6 +111615,9 @@ void Resolve_Library_Body (Slice name, Node *body_compilation_unit, bool code_al
       Load_Stub_Subunit_Closures (name);
       if (not code_already_compiled and package_symbol->kind == SYMBOL_PACKAGE)
         Load_Subunit_Bodies (name, body_unit);
+      else if (code_already_compiled and package_symbol->kind == SYMBOL_PACKAGE
+               and Package_Declares_A_Generic_Unit (package_symbol->declaration))
+        Load_Subunit_Bodies_Queued (name, body_unit, false);
     }
   }
   else if (Node_In_Any_Class (body_unit, NODE_CLASS_SUBPROGRAM_BODY)) {
