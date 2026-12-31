@@ -1,4 +1,4 @@
-# Turbo Ada 2026 Language Reference Manual
+# Turbo Ada 1.8 Language Reference Manual
 
 ---
 
