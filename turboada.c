@@ -7739,7 +7739,8 @@ Node *Parse_Null_Procedure_Statement (Parser *parser, Node *node) {
 bool Parse_Basic_Declaration_Trailer (Parser *parser, Node *node) {
   bool is_function = node->kind == NK_FUNCTION_BODY;
   if (not Parser_At (parser, TK_IS)
-      or not (is_function ? Parser_Peek_At (parser, TK_LPAREN) or Parser_Peek_At (parser, TK_LBRACKET)
+      or not (is_function ? Parser_Peek_At (parser, TK_LPAREN)
+                              or Parser_Peek_At (parser, TK_LBRACKET)
                           : Parser_Peek_At (parser, TK_NULL)))
     return false;
   Parser_Advance (parser);
@@ -40489,7 +40490,8 @@ void Resolve_Pragma_Thread_Local_Storage (Node *node) {
     Reject (named ? named : node,
             "pragma Thread_Local_Storage must name a variable of a static size whose type needs no "
             "finalization and holds no task, declared once for the whole program "
-            "(in a package or in the main subprogram's own declarations) with no initial value or a static one, "
+            "(in a package or in the main subprogram's own declarations) "
+            "with no initial value or a static one, "
             "no address clause and no import or export");
     return;
   }
@@ -106608,7 +106610,8 @@ void Offer_Elaboration_Candidate (u32 number) {
 bool Vertex_Waits_On_Itself (u32 start, u32 *marks, u32 stamp) {
   Vector_Of (u32) stack = { 0 };
   const Elaboration_Vertex *first = Elaboration_Vertex_Numbered (start);
-  for (u32 i = 0; i < first->predecessors.count; i++) Vector_Push (stack, first->predecessors.items[i]);
+  for (u32 i = 0; i < first->predecessors.count; i++)
+    Vector_Push (stack, first->predecessors.items[i]);
   while (stack.count) {
     u32 at = stack.items[--stack.count];
     if (at == start) return true;

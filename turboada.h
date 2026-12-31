@@ -2610,7 +2610,7 @@ bool Node_List_Has_Statement (const Node_List *list);
      .classes                   = NODE_CLASS_CHECKLESS)                                         \
   _ (NK_REDUCTION,                                                                              \
      EDGES (KID (reduction.initial), KID (reduction.iteration.scheme),                          \
-            KID (reduction.iteration.filter), KID (reduction.step)),                                                              \
+            KID (reduction.iteration.filter), KID (reduction.step)),                            \
      .classes                   = NODE_CLASS_ENCLOSES_EXPRESSIONS |                             \
                                   NODE_CLASS_TAKES_TYPE_FROM_CONTEXT,                           \
      .at.iteration              = FIELD (reduction.iteration))                                  \
@@ -5802,6 +5802,7 @@ void Note_Parallel_Flow_In        (Node_List *statements, const Parallel_Flow *f
 Node     *Parallel_Arm_Dispatch         (Node *node, Location at);
 void      Build_Parallel_Chunk_Body     (Node *node, Node *loop, Location at);
 void      Parse_For_Iteration_Scheme    (Parser *parser, Node *construct, Node_List *choices);
+Node *Statement_Under_Filter (Node *filter, Node_List *statements, Location at);
 void      Stamp_Pragma_Regions          (Node_List *items, Location region_end,
                                          bool in_package_specification);
 bool      Parse_Body_Trailer            (Parser *parser, Node *node, bool *is_separate,
@@ -7443,6 +7444,9 @@ Shared_Access_Kind  Type_Component_Shared_Access   (Type *type);
 Shared_Access_Kind  Component_Shared_Access        (const Component_Info *component);
 Constituent_Verdict Shared_Part_Step               (const Type *type, const Constituent_Walk *walk);
 bool                Type_Has_Shared_Part           (Type *type, Shared_Access_Kind at_least);
+bool Target_Has_Pointer_Pair_Atomics (void);
+bool Type_Is_An_Atomic_Pointer_Pair (Type *type);
+bool Representation_Is_An_Atomic_Pair (Shared_Access_Kind shared, Representation representation);
 bool                Type_Admits_Indivisible_Access (Type *type);
 Constituent_Verdict Protected_Part_Step            (const Type *type, const Constituent_Walk *walk);
 bool                Type_Has_Protected_Part        (Type *type);
@@ -9920,6 +9924,7 @@ Key_Map              Unit_Versions;
 u32                  Version_Of_Source               (u16 file);
 u32                  Version_Of_Unit_Named           (Slice name, Compilation_Unit_Shape shape,
                                                       u32 depth);
+bool Prefix_Names_The_Predefined_Package (Node *attribute, const char *package);
 Type                *Resolve_Version_Attribute       (Node *attribute);
 Type                *Resolve_To_Address_Attribute    (Node *attribute);
 Type                *Resolve_Address_Size_Attribute  (Node *attribute);
@@ -10256,6 +10261,7 @@ Type             *Resolve_Subprogram_Access_Attribute    (Node *node, Type *acce
 bool              Type_Is_By_Reference                   (Type *type);
 bool              Take_Current_Protected_Instance        (Node *name);
 const char       *Why_Not_An_Aliased_View                (Node *name);
+bool Attribute_Is_Unrestricted (const Node *node);
 Type             *Resolve_Object_Access_Attribute        (Node *node, Type *access_type);
 bool              Check_Access_Attribute_Outlives        (Node *node, Type *access_type);
 Profile_Mismatch  Classify_Access_Profile_Mismatch       (Type *target, Type *source);
@@ -11196,6 +11202,7 @@ bool  Dependent_Keeps_The_Wanted_Bounds       (Type *common, Type *want);
 bool  Dependent_Shares_A_Refused_Type         (Node *expression, Type *common, Type *want);
 Type *Resolve_Conditional_Expression          (Node *node);
 bool  Reuse_Settled_Interpretation            (Node *node);
+void Resolve_Iteration_Filter (Node *construct);
 Type *Resolve_Quantified_Expression           (Node *node);
 Type *Resolve_Reduction_Expression            (Node *node);
 Type *Reduction_Type_Without_Context          (Node *reduction);
@@ -11763,7 +11770,6 @@ bool               Subprogram_Is_Declared_Imported     (const Symbol *entity);
 void               Resolve_Pragma_Weak_External        (Node *node);
 void               Resolve_Pragma_Discard_Names        (Node *node);
 bool               Thread_Local_Storage_Admits         (Symbol *entity);
-const char        *Thread_Local_Initial_Image          (Symbol *symbol);
 bool               Object_Lives_Once_Per_Program       (const Symbol *entity);
 
 bool Pragma_Is_Admitted            (Node *node, const Pragma_Properties *pragma);
@@ -15311,6 +15317,7 @@ I1    Emit_Compare            (Token_Kind relation,
                                Operand left, Operand right);
 I1    Emit_In_Range           (const Type *type, Value tested,
                                Value low_value, Value high_value);
+const char *Thread_Local_Initial_Image (Symbol *symbol);
 
 #define BRANCH_WEIGHT_EXCEPTIONAL "1"
 #define BRANCH_WEIGHT_ORDINARY    "2000"
@@ -16150,6 +16157,8 @@ void           Emit_Memcpy_To_Symbol_Sized       (Symbol *destination, u32 sourc
                                                   const char *size_operand, const char *comment);
 void           Emit_Memcpy_To_Symbol             (Symbol *destination, u32 source, i64 bytes,
                                                   const char *comment);
+Value Emit_Atomic_Pair_Load (u32 address, Representation representation);
+void Emit_Atomic_Pair_Store (u32 value, u32 address);
 
 Shared_Access_Kind Shared_Access_For_Representation (Shared_Access_Kind shared,
                                                      Representation representation);
@@ -18258,8 +18267,6 @@ struct Loop_Body {
 
 void Lower_Iteration           (Node *construct, const Loop_Body *body);
 void Lower_Filtered_Body       (Node *construct, const Loop_Body *body);
-Node *Statement_Under_Filter   (Node *filter, Node_List *statements, Location at);
-void Resolve_Iteration_Filter  (Node *construct);
 void Lower_Loop_Statements     (Node *loop, const Loop_Body *body);
 void Lower_Quantified_Body     (Node *quantified, const Loop_Body *body);
 void Lower_Reduction_Body      (Node *reduction, const Loop_Body *body);
@@ -24043,6 +24050,7 @@ void        Validate_Formal_Derived_Actual               (Symbol *instance_symbo
                                                           Location location);
 const char *Why_Access_Modifiers_Do_Not_Match            (Access_Modifier formal,
                                                           Access_Modifier actual);
+void Validate_Formal_Shared_Access (Node *formal, Type *actual, Location location);
 bool        Formal_Access_Profile_Admits                 (Node *formal, Symbol *wanted,
                                                           Symbol *given, Symbol *instance_symbol);
 void        Validate_Formal_Type_Actual                  (Symbol *instance_symbol,
@@ -38591,7 +38599,6 @@ typedef struct {
   _ (ANY, "memchr", "declare ptr ", " (ptr, i32, iPTR)")                                        \
   _ (ANY, "snprintf", "declare i32 ", " (ptr, iPTR, ptr, ...)")                                 \
   _ (ANY, "strlen", "declare iPTR ", " (ptr nocapture)")                                        \
-  _ (ANY, "strerror", "declare iPTR ", " (i32)")                                                \
   _ (ANY, "abort", "declare void ", " ()")                                                      \
   _ (UCRT, "__acrt_iob_func", "declare ptr ", " (i32)")                                         \
   _ (POSIX, "__stdinp", "", " = external global ptr")                                           \
@@ -41397,7 +41404,8 @@ const Runtime_Row Pure_Platform_Text[] = {
     "  %tid     = phi i32 [ 0, %entry ], [ %theirs, %named ]\n"
     "  %pid     = sext i32 %tid to i64\n"
     "  %at      = ptrtoint ptr %mask to i64\n"
-    "  %rc      = " LINUX_SYSTEM_CALL (sched_setaffinity, "%pid", "%bytes", "%at", "0", "0", "0") "\n"
+    "  %rc      = " LINUX_SYSTEM_CALL (sched_setaffinity, "%pid", "%bytes", "%at",
+                                     "0", "0", "0") "\n"
     "  %failed  = icmp slt i64 %rc, 0\n"
     "  br i1 %failed, label %refused, label %done\n"
     "\n"
