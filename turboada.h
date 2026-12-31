@@ -38599,6 +38599,7 @@ typedef struct {
   _ (ANY, "memchr", "declare ptr ", " (ptr, i32, iPTR)")                                        \
   _ (ANY, "snprintf", "declare i32 ", " (ptr, iPTR, ptr, ...)")                                 \
   _ (ANY, "strlen", "declare iPTR ", " (ptr nocapture)")                                        \
+  _ (ANY, "strerror", "declare iPTR ", " (i32)")                                                \
   _ (ANY, "abort", "declare void ", " ()")                                                      \
   _ (UCRT, "__acrt_iob_func", "declare ptr ", " (i32)")                                         \
   _ (POSIX, "__stdinp", "", " = external global ptr")                                           \
