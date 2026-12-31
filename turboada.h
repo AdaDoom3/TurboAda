@@ -38599,6 +38599,7 @@ typedef struct {
   _ (ANY, "memchr", "declare ptr ", " (ptr, i32, iPTR)")                                        \
   _ (ANY, "snprintf", "declare i32 ", " (ptr, iPTR, ptr, ...)")                                 \
   _ (ANY, "strlen", "declare iPTR ", " (ptr nocapture)")                                        \
+  _ (ANY, "strerror", "declare iPTR ", " (i32)")                                                \
   _ (ANY, "abort", "declare void ", " ()")                                                      \
   _ (UCRT, "__acrt_iob_func", "declare ptr ", " (i32)")                                         \
   _ (POSIX, "__stdinp", "", " = external global ptr")                                           \
@@ -41921,6 +41922,85 @@ const Runtime_Row Pure_Platform_Text[] = {
       ", \"={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}\"(i64 158, i64 %a"
       ", i64 %b, i64 %c, i64 %d, i64 %e, i64 %f)\n"
     "  ret i64 %r\n")
+  RUNTIME_ROW (OBJECT, "__ada_error_messages", "[3147 x i8]", "",
+    "; The C library's message for each error number the kernel returns, from\n"
+    "; 0 to 133, one after another and each ended by a NUL.\n"
+    "@__ada_error_messages = linkonce_odr constant [3147 x i8] c\"Success\\00"
+    "Operation not permitted\\00No such file or directory\\00No such process\\00"
+    "Interrupted system call\\00Input/output error\\00No such device or address\\00"
+    "Argument list too long\\00Exec format error\\00Bad file descriptor\\00No child processes\\00"
+    "Resource temporarily unavailable\\00Cannot allocate memory\\00Permission denied\\00"
+    "Bad address\\00Block device required\\00Device or resource busy\\00File exists\\00"
+    "Invalid cross-device link\\00No such device\\00Not a directory\\00Is a directory\\00"
+    "Invalid argument\\00Too many open files in system\\00Too many open files\\00"
+    "Inappropriate ioctl for device\\00Text file busy\\00File too large\\00"
+    "No space left on device\\00Illegal seek\\00Read-only file system\\00Too many links\\00"
+    "Broken pipe\\00Numerical argument out of domain\\00Numerical result out of range\\00"
+    "Resource deadlock avoided\\00File name too long\\00No locks available\\00"
+    "Function not implemented\\00Directory not empty\\00Too many levels of symbolic links\\00"
+    "Unknown error 41\\00No message of desired type\\00Identifier removed\\00"
+    "Channel number out of range\\00Level 2 not synchronized\\00Level 3 halted\\00"
+    "Level 3 reset\\00Link number out of range\\00Protocol driver not attached\\00"
+    "No CSI structure available\\00Level 2 halted\\00Invalid exchange\\00"
+    "Invalid request descriptor\\00Exchange full\\00No anode\\00Invalid request code\\00"
+    "Invalid slot\\00Unknown error 58\\00Bad font file format\\00Device not a stream\\00"
+    "No data available\\00Timer expired\\00Out of streams resources\\00"
+    "Machine is not on the network\\00Package not installed\\00Object is remote\\00"
+    "Link has been severed\\00Advertise error\\00Srmount error\\00Communication error on send\\00"
+    "Protocol error\\00Multihop attempted\\00RFS specific error\\00Bad message\\00"
+    "Value too large for defined data type\\00Name not unique on network\\00"
+    "File descriptor in bad state\\00Remote address changed\\00"
+    "Can not access a needed shared library\\00Accessing a corrupted shared library\\00"
+    ".lib section in a.out corrupted\\00Attempting to link in too many shared libraries\\00"
+    "Cannot exec a shared library directly\\00"
+    "Invalid or incomplete multibyte or wide character\\00"
+    "Interrupted system call should be restarted\\00Streams pipe error\\00Too many users\\00"
+    "Socket operation on non-socket\\00Destination address required\\00Message too long\\00"
+    "Protocol wrong type for socket\\00Protocol not available\\00Protocol not supported\\00"
+    "Socket type not supported\\00Operation not supported\\00Protocol family not supported\\00"
+    "Address family not supported by protocol\\00Address already in use\\00"
+    "Cannot assign requested address\\00Network is down\\00Network is unreachable\\00"
+    "Network dropped connection on reset\\00Software caused connection abort\\00"
+    "Connection reset by peer\\00No buffer space available\\00"
+    "Transport endpoint is already connected\\00Transport endpoint is not connected\\00"
+    "Cannot send after transport endpoint shutdown\\00Too many references: cannot splice\\00"
+    "Connection timed out\\00Connection refused\\00Host is down\\00No route to host\\00"
+    "Operation already in progress\\00Operation now in progress\\00Stale file handle\\00"
+    "Structure needs cleaning\\00Not a XENIX named type file\\00No XENIX semaphores available\\00"
+    "Is a named type file\\00Remote I/O error\\00Disk quota exceeded\\00No medium found\\00"
+    "Wrong medium type\\00Operation canceled\\00Required key not available\\00Key has expired\\00"
+    "Key has been revoked\\00Key was rejected by service\\00Owner died\\00"
+    "State not recoverable\\00Operation not possible due to RF-kill\\00"
+    "Memory page has hardware error\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_error_unknown", "[14 x i8]", "",
+    "@__ada_error_unknown = linkonce_odr constant [14 x i8] c\"Unknown error\\00\"\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "strerror", "i64 (i32)",
+                   "__ada_error_messages __ada_error_unknown strlen",
+    "define i64 @strerror(i32 %code) nounwind \"no-builtins\" {\n"
+    "entry:\n"
+    "  %known = icmp ult i32 %code, 134\n"
+    "  br i1 %known, label %walk, label %unknown\n"
+    "\n"
+    "walk:\n"
+    "  %at   = phi ptr [ @__ada_error_messages, %entry ], [ %next, %skip ]\n"
+    "  %left = phi i32 [ %code, %entry ], [ %fewer, %skip ]\n"
+    "  %here = icmp eq i32 %left, 0\n"
+    "  br i1 %here, label %found, label %skip\n"
+    "\n"
+    "skip:\n"
+    "  %length = call i64 @strlen(ptr %at)\n"
+    "  %past   = add i64 %length, 1\n"
+    "  %next   = getelementptr i8, ptr %at, i64 %past\n"
+    "  %fewer  = sub i32 %left, 1\n"
+    "  br label %walk\n"
+    "\n"
+    "found:\n"
+    "  %word = ptrtoint ptr %at to i64\n"
+    "  ret i64 %word\n"
+    "\n"
+    "unknown:\n"
+    "  %none = ptrtoint ptr @__ada_error_unknown to i64\n"
+    "  ret i64 %none\n")
   FUTEX_WORD_LOCK_TEXT
   FUTEX_WORD_UNLOCK_TEXT
   RUNTIME_ROWS_END };
@@ -42376,6 +42456,68 @@ const Runtime_Row Pure_Platform_Text[] = {
     "  %_was = atomicrmw xchg ptr %w, i32 0 release\n"
     "  ret void\n"
     "}\n")
+  RUNTIME_ROW (OBJECT, "__ada_error_messages", "[1557 x i8]", "",
+    "; The C runtime's message for each error number: 0 to 42, then its POSIX\n"
+    "; numbers 100 to 141, one after another and each ended by a NUL.\n"
+    "@__ada_error_messages = linkonce_odr constant [1557 x i8] c\"No error\\00"
+    "Operation not permitted\\00No such file or directory\\00No such process\\00"
+    "Interrupted function call\\00Input/output error\\00No such device or address\\00"
+    "Arg list too long\\00Exec format error\\00Bad file descriptor\\00No child processes\\00"
+    "Resource temporarily unavailable\\00Not enough space\\00Permission denied\\00Bad address\\00"
+    "Unknown error\\00Resource device\\00File exists\\00Improper link\\00No such device\\00"
+    "Not a directory\\00Is a directory\\00Invalid argument\\00Too many open files in system\\00"
+    "Too many open files\\00Inappropriate I/O control operation\\00Unknown error\\00"
+    "File too large\\00No space left on device\\00Invalid seek\\00Read-only file system\\00"
+    "Too many links\\00Broken pipe\\00Domain error\\00Result too large\\00Unknown error\\00"
+    "Resource deadlock avoided\\00Unknown error\\00Filename too long\\00No locks available\\00"
+    "Function not implemented\\00Directory not empty\\00Illegal byte sequence\\00"
+    "address in use\\00address not available\\00address family not supported\\00"
+    "connection already in progress\\00bad message\\00operation canceled\\00connection aborted\\00"
+    "connection refused\\00connection reset\\00destination address required\\00"
+    "host unreachable\\00identifier removed\\00operation in progress\\00already connected\\00"
+    "too many symbolic link levels\\00message size\\00network down\\00network reset\\00"
+    "network unreachable\\00no buffer space\\00no message available\\00no link\\00no message\\00"
+    "no protocol option\\00no stream resources\\00not a stream\\00not connected\\00"
+    "state not recoverable\\00not a socket\\00not supported\\00operation not supported\\00"
+    "Unknown error\\00value too large\\00owner dead\\00protocol error\\00"
+    "protocol not supported\\00wrong protocol type\\00stream timeout\\00timed out\\00"
+    "text file busy\\00operation would block\\00Unknown error\\00\"\n")
+  RUNTIME_ROW (OBJECT, "__ada_error_unknown", "[14 x i8]", "",
+    "@__ada_error_unknown = linkonce_odr constant [14 x i8] c\"Unknown error\\00\"\n")
+  RUNTIME_ROUTINE (STRONG_ROUTINE, "strerror", "i64 (i32)",
+                   "__ada_error_messages __ada_error_unknown strlen",
+    "define i64 @strerror(i32 %code) nounwind \"no-builtins\" {\n"
+    "entry:\n"
+    "  %first = icmp ult i32 %code, 43\n"
+    "  br i1 %first, label %walk, label %posix\n"
+    "\n"
+    "posix:\n"
+    "  %above = sub i32 %code, 100\n"
+    "  %later = icmp ult i32 %above, 42\n"
+    "  %index = add i32 %above, 43\n"
+    "  br i1 %later, label %walk, label %unknown\n"
+    "\n"
+    "walk:\n"
+    "  %at   = phi ptr [ @__ada_error_messages, %entry ], [ @__ada_error_messages, %posix ],"
+      " [ %next, %skip ]\n"
+    "  %left = phi i32 [ %code, %entry ], [ %index, %posix ], [ %fewer, %skip ]\n"
+    "  %here = icmp eq i32 %left, 0\n"
+    "  br i1 %here, label %found, label %skip\n"
+    "\n"
+    "skip:\n"
+    "  %length = call i64 @strlen(ptr %at)\n"
+    "  %past   = add i64 %length, 1\n"
+    "  %next   = getelementptr i8, ptr %at, i64 %past\n"
+    "  %fewer  = sub i32 %left, 1\n"
+    "  br label %walk\n"
+    "\n"
+    "found:\n"
+    "  %word = ptrtoint ptr %at to i64\n"
+    "  ret i64 %word\n"
+    "\n"
+    "unknown:\n"
+    "  %none = ptrtoint ptr @__ada_error_unknown to i64\n"
+    "  ret i64 %none\n")
   RUNTIME_ROWS_END };
 #undef MODULE_ASM
 
