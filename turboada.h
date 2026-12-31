@@ -42720,7 +42720,7 @@ const Runtime_Row Runtime_Rendezvous_Records_Text[] = {
     "counted:\n"
     "  ret i32 %count\n")
   RUNTIME_ROUTINE (ROUTINE, "__ada_task_complete", "void (ptr, i8)",
-                   "__ada_release_callers __ada_task_signal",
+                   "__ada_release_callers __ada_task_signal __ada_joiner_wake",
     "; Complete a task (RM 9.4). It accepts no more calls, so every caller still\n"
     "; queued or being served is released with Tasking_Error. Then anyone waiting\n"
     "; on this block's word is signalled: an activator, a caller waiting for the\n"
@@ -42741,6 +42741,12 @@ const Runtime_Row Runtime_Rendezvous_Records_Text[] = {
     "release:\n"
     "  call void @__ada_release_callers(ptr %tcb)\n"
     "  call void @__ada_task_signal(ptr %tcb)\n"
+    "  call void @__ada_joiner_wake()\n"
+    "  ret void\n")
+  RUNTIME_DEFINED (ROUTINE, "void", "__ada_joiner_wake", (), " nounwind",
+                   "__ada_joiner_word __ada_joiner_parked __ada_wake_word",
+    "  %_bump = atomicrmw add ptr @__ada_joiner_word, i32 1 seq_cst\n"
+    "  call void @__ada_wake_word(ptr @__ada_joiner_word, ptr @__ada_joiner_parked)\n"
     "  ret void\n")
   RUNTIME_DEFINED (ROUTINE, "void", "__ada_spin_for_call", ("ptr", "%self"), "",
                    "__ada_abort_takes_effect __ada_cpu_relax",
@@ -43918,7 +43924,7 @@ const Runtime_Row Runtime_Master_Disown_Text[] = {
 
 const Runtime_Row Runtime_Master_Release_Text[] = {
   RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_all_tasks_unlink", ("ptr", "%tcb"), "",
-                   "__all_tasks",
+                   "__all_tasks __ada_joiner_wake",
     "entry:\n"
     "  %next_addr = " TASK_FIELD ("%tcb", ALL_TASKS_NEXT) "\n"
     "  br label %restart\n"
@@ -43958,6 +43964,7 @@ const Runtime_Row Runtime_Master_Release_Text[] = {
     "  br label %out\n"
     "\n"
     "out:\n"
+    "  call void @__ada_joiner_wake()\n"
     "  ret void\n")
 
   RUNTIME_ROUTINE (ROUTINE, "__ada_task_independent", "void ()",
@@ -44709,7 +44716,7 @@ const Runtime_Row Runtime_Parallel_Chunk_Text[] = {
 const Runtime_Row Runtime_Join_All_Text[] = {
   RUNTIME_DEFINED (LARGE_ROUTINE, "void", "__ada_join_all", (), "",
                    "__ada_rt_lock __master_done __all_tasks __ada_task_signal __ada_rt_unlock "
-                   "__ada_task_join",
+                   "__ada_joiner_word __ada_joiner_parked __ada_wait_word __ada_task_join",
     "entry:\n"
     "  call void @__ada_rt_lock()\n"
     "  store i8 1, ptr @__master_done  ; the terminate alternatives may die\n"
@@ -44738,7 +44745,26 @@ const Runtime_Row Runtime_Join_All_Text[] = {
     "pop:\n"
     "  %tcb        = load atomic ptr, ptr @__all_tasks acquire, align 8\n"
     "  %all_joined = icmp eq ptr %tcb, null\n"
-    "  br i1 %all_joined, label %exit, label %take\n"
+    "  br i1 %all_joined, label %exit, label %check_body\n"
+    "\n"
+    "check_body:\n"
+    "  %body_addr = " TASK_FIELD ("%tcb", BODY_FUNCTION) "\n"
+    "  %body      = load ptr, ptr %body_addr\n"
+    "  %no_body   = icmp eq ptr %body, null\n"
+    "  br i1 %no_body, label %take, label %check_completed\n"
+    "\n"
+    "check_completed:\n"
+    "  %completed_addr = " TASK_FIELD ("%tcb", COMPLETED) "\n"
+    "  %completed      = load i8, ptr %completed_addr\n"
+    "  %is_completed   = icmp ne i8 %completed, 0\n"
+    "  br i1 %is_completed, label %take, label %wait\n"
+    "\n"
+    "wait:\n"
+    "  %seq = load atomic i32, ptr @__ada_joiner_word acquire, align 4\n"
+    "  call void @__ada_rt_unlock()\n"
+    "  %_expired = call i32 @__ada_wait_word(ptr @__ada_joiner_word, i32 %seq"
+      ", ptr @__ada_joiner_parked, i32 0, i64 " ADA_DEADLINE_NEVER ")\n"
+    "  br label %loop\n"
     "\n"
     "take:\n"
     "  %next_task_addr = " TASK_FIELD ("%tcb", ALL_TASKS_NEXT) "\n"
@@ -49474,6 +49500,10 @@ const Runtime_Row Runtime_Globals_Text[] = {
     "@__all_tasks = linkonce_odr global ptr null\n")
   RUNTIME_ROW (OBJECT, "__master_done", "i8", "",
     "@__master_done = linkonce_odr global i8 0\n")
+  RUNTIME_ROW (OBJECT, "__ada_joiner_word", "i32", "",
+    "@__ada_joiner_word = linkonce_odr global i32 0\n")
+  RUNTIME_ROW (OBJECT, "__ada_joiner_parked", "i32", "",
+    "@__ada_joiner_parked = linkonce_odr global i32 0\n")
   RUNTIME_ROW (OBJECT, "__ada_spin_cores", "i32", "",
     "; The number of online cores as __ada_tasking_init found it, or 0 if the\n"
     "; host doesn't say, and the number of running task threads, raised once a\n"
