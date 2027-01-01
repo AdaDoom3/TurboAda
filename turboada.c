@@ -6737,6 +6737,8 @@ Node *Parse_Case_Statement (Parser *parser) {
     Parse_Body_Statement_Sequence (parser, &sequence->block_statement.statements, TK_CASE);
 
     if (not Node_List_Has_Statement (&sequence->block_statement.statements)
+        and (sequence->block_statement.statements.count == 0
+             or not Extensions_Apply_At (alternative->location))
         and alternative->location.line != Get_Location (parser).line)
       Reject_At (alternative->location,
                  "an empty case alternative must be given as an explicit null statement");
@@ -19426,6 +19428,19 @@ Node *Synthesize_Infix_From_Apply (Node *node, Token_Kind operator) {
   return infix;
 }
 
+bool Index_Argument_May_Be_Overloaded (const Node *argument) {
+  switch (argument->kind) {
+    case NK_IDENTIFIER:
+    case NK_SELECTED:
+    case NK_APPLY:
+    case NK_UNARY_OPERATION:
+    case NK_BINARY_OPERATION:
+    case NK_IF_EXPRESSION:
+    case NK_CASE_EXPRESSION: return true;
+    default:                 return false;
+  }
+}
+
 bool Index_Argument_Admits_Type (Node *argument, Type *index_type) {
   if (not argument or not index_type or not argument->type) return true;
   if (Type_Covers_Strict (index_type, argument->type)) return true;
@@ -19924,6 +19939,9 @@ Type *Resolve_Apply_As_Indexed_Component (Node *apply, Type *array_type) {
       Resolve (argument, Expecting (index_type));
     else if (not Interpret_As_User_Literal (argument, index_type))
       Take_Generalized_Reference (argument, index_type);
+    if (Index_Argument_May_Be_Overloaded (argument)
+        and not Index_Argument_Admits_Type (argument, index_type))
+      Resolve (argument, Expecting (index_type));
     if (not Index_Argument_Admits_Type (argument, index_type)) {
       Slice index_name = Describe_Type (index_type);
       Reject (argument, "the index for dimension %u must be of type '%.*s', not %s", i + 1,
@@ -27418,7 +27436,8 @@ Type *Resolve (Node *node, Resolution_Context context) {
     case NK_SELECTED:
       if (node->type and (node->kind == NK_APPLY ? node->apply.resolution == APPLY_CALL
                                                    or node->apply.resolution == APPLY_INDEX
-                          : node->symbol and node->symbol->kind == SYMBOL_LITERAL)
+                          : node->symbol and (node->symbol->kind == SYMBOL_LITERAL
+                                              or node->symbol->kind == SYMBOL_FUNCTION))
           and not Type_Covers_Strict (operand_type, node->type)) {
         Commit (node, NULL);
         node->type = operand_type;
@@ -123349,6 +123368,12 @@ const char *Project_Canonical_Path (Slice path) {
   return resolved;
 }
 
+Slice Project_Directory_Prefix (const Project *project) {
+  Slice directory = Slice_Of_Text (Project_Canonical_Path (Slice_Of_Text (project->directory)));
+  if (directory.length and directory.data[directory.length - 1] == '/') return directory;
+  return Slice_Of_Text (Arena_Format ("%.*s/", (int) directory.length, directory.data));
+}
+
 bool Project_Values_Are_One (Project_Text_Kind kind, Slice left, Slice right) {
   if (Slices_Equal (left, right))                              return true;
   if (kind != PROJECT_TEXT_PATH)                               return false;
@@ -126107,7 +126132,7 @@ Gpr_Value Project_Gpr_Reference (Gpr_Parser *parser, const Gpr_Name *name, bool 
       if (not Slices_Match (attribute, Slice_Of_Text (Project_Gpr_Self_Name[i])))
         continue;
       Project_Gpr_Value_Add (&value, i == GPR_SELF_NAME ? target->name
-                           : Slice_Of_Text (target->directory));
+                           : Project_Directory_Prefix (target));
       return value;
     }
 

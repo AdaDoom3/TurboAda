@@ -10738,6 +10738,7 @@ void           Note_An_Allocator_Of_The_Call      (Node *actual, Parameter_Mode_
                                                    Type *formal_type);
 void           Bind_Call_To                       (Node *call, Symbol *callee);
 bool           Same_Nominal_Type                  (Type *left, Type *right);
+bool           Index_Argument_May_Be_Overloaded   (const Node *argument);
 bool           Index_Argument_Admits_Type         (Node *argument, Type *index_type);
 bool           Retry_Expanded_Operator_As_Infix   (Node *apply, Symbol *operator_symbol,
                                                    Token_Kind operator_token, Type **actual_types);
@@ -31072,6 +31073,7 @@ void Project_Normalize_Path (char *path);
 const char *Project_Resolve_Path (const char *directory, Slice name);
 const char *Project_Own_Text (const char *text);
 const char *Project_Canonical_Path (Slice path);
+Slice Project_Directory_Prefix (const Project *project);
 bool Project_Values_Are_One (Project_Text_Kind kind, Slice left, Slice right);
 void Project_Reject (Location at, const char *message);
 void Project_Warn (Location at, const char *message);

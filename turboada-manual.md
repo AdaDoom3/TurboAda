@@ -25731,7 +25731,8 @@ packages that `renames` or `extends` a package of another project; and
 `null;`. Values are strings and lists joined by `&`, where a list may
 follow a list or begin the expression but never follow a string (`"a" &
 ("b")` is an error saying which side has to change). A reference names a
-variable, `Project'Name`, `Project'Project_Dir`, an attribute of this
+variable, `Project'Name`, `Project'Project_Dir` (the absolute directory of
+the project file, ending in `/`), an attribute of this
 project, of an imported or extended one (`Base'Object_Dir`), or of one of
 their packages with its index (`Base.Compiler'Switches ("Ada")`); a
 reference to an attribute not yet written answers with its default.
