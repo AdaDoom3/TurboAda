@@ -26472,14 +26472,21 @@ What differs is this:
   take their container as an ordinary `in` or `in out` parameter, not an
   aliased one; the reference designates the element in the container's
   storage and stays valid until the element is deleted or moved.
-- Tampering with cursors or with elements is detected, and raises
-  Program_Error, while a callback of the same container runs —
-  `Query_Element`, `Update_Element`, the `Iterate` that takes a procedure,
-  `Update_Element_Preserving_Key` — and while a holder's element is being
-  queried or updated. A `for` loop and a reference do not hold the
-  container busy: inserting or deleting inside `for E of V` is not
-  detected, and its effect is not defined. `Reference_Preserving_Key` does
-  not check, when the reference is gone, that the key was preserved.
+- Tampering with cursors is detected, and raises Program_Error, while a
+  callback of the same container runs — `Query_Element`,
+  `Update_Element`, the `Iterate` that takes a procedure,
+  `Update_Element_Preserving_Key` — while a `for` loop or an iterator
+  runs over it, and while a reference to one of its elements exists. The
+  reference that `V (I)` or `M (Key)` makes in a statement exists until
+  the statement ends, so `V.Append (V (1))` raises Program_Error;
+  `V.Append (V.Element (1))` does not. Tampering with elements is
+  detected in the containers of indefinite elements only: where the
+  elements are definite, as Ada 2022 has it, `Replace`,
+  `Replace_Element` and `Swap` are allowed while a reference exists, so
+  `M.Replace (Key, M (Key) + 1)` is. A holder refuses to replace its
+  element while a reference to it exists or a callback has it.
+  `Reference_Preserving_Key` does not check, when the reference is gone,
+  that the key was preserved.
 - The aspects `Aggregate`, `Stable_Properties`, `Nonblocking` and `Global`,
   and the preconditions and postconditions the standard writes, are not
   given; the checks they express are made by the bodies, and raise the

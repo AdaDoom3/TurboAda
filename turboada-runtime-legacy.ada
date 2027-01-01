@@ -8471,6 +8471,7 @@ package Ada.Containers.Implementation is
       with function Copy (Item : Stored) return Stored;
       with function Pointer (Item : Stored_Access) return Element_Access;
       with procedure Free (Item : in out Stored);
+      Indirect : Boolean;
     package Storage is
       function Fetch (Item : Stored_Access) return Element_Type is (Pointer (Item).all);
     end;
@@ -8481,7 +8482,7 @@ package Ada.Containers.Implementation is
       function Store (Item : Element_Type) return Element_Type is (Item);
       function Pointer (Item : Element_Access) return Element_Access is (Item);
       procedure Free (Item : in out Element_Type) is null;
-      package Policy is new Storage (Element_Type, Element_Type, Element_Access, Element_Access, Store, Store, Pointer, Free);
+      package Policy is new Storage (Element_Type, Element_Type, Element_Access, Element_Access, Store, Store, Pointer, Free, False);
     end;
     generic
       type Element_Type (<>) is private;
@@ -8492,7 +8493,7 @@ package Ada.Containers.Implementation is
       function Copy (Item : Element_Access) return Element_Access is (new Element_Type'(Item.all));
       function Pointer (Item : Stored_Access) return Element_Access is (Item.all);
       procedure Free (Item : in out Element_Access);
-      package Policy is new Storage (Element_Type, Element_Access, Stored_Access, Element_Access, Store, Copy, Pointer, Free);
+      package Policy is new Storage (Element_Type, Element_Access, Stored_Access, Element_Access, Store, Copy, Pointer, Free, True);
     end;
     generic
       type Item_Type is private;
@@ -9738,7 +9739,7 @@ package body Ada.Containers.Implementation is
           return True;
         end;
       function Tampering_With_Cursors_Prohibited (Container : Map) return Boolean is (Cursors_Prohibited (Counts (Data (Container))));
-      function Tampering_With_Elements_Prohibited (Container : Map) return Boolean is (Elements_Prohibited (Counts (Data (Container))));
+      function Tampering_With_Elements_Prohibited (Container : Map) return Boolean is (Elements.Indirect and then Elements_Prohibited (Counts (Data (Container))));
       function Empty (Capacity : Count_Type) return Map is ((Capacity => Capacity, Guard => (Data => New_Data)));
       function Length (Container : Map) return Count_Type is (declare Held : Lock_Hold (Lock (Container), Reading); begin Length (Data (Container)));
       procedure Clear (Container : in out Map) is Held : Lock_Hold (Lock (Container), Writing); begin Clear (Data (Container)); end;
@@ -9754,7 +9755,7 @@ package body Ada.Containers.Implementation is
         Held : Lock_Hold (Lock (Container), Writing);
         Node : constant Node_Access := Checked (Container, Position);
         begin
-          Check_Elements (Counts (Data (Container)));
+          if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
           Put (Node, New_Item);
         end;
       procedure Query_Element (Position : Cursor; Process : not null access procedure (Key : Key_Type; Element : Element_Type)) is
@@ -9858,7 +9859,7 @@ package body Ada.Containers.Implementation is
           if Added then
             Node.Item.Element := Elements.Store (New_Item);
           else
-            Check_Elements (Counts (Data (Container)));
+            if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
             Put (Node, Key, New_Item);
           end if;
         end;
@@ -9866,7 +9867,7 @@ package body Ada.Containers.Implementation is
         Held : Lock_Hold (Lock (Container), Writing);
         Node : constant Node_Access := Found (Container, Key);
         begin
-          Check_Elements (Counts (Data (Container)));
+          if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
           Put (Node, Key, New_Item);
         end;
       procedure Exclude (Container : in out Map; Key : Key_Type) is Held : Lock_Hold (Lock (Container), Writing); begin Check_Cursors (Counts (Data (Container))); Remove (Data (Container), Search.Find (Root (Container), Key)); end;
@@ -10398,7 +10399,7 @@ package body Ada.Containers.Implementation is
           return True;
         end;
       function Tampering_With_Cursors_Prohibited (Container : Map) return Boolean is (Cursors_Prohibited (Counts (Data (Container))));
-      function Tampering_With_Elements_Prohibited (Container : Map) return Boolean is (Elements_Prohibited (Counts (Data (Container))));
+      function Tampering_With_Elements_Prohibited (Container : Map) return Boolean is (Elements.Indirect and then Elements_Prohibited (Counts (Data (Container))));
       function Empty (Capacity : Count_Type := 10; Limit : Count_Type := Count_Type'Last) return Map is
         Result : Map (Limit);
         begin
@@ -10426,7 +10427,7 @@ package body Ada.Containers.Implementation is
         Held : Lock_Hold (Lock (Container), Writing);
         Node : constant Node_Access := Checked (Container, Position);
         begin
-          Check_Elements (Counts (Data (Container)));
+          if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
           Put (Node, New_Item);
         end;
       procedure Query_Element (Position : Cursor; Process : not null access procedure (Key : Key_Type; Element : Element_Type)) is
@@ -10530,7 +10531,7 @@ package body Ada.Containers.Implementation is
           if Added then
             Node.Item.Element := Elements.Store (New_Item);
           else
-            Check_Elements (Counts (Data (Container)));
+            if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
             Put (Node, Key, New_Item);
           end if;
         end;
@@ -10538,7 +10539,7 @@ package body Ada.Containers.Implementation is
         Held : Lock_Hold (Lock (Container), Writing);
         Node : constant Node_Access := Found (Container, Key);
         begin
-          Check_Elements (Counts (Data (Container)));
+          if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
           Put (Node, Key, New_Item);
         end;
       procedure Exclude (Container : in out Map; Key : Key_Type) is Held : Lock_Hold (Lock (Container), Writing); begin Check_Cursors (Counts (Data (Container))); Remove (Data (Container), Search.Find (Data (Container), Key)); end;
@@ -11150,7 +11151,7 @@ package body Ada.Containers.Implementation is
       function Tampering_With_Cursors_Prohibited (Container : Vector) return Boolean is
         (Container.Handle.Data /= null and then (Container.Handle.Data.Busy > 0 or else Container.Handle.Data.Lock > 0));
       function Tampering_With_Elements_Prohibited (Container : Vector) return Boolean is
-        (Container.Handle.Data /= null and then Container.Handle.Data.Lock > 0);
+        (Indirect and then Container.Handle.Data /= null and then Container.Handle.Data.Lock > 0);
       function Maximum_Length return Count_Type is
         (if Index_Type'Pos (Index_Type'Last) - Index_Type'Pos (Index_Type'First) >= Count_Type'Pos (Count_Type'Last)
          then Count_Type'Last else Count_Type (Index_Type'Pos (Index_Type'Last) - Index_Type'Pos (Index_Type'First) + 1));
@@ -11471,7 +11472,7 @@ package body Ada.Containers.Implementation is
       procedure Reverse_Elements (Container : in out Vector) is
         Last : constant Extended_Index := Last_Of (Container);
         begin
-          Check_Elements (Container);
+          Check_Cursors (Container);
           for I in Index_Type'First .. Index_After (Length (Container) / 2) loop
             Exchange (Container.Handle.Data, I, Last - (I - Index_Type'First));
           end loop;
@@ -12407,7 +12408,7 @@ package body Ada.Containers.Implementation is
       function Tampering_With_Cursors_Prohibited (Container : List) return Boolean is
         (Container.Handle.Data /= null and then (Container.Handle.Data.Busy > 0 or else Container.Handle.Data.Lock > 0));
       function Tampering_With_Elements_Prohibited (Container : List) return Boolean is
-        (Container.Handle.Data /= null and then Container.Handle.Data.Lock > 0);
+        (Indirect and then Container.Handle.Data /= null and then Container.Handle.Data.Lock > 0);
       function Empty (Capacity : Count_Type := 10) return List is
         Result : List (if Bounded then Capacity else 0);
         begin
@@ -13651,7 +13652,7 @@ package body Ada.Containers.Implementation is
     function Tampering_With_Cursors_Prohibited (Container : Tree) return Boolean is
       (Data (Container) /= null and then (Data (Container).Busy > 0 or else Data (Container).Lock > 0));
     function Tampering_With_Elements_Prohibited (Container : Tree) return Boolean is
-      (Data (Container) /= null and then Data (Container).Lock > 0);
+      (Indirect and then Data (Container) /= null and then Data (Container).Lock > 0);
     procedure Check_Cursors (Container : Tree) is
       begin
         if Tampering_With_Cursors_Prohibited (Container) then raise Program_Error; end if;
