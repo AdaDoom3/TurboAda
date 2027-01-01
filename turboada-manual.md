@@ -16466,6 +16466,8 @@ performed in some order that is otherwise not defined by the language.
 > make them unnecessary. A call of a subprogram, the instantiation of a
 > generic unit and the activation of a task each check that the body
 > concerned has been elaborated, and PROGRAM_ERROR is raised otherwise.
+> The message of the exception names the subprogram whose body was not yet
+> elaborated.
 > The check is made for a call written in the elaboration code of a unit,
 > for a call made from a subprogram that elaboration code calls, at any
 > depth, and for a call through an access-to-subprogram value. It applies

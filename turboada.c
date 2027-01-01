@@ -62166,6 +62166,25 @@ bool Instance_Check_Is_Deferred (Symbol *template_symbol,
          Elaboration_Root_Unit (instance_symbol);
 }
 
+const char *Spell_Elaborated_Entity (const Symbol *entity) {
+  const char *spelled = Arena_Format ("%.*s", (int) entity->name.length, entity->name.data);
+  for (const Symbol *scope = entity->parent; scope; scope = scope->parent)
+    spelled = Arena_Format ("%.*s.%s", (int) scope->name.length, scope->name.data, spelled);
+  return spelled;
+}
+
+void Emit_Elaborated_Check (u32 condition, bool raise_on_true, const char *message) {
+  u32 raise_label    = Emit_Label ();
+  u32 continue_label = Emit_Label ();
+  Emit_Branch_Weighted ((I1){ condition }, raise_on_true ? raise_label : continue_label,
+                        raise_on_true ? continue_label : raise_label,
+                        raise_on_true ? BRANCH_COLD_WHEN_TRUE : BRANCH_COLD_WHEN_FALSE);
+  Emit_Label_Here (raise_label);
+  Emit_Pending_Message_Text (message);
+  Emit_Raise_Exception_Here ("program_error", "body not yet elaborated");
+  Emit_Label_Here (continue_label);
+}
+
 void Emit_Elaboration_Check (Symbol *callee) {
   Emit_Elaboration_Check_From (callee, ELABORATION_PLACE_IN_SEQUENCE);
 }
@@ -62174,8 +62193,9 @@ void Emit_Elaboration_Check_From (Symbol *callee, Elaboration_Place place) {
   Symbol *guard = cg->function.body_open ? Required_Elaboration_Guard (callee, place) : NULL;
   u32     flag  = guard ? Emit_Elaboration_Flag_Load (guard) : 0;
   if (flag)
-    Emit_Check_With_Raise_Named (flag, false, "program_error",
-                                 "subprogram body not yet elaborated");
+    Emit_Elaborated_Check (flag, false,
+                           Arena_Format ("the body of %s is not yet elaborated",
+                                         Spell_Elaborated_Entity (guard)));
 }
 
 void Note_Elaboration_Invocation (Symbol *callee) {
@@ -85076,8 +85096,7 @@ void Emit_Created_Task_Activation (Type       *object_type,
 
   u32 unelaborated = Emit_Task_Body_Unelaborated (object_type, 0);
   if (unelaborated)
-    Emit_Check_With_Raise_Named (unelaborated, true, "program_error",
-                                 "task body not yet elaborated");
+    Emit_Elaborated_Check (unelaborated, true, TASK_BODY_UNELABORATED);
 
   Emit_Created_Task_Operation (object_type, address, element_count,
                                element_size, COMPONENT_TASK_CREATE, 0,
@@ -93059,7 +93078,8 @@ void Emit_Activate_Pending_Tasks_Range (u32 from, u32 to) {
       for (u32 i = from; i < to; i++)
         Emit_Pending_Entry_Operation (cg->tasking.activations.items[i],
                                       COMPONENT_TASK_COMPLETE, 0);
-      Emit_Raise_Program_Error ("task body not yet elaborated");
+      Emit_Pending_Message_Text (TASK_BODY_UNELABORATED);
+      Emit_Raise_Exception_Here ("program_error", "task body not yet elaborated");
       Emit_Label_Here (success_label);
     }
   }
@@ -100657,8 +100677,7 @@ void Emit_Package_Task_Activation (Node_List *const *lists,
                                  Task_Object_Elaboration_Tested);
   u32 unelaborated = cg->tasking.task_activation_unelaborated;
   if (unelaborated)
-    Emit_Check_With_Raise_Named (unelaborated, true, "program_error",
-                                 "task body not yet elaborated");
+    Emit_Elaborated_Check (unelaborated, true, TASK_BODY_UNELABORATED);
   Walk_Task_Object_Declarations (lists, list_count, Task_Object_Started);
 }
 
@@ -105400,6 +105419,16 @@ void ALI_Collect_Unit (ALI_Info *ali, Node *compilation_unit, const char *source
       Unit_Name_To_File (with.name, ".ali", file_name, sizeof file_name);
       with.ali_file = Arena_Duplicate_Slice (Slice_Of_Text (file_name));
     }
+    for (Node *applying = compilation_unit; applying and with.name.length;
+         applying = Unit_Whose_Context_Also_Applies (applying))
+      For_Each_Context_Clause_Name (applying->compilation_unit.context,
+                                    ELABORATE_PRAGMA_ARGUMENTS, argument) {
+        if (not Slices_Match (Flatten_Dotted_Name (argument), with.name)) continue;
+        if (argument_cursor.item->pragma_node.kind == PRAGMA_ELABORATE_ALL)
+          with.elaborate_all = true;
+        else
+          with.elaborate = true;
+      }
     Vector_Push (entry->withs, with);
   }
 
@@ -106319,6 +106348,13 @@ bool ALI_Take_Cache_Line (void *context, char **field, u32 count) {
     case ALI_LINE_Z:
       if (count > 1) ALI_Strip_Marker (field[1]);
       Vector_Push (entry->withs, Copy_String (count > 1 ? field[1] : ""));
+      for (u32 i = 2; i < count; i++) {
+        bool is_elaborate_all = strcmp (field[i], "EA") == 0;
+        if (is_elaborate_all or strcmp (field[i], "E") == 0)
+          Vector_Push (entry->elaborate_pragmas,
+                       ((ALI_Elaborate_Pragma){ .unit             = Copy_String (field[1]),
+                                                .is_elaborate_all = is_elaborate_all }));
+      }
       entry->names_a_limited_view |= ALI_Line_Kind_Of (field[0]) == ALI_LINE_Y;
       break;
     case ALI_LINE_XR: {
@@ -106712,11 +106748,73 @@ void Wire_External_Body_Dependences () {
     char            *path  = ALI_Find (name);
     ALI_Cache_Entry *entry = path ? ALI_Read (path) : NULL;
     if (not entry or entry->flags.is_pure) continue;
-    for (u32 i = 0; i < entry->withs.count; i++) {
-      Slice dependence_name = Slice_Of_Text (entry->withs.items[i]);
-      if (Slices_Match (dependence_name, name)) continue;
-      u32 dependence = Find_Elaboration_Vertex (dependence_name, UNIT_SPECIFICATION);
-      if (dependence) Add_Elaboration_Edge (dependence, number, EDGE_WITH);
+    Wire_Recorded_Context (entry, number);
+  }
+}
+
+void Wire_Recorded_Context (const ALI_Cache_Entry *entry, u32 body) {
+  for (u32 i = 0; i < entry->withs.count; i++) {
+    Slice name = Slice_Of_Text (entry->withs.items[i]);
+    if (Slices_Match (name, Elaboration_Vertex_Numbered (body)->name)) continue;
+    u32 dependence = Find_Elaboration_Vertex (name, UNIT_BODY)
+                     ? Elaboration_Vertex_Of (name, UNIT_SPECIFICATION)
+                     : Find_Elaboration_Vertex (name, UNIT_SPECIFICATION);
+    Add_Elaboration_Edge (dependence, body, EDGE_WITH);
+  }
+  for (u32 i = 0; i < entry->elaborate_pragmas.count; i++) {
+    const ALI_Elaborate_Pragma *written = &entry->elaborate_pragmas.items[i];
+    Add_Elaboration_Edge (Find_Elaboration_Vertex (Slice_Of_Text (written->unit), UNIT_BODY), body,
+                          written->is_elaborate_all ? EDGE_ELABORATE_ALL : EDGE_ELABORATE);
+  }
+  for (u32 i = 0; i < entry->stubs.count; i++) {
+    char            *path    = ALI_Find (Qualify_Name (Slice_Of_Text (entry->unit_name),
+                                                       Slice_Of_Text (entry->stubs.items[i])));
+    ALI_Cache_Entry *subunit = path ? ALI_Read (path) : NULL;
+    if (subunit) Wire_Recorded_Context (subunit, body);
+  }
+}
+
+void Collect_Needed_Units (u32 number, const Elaboration_Needs *needs, bool *reached) {
+  Vector_Of (u32) pending = { 0 };
+  Vector_Push (pending, number);
+  while (pending.count) {
+    u32 at = pending.items[--pending.count];
+    if (not at or reached[at]) continue;
+    reached[at] = true;
+    Slice name = Elaboration_Vertex_Numbered (at)->name;
+    Vector_Push (pending, Find_Elaboration_Vertex (name, UNIT_SPECIFICATION));
+    Vector_Push (pending, Find_Elaboration_Vertex (name, UNIT_BODY));
+    for (u32 i = 0; i < needs[at].count; i++) Vector_Push (pending, needs[at].items[i]);
+  }
+}
+
+void Extend_Elaborate_All () {
+  u32                vertex_count = Library_Elaboration.vertices.count;
+  Elaboration_Needs *needs        = Arena_Allocate ((vertex_count + 1) * sizeof *needs);
+  bool              *reached      = Arena_Allocate ((vertex_count + 1) * sizeof *reached);
+  memset (needs, 0, (vertex_count + 1) * sizeof *needs);
+  for (u32 number = 1; number <= vertex_count; number++) {
+    const Elaboration_Vertex *vertex = Elaboration_Vertex_Numbered (number);
+    for (u32 i = 0; i < vertex->successors.count; i++)
+      if (vertex->successors.items[i].kind == EDGE_WITH)
+        Vector_Push (needs[vertex->successors.items[i].successor], number);
+  }
+  for (u32 number = 1; number <= vertex_count; number++) {
+    bool collected = false;
+    for (u32 i = 0; i < Elaboration_Vertex_Numbered (number)->successors.count; i++) {
+      Elaboration_Edge edge = Elaboration_Vertex_Numbered (number)->successors.items[i];
+      if (edge.kind != EDGE_ELABORATE_ALL) continue;
+      if (not collected) {
+        memset (reached, 0, (vertex_count + 1) * sizeof *reached);
+        Collect_Needed_Units (number, needs, reached);
+        collected = true;
+      }
+      Slice dependent = Elaboration_Vertex_Numbered (edge.successor)->name;
+      for (u32 needed = 1; needed <= vertex_count; needed++)
+        if (reached[needed]
+            and Elaboration_Vertex_Numbered (needed)->part == UNIT_BODY
+            and not Slices_Match (Elaboration_Vertex_Numbered (needed)->name, dependent))
+          Add_Elaboration_Edge (needed, edge.successor, EDGE_ELABORATE);
     }
   }
 }
@@ -106737,6 +106835,7 @@ void Defer_To_External_Bodies () {
 
 bool Compute_Elaboration_Order () {
   Defer_To_External_Bodies ();
+  Extend_Elaborate_All ();
   u32 vertex_count = Library_Elaboration.vertices.count;
   for (u32 number = 1; number <= vertex_count; number++) {
     Elaboration_Vertex *vertex = Elaboration_Vertex_Numbered (number);
@@ -111588,13 +111687,23 @@ void Load_Library_Unit_Body (const Library_Unit_Load *load) {
     return;
   }
   Mark_Body_Loaded (name);
-  if (Body_Awaits_A_Unit_Of_This_Compilation (name, body_compilation_unit))
+  if (Body_Awaits_A_Declaration_Being_Loaded (unit, body_compilation_unit)
+      or Body_Awaits_A_Unit_Of_This_Compilation (name, body_compilation_unit))
     Vector_Push (Deferred_Library_Bodies, ((Deferred_Library_Body){
       .name                  = name,
       .body                  = body_compilation_unit,
       .code_already_compiled = code_already_compiled }));
   else
     Resolve_Library_Body (name, body_compilation_unit, code_already_compiled);
+}
+
+bool Body_Awaits_A_Declaration_Being_Loaded (Node *declaration, Node *body_compilation_unit) {
+  if (Loading_Packages.count == 0) return false;
+  if (not Specification_Declares_A_Generic_Unit (declaration)) return true;
+  For_Each_Context_Clause_Name (body_compilation_unit->compilation_unit.context,
+                                WITH_NAMES_WRITTEN_HERE, named)
+    if (Loading_Set_Contains (Flatten_Dotted_Name (named))) return true;
+  return false;
 }
 
 bool Context_Awaits_A_Unit_Of_This_Compilation (Node *compilation_unit) {
@@ -129585,7 +129694,7 @@ int Project_Link_Main (const Project_Source *main_source,
                                                   ATTR_C_DEFAULT_SWITCHES, source->simple,
                                                   source->plan.unit_index, S ("Ada"));
     const char   *wanted  = Project_Optimization_In (source->project, &compile);
-    if (wanted and (not chosen or strcmp (wanted, chosen) != 0) and
+    if (wanted and strcmp (wanted, chosen ? chosen : "-O2") != 0 and
         not request->optimization.given and Project_Note_Once (Slice_Of_Text (source->path)))
       Report_Driver_Warning ("'%s' asks for %s, but a program optimizes "
                              "once, at its native build; '%s' decides", source->path, wanted,

@@ -16984,6 +16984,10 @@ Symbol *Required_Elaboration_Guard             (Symbol *callee, Elaboration_Plac
 bool    Instance_Check_Is_Deferred             (Symbol *template_symbol,
                                                 Symbol *instance_symbol,
                                                 bool    is_package_instance);
+#define TASK_BODY_UNELABORATED "the body of a task being activated is not yet elaborated"
+
+const char *Spell_Elaborated_Entity (const Symbol *entity);
+void        Emit_Elaborated_Check   (u32 condition, bool raise_on_true, const char *message);
 void    Emit_Elaboration_Check                 (Symbol *callee);
 void    Emit_Elaboration_Check_From            (Symbol *callee, Elaboration_Place place);
 void    Note_Elaboration_Invocation            (Symbol *callee);
@@ -23148,7 +23152,7 @@ void Emit_Runtime_Group (u8 group, const Runtime_Profile *profile);
   _ (LIBRARY, NONE,   RUNTIME_TEXT (Runtime_Dynamic_Library_Text))        \
   _ (LIBRARY, NONE,   RUNTIME_CALL (Emit_Runtime_Image_Attributes))
 
-#define ALI_VERSION "Ada83 library v9"
+#define ALI_VERSION "Ada83 library v10"
 
 Slice Qualify_Name (Slice prefix, Slice simple);
 
@@ -23311,6 +23315,11 @@ typedef struct {
   Vector_Of (ALI_Shape_Index)     shape_indices;
 } ALI_Export;
 
+typedef struct {
+  char *unit;
+  bool  is_elaborate_all;
+} ALI_Elaborate_Pragma;
+
 typedef struct ALI_Cache_Entry_Forward {
   char                  *unit_name;
   char                  *source_file;
@@ -23325,6 +23334,8 @@ typedef struct ALI_Cache_Entry_Forward {
   Vector_Of (char *)     elaborates;
   Vector_Of (char *)     stubs;
   Vector_Of (ALI_Export) exports;
+  Vector_Of (ALI_Elaborate_Pragma)
+                         elaborate_pragmas;
 } ALI_Cache_Entry;
 
 Vector_Of (ALI_Cache_Entry *) ALI_Cache;
@@ -23677,6 +23688,8 @@ typedef struct {
   Vector_Of (u32)              predecessors;
 } Elaboration_Vertex;
 
+typedef Vector_Of (u32) Elaboration_Needs;
+
 typedef struct {
   u32  vertex;
   u8   rank;
@@ -23729,6 +23742,9 @@ u32  Take_Elaboration_Candidate  ();
 void Elaborate_Vertex            (u32 number);
 void Await_Vertex                (u32 number, u32 stamp);
 void Wire_External_Body_Dependences ();
+void Wire_Recorded_Context       (const ALI_Cache_Entry *entry, u32 body);
+void Collect_Needed_Units        (u32 number, const Elaboration_Needs *needs, bool *reached);
+void Extend_Elaborate_All        ();
 void Defer_To_External_Bodies    ();
 bool Compute_Elaboration_Order   ();
 
@@ -24365,6 +24381,7 @@ void  Load_Child_Library_Unit                (Slice name, Unit_Source given);
 void  Mark_Exported_Objects_Package_Level    (Symbol *package);
 bool  Compilation_Holds_A_Subunit_Of         (Slice name);
 void  Load_Library_Unit_Body                 (const Library_Unit_Load *load);
+bool  Body_Awaits_A_Declaration_Being_Loaded (Node *declaration, Node *body_compilation_unit);
 bool  Context_Awaits_A_Unit_Of_This_Compilation (Node *compilation_unit);
 bool  Subunits_Await_A_Unit_Of_This_Compilation (Slice parent_name, Node *body);
 bool  Body_Awaits_A_Unit_Of_This_Compilation (Slice name, Node *body_compilation_unit);
