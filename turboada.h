@@ -38660,7 +38660,7 @@ typedef struct {
   _ (WIN32, "DuplicateHandle", "declare i32 ", " (ptr, ptr, ptr, ptr, i32, i32, i32)")          \
   _ (WIN32, "SetThreadAffinityMask", "declare iPTR ", " (ptr, iPTR)")                           \
   _ (WIN32, "SetThreadDescription", "declare i32 ", " (ptr, ptr)")                              \
-  _ (WIN32, "GetSystemTimeAsFileTime", "declare void ", " (ptr)")                               \
+  _ (WIN32, "GetSystemTimePreciseAsFileTime", "declare void ", " (ptr)")                        \
   _ (WIN32, "Sleep", "declare void ", " (i32)")                                                 \
   _ (WIN32, "GetActiveProcessorCount", "declare i32 ", " (i16)")                                \
   _ (WIN32, "SwitchToThread", "declare i32 ", " ()")                                            \
@@ -49776,11 +49776,13 @@ const Runtime_Row Runtime_Windows_Threads_Text[] = {
   RUNTIME_ROWS_END };
 
 const Runtime_Row Runtime_Windows_Clock_Text[] = {
-  RUNTIME_ROW (ROUTINE, "__ada_rt_now_ns", "i64 ()", "GetSystemTimeAsFileTime",
-    "; Nanoseconds since the Unix epoch, from the 100 ns FILETIME clock.\n"
+  RUNTIME_ROW (ROUTINE, "__ada_rt_now_ns", "i64 ()", "GetSystemTimePreciseAsFileTime",
+    "; Nanoseconds since the Unix epoch, from the 100 ns FILETIME clock. The\n"
+    "; plain GetSystemTimeAsFileTime only moves at each system tick, up to 16 ms\n"
+    "; apart, so a delay timed by the performance counter could measure short.\n"
     "define linkonce_odr i64 @__ada_rt_now_ns() nounwind willreturn {\n"
     "  %ft = alloca i64, align 8\n"
-    "  call void @GetSystemTimeAsFileTime(ptr %ft)\n"
+    "  call void @GetSystemTimePreciseAsFileTime(ptr %ft)\n"
     "  %t    = load i64, ptr %ft\n"
     "  %unix = sub i64 %t, 116444736000000000  ; 1601 to 1970\n"
     "  %ns   = mul i64 %unix, 100\n"
