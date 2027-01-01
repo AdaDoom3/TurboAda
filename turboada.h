@@ -10739,6 +10739,7 @@ void           Note_An_Allocator_Of_The_Call      (Node *actual, Parameter_Mode_
 void           Bind_Call_To                       (Node *call, Symbol *callee);
 bool           Same_Nominal_Type                  (Type *left, Type *right);
 bool           Index_Argument_May_Be_Overloaded   (const Node *argument);
+Node          *Never_Discrete_Part                (Node *argument, Type *index_type);
 bool           Index_Argument_Admits_Type         (Node *argument, Type *index_type);
 bool           Retry_Expanded_Operator_As_Infix   (Node *apply, Symbol *operator_symbol,
                                                    Token_Kind operator_token, Type **actual_types);

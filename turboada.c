@@ -6902,7 +6902,7 @@ void Parse_Parallel_Arms (Parser *parser, Node *node, Slice name) {
     Node *arm = Node_New (NK_BLOCK, Get_Location (parser));
     Parse_Statements_Until (parser, &arm->block_statement.statements,
                             TOKEN_CLASS_ENDS_ARM | TOKEN_CLASS_ENDS_STATEMENTS);
-    if (not Node_List_Has_Statement (&arm->block_statement.statements))
+    if (arm->block_statement.statements.count == 0)
       Reject_At (Get_Location (parser), "sequence of statements requires at least one statement");
     Note_Parallel_Flow_In (&arm->block_statement.statements, &(Parallel_Flow){ 0 });
     Node_List_Push (&node->parallel.arms, arm);
@@ -19441,8 +19441,23 @@ bool Index_Argument_May_Be_Overloaded (const Node *argument) {
   }
 }
 
+Node *Never_Discrete_Part (Node *argument, Type *index_type) {
+  if (argument->kind == NK_IF_EXPRESSION or argument->kind == NK_CASE_EXPRESSION) {
+    For_Each_Dependent_Expression (argument, dependent) {
+      Node *part = Never_Discrete_Part (dependent, index_type);
+      if (part) return part;
+    }
+    return NULL;
+  }
+  bool never = argument->kind == NK_STRING or argument->kind == NK_NULL
+               or argument->kind == NK_AGGREGATE;
+  return never and not User_Literal_Function_For (argument, index_type) ? argument : NULL;
+}
+
 bool Index_Argument_Admits_Type (Node *argument, Type *index_type) {
-  if (not argument or not index_type or not argument->type) return true;
+  if (not argument or not index_type) return true;
+  if (Never_Discrete_Part (argument, index_type)) return false;
+  if (not argument->type) return true;
   if (Type_Covers_Strict (index_type, argument->type)) return true;
   if (argument->kind == NK_CHARACTER)
     return Is_Character_Type (index_type);
@@ -19939,13 +19954,15 @@ Type *Resolve_Apply_As_Indexed_Component (Node *apply, Type *array_type) {
       Resolve (argument, Expecting (index_type));
     else if (not Interpret_As_User_Literal (argument, index_type))
       Take_Generalized_Reference (argument, index_type);
-    if (Index_Argument_May_Be_Overloaded (argument)
+    Node *refused = index_type ? Never_Discrete_Part (argument, index_type) : NULL;
+    if (not refused and Index_Argument_May_Be_Overloaded (argument)
         and not Index_Argument_Admits_Type (argument, index_type))
       Resolve (argument, Expecting (index_type));
     if (not Index_Argument_Admits_Type (argument, index_type)) {
       Slice index_name = Describe_Type (index_type);
-      Reject (argument, "the index for dimension %u must be of type '%.*s', not %s", i + 1,
-              (int) index_name.length, index_name.data, Describe_Operand (argument));
+      if (not refused) refused = argument;
+      Reject (refused, "the index for dimension %u must be of type '%.*s', not %s", i + 1,
+              (int) index_name.length, index_name.data, Describe_Operand (refused));
     }
   }
   return apply->type;
