@@ -420,21 +420,24 @@ package body Text_IO is
       File_Control_Blocks (Table_Slot).Look_Count := 0;
       -- Page_Active says the current page still awaits its terminator. A
       -- file opened for output starts on an empty page that is not yet
-      -- terminated; a file opened for appending ends in the terminator of
-      -- its last page.
+      -- terminated; a file opened for appending ends in a complete line,
+      -- and what is appended goes on from there.
       File_Control_Blocks (Table_Slot).Page_Active := File_Control_Blocks (Table_Slot).Mode = Out_File;
     end;
   -- Closing or resetting an output file has the effect of New_Page unless
   -- the current page is already terminated (RM A.10.2 (3)): a file nothing
-  -- was written to holds one empty line and one page.
+  -- was written to holds one empty line and one page.  The end of the file
+  -- stands for the terminator of its last page, as it does in GNAT, so no
+  -- form feed is written for it; one that New_Page wrote stays.
+  -- The line is ended by New_Line, as it may be the last its page has room
+  -- for.
   procedure Raw_Put (Table_Slot : Integer; C : Integer);
   procedure Terminate_Output (Table_Slot : Integer) is
     begin
       if File_Control_Blocks (Table_Slot).Mode /= In_File and File_Control_Blocks (Table_Slot).Page_Active then
         if File_Control_Blocks (Table_Slot).Col > 1 or File_Control_Blocks (Table_Slot).Line = 1 then
-          Raw_Put (Table_Slot, 10);
+          New_Line ((Handle => Table_Slot));
         end if;
-        Raw_Put (Table_Slot, 12);
         File_Control_Blocks (Table_Slot).Page_Active := False;
       end if;
     end;
@@ -1016,13 +1019,17 @@ package body Text_IO is
     begin
       New_Line ((Handle => Current_Output_Slot), Spacing);
     end;
+  -- A page terminator right after the line terminator is skipped with it,
+  -- and the end of the file is the terminator of the last page.
   procedure End_Line (Table_Slot : Integer) is
     C : Integer;
     begin
       File_Control_Blocks (Table_Slot).Col  := 1;
       File_Control_Blocks (Table_Slot).Line := File_Control_Blocks (Table_Slot).Line + 1;
-      if not File_Control_Blocks (Table_Slot).Is_Standard and then Raw_Peek (Table_Slot) = 12 then
-        C := Raw_Get (Table_Slot);
+      if File_Control_Blocks (Table_Slot).Is_Standard then return; end if;
+      C := Raw_Peek (Table_Slot);
+      if C < 0 or C = 12 then
+        if C = 12 then C := Raw_Get (Table_Slot); end if;
         File_Control_Blocks (Table_Slot).Line := 1;
         File_Control_Blocks (Table_Slot).Page := File_Control_Blocks (Table_Slot).Page + 1;
       end if;

@@ -8471,6 +8471,7 @@ package Ada.Containers.Implementation is
       with function Copy (Item : Stored) return Stored;
       with function Pointer (Item : Stored_Access) return Element_Access;
       with procedure Free (Item : in out Stored);
+      Indirect : Boolean;
     package Storage is
       function Fetch (Item : Stored_Access) return Element_Type is (Pointer (Item).all);
     end;
@@ -8481,7 +8482,7 @@ package Ada.Containers.Implementation is
       function Store (Item : Element_Type) return Element_Type is (Item);
       function Pointer (Item : Element_Access) return Element_Access is (Item);
       procedure Free (Item : in out Element_Type) is null;
-      package Policy is new Storage (Element_Type, Element_Type, Element_Access, Element_Access, Store, Store, Pointer, Free);
+      package Policy is new Storage (Element_Type, Element_Type, Element_Access, Element_Access, Store, Store, Pointer, Free, False);
     end;
     generic
       type Element_Type (<>) is private;
@@ -8492,7 +8493,7 @@ package Ada.Containers.Implementation is
       function Copy (Item : Element_Access) return Element_Access is (new Element_Type'(Item.all));
       function Pointer (Item : Stored_Access) return Element_Access is (Item.all);
       procedure Free (Item : in out Element_Access);
-      package Policy is new Storage (Element_Type, Element_Access, Stored_Access, Element_Access, Store, Copy, Pointer, Free);
+      package Policy is new Storage (Element_Type, Element_Access, Stored_Access, Element_Access, Store, Copy, Pointer, Free, True);
     end;
     generic
       type Item_Type is private;
@@ -9738,7 +9739,7 @@ package body Ada.Containers.Implementation is
           return True;
         end;
       function Tampering_With_Cursors_Prohibited (Container : Map) return Boolean is (Cursors_Prohibited (Counts (Data (Container))));
-      function Tampering_With_Elements_Prohibited (Container : Map) return Boolean is (Elements_Prohibited (Counts (Data (Container))));
+      function Tampering_With_Elements_Prohibited (Container : Map) return Boolean is (Elements.Indirect and then Elements_Prohibited (Counts (Data (Container))));
       function Empty (Capacity : Count_Type) return Map is ((Capacity => Capacity, Guard => (Data => New_Data)));
       function Length (Container : Map) return Count_Type is (declare Held : Lock_Hold (Lock (Container), Reading); begin Length (Data (Container)));
       procedure Clear (Container : in out Map) is Held : Lock_Hold (Lock (Container), Writing); begin Clear (Data (Container)); end;
@@ -9754,7 +9755,7 @@ package body Ada.Containers.Implementation is
         Held : Lock_Hold (Lock (Container), Writing);
         Node : constant Node_Access := Checked (Container, Position);
         begin
-          Check_Elements (Counts (Data (Container)));
+          if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
           Put (Node, New_Item);
         end;
       procedure Query_Element (Position : Cursor; Process : not null access procedure (Key : Key_Type; Element : Element_Type)) is
@@ -9858,7 +9859,7 @@ package body Ada.Containers.Implementation is
           if Added then
             Node.Item.Element := Elements.Store (New_Item);
           else
-            Check_Elements (Counts (Data (Container)));
+            if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
             Put (Node, Key, New_Item);
           end if;
         end;
@@ -9866,7 +9867,7 @@ package body Ada.Containers.Implementation is
         Held : Lock_Hold (Lock (Container), Writing);
         Node : constant Node_Access := Found (Container, Key);
         begin
-          Check_Elements (Counts (Data (Container)));
+          if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
           Put (Node, Key, New_Item);
         end;
       procedure Exclude (Container : in out Map; Key : Key_Type) is Held : Lock_Hold (Lock (Container), Writing); begin Check_Cursors (Counts (Data (Container))); Remove (Data (Container), Search.Find (Root (Container), Key)); end;
@@ -10398,7 +10399,7 @@ package body Ada.Containers.Implementation is
           return True;
         end;
       function Tampering_With_Cursors_Prohibited (Container : Map) return Boolean is (Cursors_Prohibited (Counts (Data (Container))));
-      function Tampering_With_Elements_Prohibited (Container : Map) return Boolean is (Elements_Prohibited (Counts (Data (Container))));
+      function Tampering_With_Elements_Prohibited (Container : Map) return Boolean is (Elements.Indirect and then Elements_Prohibited (Counts (Data (Container))));
       function Empty (Capacity : Count_Type := 10; Limit : Count_Type := Count_Type'Last) return Map is
         Result : Map (Limit);
         begin
@@ -10426,7 +10427,7 @@ package body Ada.Containers.Implementation is
         Held : Lock_Hold (Lock (Container), Writing);
         Node : constant Node_Access := Checked (Container, Position);
         begin
-          Check_Elements (Counts (Data (Container)));
+          if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
           Put (Node, New_Item);
         end;
       procedure Query_Element (Position : Cursor; Process : not null access procedure (Key : Key_Type; Element : Element_Type)) is
@@ -10530,7 +10531,7 @@ package body Ada.Containers.Implementation is
           if Added then
             Node.Item.Element := Elements.Store (New_Item);
           else
-            Check_Elements (Counts (Data (Container)));
+            if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
             Put (Node, Key, New_Item);
           end if;
         end;
@@ -10538,7 +10539,7 @@ package body Ada.Containers.Implementation is
         Held : Lock_Hold (Lock (Container), Writing);
         Node : constant Node_Access := Found (Container, Key);
         begin
-          Check_Elements (Counts (Data (Container)));
+          if Elements.Indirect then Check_Elements (Counts (Data (Container))); end if;
           Put (Node, Key, New_Item);
         end;
       procedure Exclude (Container : in out Map; Key : Key_Type) is Held : Lock_Hold (Lock (Container), Writing); begin Check_Cursors (Counts (Data (Container))); Remove (Data (Container), Search.Find (Data (Container), Key)); end;
@@ -11150,7 +11151,7 @@ package body Ada.Containers.Implementation is
       function Tampering_With_Cursors_Prohibited (Container : Vector) return Boolean is
         (Container.Handle.Data /= null and then (Container.Handle.Data.Busy > 0 or else Container.Handle.Data.Lock > 0));
       function Tampering_With_Elements_Prohibited (Container : Vector) return Boolean is
-        (Container.Handle.Data /= null and then Container.Handle.Data.Lock > 0);
+        (Indirect and then Container.Handle.Data /= null and then Container.Handle.Data.Lock > 0);
       function Maximum_Length return Count_Type is
         (if Index_Type'Pos (Index_Type'Last) - Index_Type'Pos (Index_Type'First) >= Count_Type'Pos (Count_Type'Last)
          then Count_Type'Last else Count_Type (Index_Type'Pos (Index_Type'Last) - Index_Type'Pos (Index_Type'First) + 1));
@@ -11471,7 +11472,7 @@ package body Ada.Containers.Implementation is
       procedure Reverse_Elements (Container : in out Vector) is
         Last : constant Extended_Index := Last_Of (Container);
         begin
-          Check_Elements (Container);
+          Check_Cursors (Container);
           for I in Index_Type'First .. Index_After (Length (Container) / 2) loop
             Exchange (Container.Handle.Data, I, Last - (I - Index_Type'First));
           end loop;
@@ -12407,7 +12408,7 @@ package body Ada.Containers.Implementation is
       function Tampering_With_Cursors_Prohibited (Container : List) return Boolean is
         (Container.Handle.Data /= null and then (Container.Handle.Data.Busy > 0 or else Container.Handle.Data.Lock > 0));
       function Tampering_With_Elements_Prohibited (Container : List) return Boolean is
-        (Container.Handle.Data /= null and then Container.Handle.Data.Lock > 0);
+        (Indirect and then Container.Handle.Data /= null and then Container.Handle.Data.Lock > 0);
       function Empty (Capacity : Count_Type := 10) return List is
         Result : List (if Bounded then Capacity else 0);
         begin
@@ -13651,7 +13652,7 @@ package body Ada.Containers.Implementation is
     function Tampering_With_Cursors_Prohibited (Container : Tree) return Boolean is
       (Data (Container) /= null and then (Data (Container).Busy > 0 or else Data (Container).Lock > 0));
     function Tampering_With_Elements_Prohibited (Container : Tree) return Boolean is
-      (Data (Container) /= null and then Data (Container).Lock > 0);
+      (Indirect and then Data (Container) /= null and then Data (Container).Lock > 0);
     procedure Check_Cursors (Container : Tree) is
       begin
         if Tampering_With_Cursors_Prohibited (Container) then raise Program_Error; end if;
@@ -19753,6 +19754,9 @@ package TurboAda.OS_Lib is
   -- error, shared with Ada.Text_IO; the others are files this package opens.
   type String_Access is access all String;
   procedure Free (X : in out String_Access);
+  type String_List is array (Positive range <>) of String_Access;
+  type String_List_Access is access all String_List;
+  procedure Free (Arg : in out String_List_Access);
   Directory_Separator : constant Character;
   pragma Import (C, Directory_Separator, "__ada_directory_separator");
   function Path_Separator return Character;
@@ -19776,8 +19780,22 @@ package TurboAda.OS_Lib is
   function Is_Regular_File  (Name : String) return Boolean;
   function Is_Directory     (Name : String) return Boolean;
   function Is_Absolute_Path (Name : String) return Boolean;
+  function Locate_Exec_On_Path (Exec_Name : String; Current_Dir_On_Win : Boolean := False)
+    return String_Access;
+  function Locate_Regular_File (File_Name : String; Path : String) return String_Access;
   function Getenv (Name : String) return String_Access;
   procedure Setenv (Name : String; Value : String);
+  subtype Argument_List is String_List;
+  subtype Argument_List_Access is String_List_Access;
+  procedure Normalize_Arguments (Args : in out Argument_List);
+  procedure Spawn (Program_Name : String; Args : Argument_List; Success : out Boolean);
+  function  Spawn (Program_Name : String; Args : Argument_List) return Integer;
+  procedure Spawn (Program_Name : String;
+                   Args         : Argument_List;
+                   Output_File  : String;
+                   Success      : out Boolean;
+                   Return_Code  : out Integer;
+                   Err_To_Out   : Boolean := True);
   function Errno_Message (Err : Integer; Default : String := "") return String;
   procedure OS_Exit (Status : Integer);
   pragma No_Return (OS_Exit);
@@ -19830,6 +19848,13 @@ package body TurboAda.OS_Lib is
   pragma Import (C, C_Environment_Value, "__ada_environment_value");
   function C_Environment_Set (Name, Value : System.Address) return Integer;
   pragma Import (C, C_Environment_Set, "__ada_environment_set");
+  function C_Directory_Current (Room : System.Address; Length : Size) return chars_ptr;
+  pragma Import (C, C_Directory_Current, "__ada_directory_current");
+  function C_Process_Can_Run (Path : System.Address) return Integer;
+  pragma Import (C, C_Process_Can_Run, "__ada_process_can_run");
+  function C_Process_Run (Arguments, Output : System.Address; Error_Too : Integer;
+                          Code : System.Address) return Integer;
+  pragma Import (C, C_Process_Run, "__ada_process_run");
   procedure C_Exit (Status : Integer);
   pragma Import (C, C_Exit, "exit");
   pragma No_Return (C_Exit);
@@ -19882,6 +19907,15 @@ package body TurboAda.OS_Lib is
   procedure Free (X : in out String_Access) is
     begin
       Free_String (X);
+    end;
+  procedure Free_List is new Unchecked_Deallocation (String_List, String_List_Access);
+  procedure Free (Arg : in out String_List_Access) is
+    begin
+      if Arg = null then return; end if;
+      for Index in Arg'Range loop
+        Free (Arg (Index));
+      end loop;
+      Free_List (Arg);
     end;
   function Path_Separator return Character is (if Directory_Separator = '\' then ';' else ':');
   function Open (Name : String; How : String) return File_Descriptor is
@@ -19974,14 +20008,110 @@ package body TurboAda.OS_Lib is
       Stream := C_Fopen (Text'Address, Modes'Address);
       return Stream /= System.Null_Address and then C_Fclose (Stream) = 0;
     end;
+  function Separates (Item : Character) return Boolean is
+    (Item = '/' or else (Directory_Separator = '\' and then Item = '\'));
   function Is_Absolute_Path (Name : String) return Boolean is
-    function Separates (Item : Character) return Boolean is
-      (Item = '/' or else (Directory_Separator = '\' and then Item = '\'));
     begin
       if Name'Length = 0 then return False; end if;
       if Separates (Name (Name'First)) then return True; end if;
       return Directory_Separator = '\' and then Name'Length >= 3
         and then Name (Name'First + 1) = ':' and then Separates (Name (Name'First + 2));
+    end;
+  -- An absolute name for Name, with no "." or ".." left in it.
+  function Full_Path (Name : String) return String is
+    Room   : String (1 .. 4096);
+    Here   : constant chars_ptr := (if Is_Absolute_Path (Name) then Null_Ptr
+                                    else C_Directory_Current (Room'Address, Room'Length));
+    Whole  : constant String    := (if Here = Null_Ptr then Name
+                                    else Value (Here) & Directory_Separator & Name);
+    Root   : constant Natural   := (if Whole'Length >= 3 and then Whole (Whole'First + 1) = ':'
+                                    then Whole'First + 2 else Whole'First);
+    Result : String (1 .. Whole'Length + 1);
+    Last   : Natural            := Root - Whole'First;
+    First  : Positive           := Root;
+    Stop   : Natural;
+    Prefix : constant Natural   := Last;
+    begin
+      Result (1 .. Last) := Whole (Whole'First .. Root - 1);
+      while First <= Whole'Last loop
+        Stop := First;
+        while Stop <= Whole'Last and then not Separates (Whole (Stop)) loop
+          Stop := Stop + 1;
+        end loop;
+        if Whole (First .. Stop - 1) = ".." then
+          while Last > Prefix and then Result (Last) /= Directory_Separator loop
+            Last := Last - 1;
+          end loop;
+          if Last > Prefix then Last := Last - 1; end if;
+        elsif Stop > First and then Whole (First .. Stop - 1) /= "." then
+          Last := Last + 1;
+          Result (Last) := Directory_Separator;
+          Result (Last + 1 .. Last + Stop - First) := Whole (First .. Stop - 1);
+          Last := Last + Stop - First;
+        end if;
+        First := Stop + 1;
+      end loop;
+      return Result (1 .. Last);
+    end;
+  function Locate (Name, Path : String; To_Run : Boolean) return String_Access is
+    function Serves (Candidate : String) return Boolean is
+      Text : constant String := Terminated (Candidate);
+      begin
+        return (if To_Run then not Is_Directory (Candidate)
+                               and then C_Process_Can_Run (Text'Address) /= 0
+                else Is_Regular_File (Candidate));
+      end;
+    First : Positive := Path'First;
+    Stop  : Natural;
+    begin
+      if Name'Length = 0 then return null; end if;
+      if Is_Absolute_Path (Name) then
+        return (if Serves (Name) then new String'(Name) else null);
+      end if;
+      if (for some Item of Name => Separates (Item)) and then Serves (Name) then
+        return new String'(Full_Path (Name));
+      end if;
+      loop
+        Stop := First;
+        while Stop <= Path'Last and then Path (Stop) /= Path_Separator loop
+          Stop := Stop + 1;
+        end loop;
+        declare
+          Folder    : constant String := (if Stop = First then "." else Path (First .. Stop - 1));
+          Candidate : constant String :=
+            (if Separates (Folder (Folder'Last)) then Folder & Name
+             else Folder & Directory_Separator & Name);
+          begin
+            if Serves (Candidate) then
+              return new String'(if Is_Absolute_Path (Candidate) then Candidate
+                                 else Full_Path (Candidate));
+            end if;
+          end;
+        exit when Stop > Path'Last;
+        First := Stop + 1;
+      end loop;
+      return null;
+    end;
+  function Locate_Regular_File (File_Name : String; Path : String) return String_Access is
+    (Locate (File_Name, Path, To_Run => False));
+  function Locate_Exec_On_Path (Exec_Name : String; Current_Dir_On_Win : Boolean := False)
+    return String_Access is
+    On_Windows : constant Boolean  := Directory_Separator = '\';
+    Suffixed   : constant Boolean  :=
+      Exec_Name'Length > 4
+      and then Exec_Name (Exec_Name'Last - 3) = '.'
+      and then Exec_Name (Exec_Name'Last - 2) in 'e' | 'E'
+      and then Exec_Name (Exec_Name'Last - 1) in 'x' | 'X'
+      and then Exec_Name (Exec_Name'Last) in 'e' | 'E';
+    Path       : String_Access     := Getenv ("PATH");
+    Found      : String_Access;
+    begin
+      Found := Locate ((if On_Windows and then not Suffixed and then Exec_Name'Length > 0
+                        then Exec_Name & ".exe" else Exec_Name),
+                       (if On_Windows and then Current_Dir_On_Win then ".;" else "") & Path.all,
+                       To_Run => True);
+      Free (Path);
+      return Found;
     end;
   function Getenv (Name : String) return String_Access is
     Text  : constant String    := Terminated (Name);
@@ -19994,6 +20124,94 @@ package body TurboAda.OS_Lib is
     Given : constant String := Terminated (Value);
     begin
       if C_Environment_Set (Named'Address, Given'Address) /= 0 then null; end if;
+    end;
+  procedure Normalize_Arguments (Args : in out Argument_List) is
+    -- Windows hands a program one command line, which its C runtime splits,
+    -- so an argument with a blank or a quote in it is written in quotes.
+    procedure Quote (Argument : in out String_Access) is
+      Quoted : String (1 .. 2 * Argument'Length + 3);
+      Last   : Positive := 1;
+      Needed : Boolean  := Argument'Length = 0;
+      begin
+        if Argument'Length > 0 and then Argument (Argument'First) = '"'
+          and then Argument (Argument'Last) = '"'
+        then
+          return;
+        end if;
+        Quoted (1) := '"';
+        for Item of Argument.all loop
+          Needed := Needed or else Item in '"' | ' ' | ASCII.HT;
+          if Item = '"' then
+            Last := Last + 1;
+            Quoted (Last) := '\';
+          end if;
+          Last := Last + 1;
+          Quoted (Last) := Item;
+        end loop;
+        if not Needed then return; end if;
+        if Quoted (Last) = '\' then
+          Last := Last + 1;
+          Quoted (Last) := '\';
+        end if;
+        Last := Last + 1;
+        Quoted (Last) := '"';
+        Free (Argument);
+        Argument := new String'(Quoted (1 .. Last));
+      end;
+    begin
+      if Directory_Separator /= '\' then return; end if;
+      for Argument of Args loop
+        Quote (Argument);
+      end loop;
+    end;
+  -- Runs the program to its end: False when Output names a file that cannot
+  -- be created, and otherwise its exit status in Code.
+  function Run (Program_Name : String; Args : Argument_List; Output : System.Address;
+                Err_To_Out : Boolean; Code : access Integer) return Boolean is
+    Words  : Argument_List (1 .. Args'Length + 1);
+    Vector : array (1 .. Args'Length + 2) of System.Address := (others => System.Null_Address);
+    Given  : Argument_List (1 .. Args'Length);
+    Done   : Boolean;
+    begin
+      for Index in Given'Range loop
+        Given (Index) := new String'(Args (Args'First + (Index - 1)).all);
+      end loop;
+      Normalize_Arguments (Given);
+      Words (1) := new String'(Terminated (Program_Name));
+      for Index in Given'Range loop
+        Words (Index + 1) := new String'(Terminated (Given (Index).all));
+        Free (Given (Index));
+      end loop;
+      for Index in Words'Range loop
+        Vector (Index) := Words (Index).all'Address;
+      end loop;
+      Done := C_Process_Run (Vector'Address, Output, Boolean'Pos (Err_To_Out), Code.all'Address) /= 0;
+      for Word of Words loop
+        Free (Word);
+      end loop;
+      return Done;
+    end;
+  function Spawn (Program_Name : String; Args : Argument_List) return Integer is
+    Code : aliased Integer := -1;
+    begin
+      return (if Run (Program_Name, Args, System.Null_Address, False, Code'Access) then Code
+              else -1);
+    end;
+  procedure Spawn (Program_Name : String; Args : Argument_List; Success : out Boolean) is
+    begin
+      Success := Spawn (Program_Name, Args) = 0;
+    end;
+  procedure Spawn (Program_Name : String;
+                   Args         : Argument_List;
+                   Output_File  : String;
+                   Success      : out Boolean;
+                   Return_Code  : out Integer;
+                   Err_To_Out   : Boolean := True) is
+    Name : constant String   := Terminated (Output_File);
+    Code : aliased Integer   := 0;
+    begin
+      Success     := Run (Program_Name, Args, Name'Address, Err_To_Out, Code'Access);
+      Return_Code := (if Success then Code else 0);
     end;
   function Errno_Message (Err : Integer; Default : String := "") return String is
     function C_Strerror (Code : Interfaces.C.int) return chars_ptr;

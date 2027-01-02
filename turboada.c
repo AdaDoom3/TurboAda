@@ -1396,6 +1396,7 @@ Scan_Index Scan_Source_File (const char *text, size_t length, const char *filena
   Scan_Index  index  = Scan_Source (marked ? text + Utf8_Byte_Order_Mark.length : text, limit,
                                     classes, structure);
   if (marked) index.encoding = SOURCE_ENCODING_UTF8;
+  else if (Source_Is_Read_By_Bytes) index.encoding = SOURCE_ENCODING_SINGLE_BYTE;
   Register_Source_For_Diagnostics (filename, &index);
   return index;
 }
@@ -6737,6 +6738,8 @@ Node *Parse_Case_Statement (Parser *parser) {
     Parse_Body_Statement_Sequence (parser, &sequence->block_statement.statements, TK_CASE);
 
     if (not Node_List_Has_Statement (&sequence->block_statement.statements)
+        and (sequence->block_statement.statements.count == 0
+             or not Extensions_Apply_At (alternative->location))
         and alternative->location.line != Get_Location (parser).line)
       Reject_At (alternative->location,
                  "an empty case alternative must be given as an explicit null statement");
@@ -6900,7 +6903,7 @@ void Parse_Parallel_Arms (Parser *parser, Node *node, Slice name) {
     Node *arm = Node_New (NK_BLOCK, Get_Location (parser));
     Parse_Statements_Until (parser, &arm->block_statement.statements,
                             TOKEN_CLASS_ENDS_ARM | TOKEN_CLASS_ENDS_STATEMENTS);
-    if (not Node_List_Has_Statement (&arm->block_statement.statements))
+    if (arm->block_statement.statements.count == 0)
       Reject_At (Get_Location (parser), "sequence of statements requires at least one statement");
     Note_Parallel_Flow_In (&arm->block_statement.statements, &(Parallel_Flow){ 0 });
     Node_List_Push (&node->parallel.arms, arm);
@@ -11891,12 +11894,14 @@ bool Object_Size_Is_Strided (Type *type) {
 }
 
 bool Accept_Formal_Is_Bound_By_Reference (Type *formal_type) {
+  if (Class_Wide_Is_Fat (formal_type)) return false;
   Type *type = Get_Underlying (formal_type);
   if (Is_Record (type)) return true;
   return Is_Array_Like (type) and not Type_Needs_Fat_Pointer (type) and Size_Of (type) == 0;
 }
 
 bool Accept_Formal_Is_Bound_As_Fat_Pointer (Type *formal_type) {
+  if (Class_Wide_Is_Fat (formal_type)) return true;
   Type *type = Get_Underlying (formal_type);
   return type and Type_Needs_Fat_Pointer (type) and (Is_Array_Like (type) or Is_Access (type));
 }
@@ -14634,6 +14639,8 @@ bool Formal_Accepts_Some_Reading (Type *parameter_type, Node *actual,
   if (Operand_Denotes_No_Type_Of_Its_Own (actual))
     return Flexible_Can_Denote (actual, parameter_type);
 
+  if (Catenation_Also_Reads_As (actual, parameter_type)) return true;
+
   Interpretation_List interpretations;
   if (not Collect_Actual_Readings (actual, &interpretations)) return false;
 
@@ -15858,10 +15865,10 @@ u32 Count_Argument_Ways_From (Node *actual, Type *expected_type,
                               const Interpretation_List *readings) {
   if (Operand_Denotes_No_Type_Of_Its_Own (actual))
     return Flexible_Can_Denote (actual, expected_type) ? 1 : 0;
-  if (readings->unknown)
-    return not actual or not actual->type
-           or Overload_Formal_Accepts (expected_type, actual->type) ? 1 : 0;
-  return Count_Covered_Ways (readings, expected_type);
+  u32 ways = not readings->unknown ? Count_Covered_Ways (readings, expected_type)
+           : not actual or not actual->type
+             or Overload_Formal_Accepts (expected_type, actual->type) ? 1 : 0;
+  return ways or not Catenation_Also_Reads_As (actual, expected_type) ? ways : 1;
 }
 
 bool Is_Typed_Implicit_Literal (Symbol *candidate) {
@@ -18434,7 +18441,7 @@ Operation_Region Collect_Operations_Of (Type *type, Slice name, Interpretation_L
           continue;
         for (Symbol *subprogram = entry; subprogram;
              subprogram = subprogram->next_overload)
-          if (Is_Subprogram (subprogram) and
+          if (Is_Subprogram (subprogram) and subprogram->visibility != VIS_USE_VISIBLE and
               operates_on (subprogram, region.named_type))
             Interpretation_Add (operations, subprogram, Get_Denoted_Type (subprogram), NULL, NULL);
       }
@@ -19426,8 +19433,36 @@ Node *Synthesize_Infix_From_Apply (Node *node, Token_Kind operator) {
   return infix;
 }
 
+bool Index_Argument_May_Be_Overloaded (const Node *argument) {
+  switch (argument->kind) {
+    case NK_IDENTIFIER:
+    case NK_SELECTED:
+    case NK_APPLY:
+    case NK_UNARY_OPERATION:
+    case NK_BINARY_OPERATION:
+    case NK_IF_EXPRESSION:
+    case NK_CASE_EXPRESSION: return true;
+    default:                 return false;
+  }
+}
+
+Node *Never_Discrete_Part (Node *argument, Type *index_type) {
+  if (argument->kind == NK_IF_EXPRESSION or argument->kind == NK_CASE_EXPRESSION) {
+    For_Each_Dependent_Expression (argument, dependent) {
+      Node *part = Never_Discrete_Part (dependent, index_type);
+      if (part) return part;
+    }
+    return NULL;
+  }
+  bool never = argument->kind == NK_STRING or argument->kind == NK_NULL
+               or argument->kind == NK_AGGREGATE;
+  return never and not User_Literal_Function_For (argument, index_type) ? argument : NULL;
+}
+
 bool Index_Argument_Admits_Type (Node *argument, Type *index_type) {
-  if (not argument or not index_type or not argument->type) return true;
+  if (not argument or not index_type) return true;
+  if (Never_Discrete_Part (argument, index_type)) return false;
+  if (not argument->type) return true;
   if (Type_Covers_Strict (index_type, argument->type)) return true;
   if (argument->kind == NK_CHARACTER)
     return Is_Character_Type (index_type);
@@ -19924,10 +19959,15 @@ Type *Resolve_Apply_As_Indexed_Component (Node *apply, Type *array_type) {
       Resolve (argument, Expecting (index_type));
     else if (not Interpret_As_User_Literal (argument, index_type))
       Take_Generalized_Reference (argument, index_type);
+    Node *refused = index_type ? Never_Discrete_Part (argument, index_type) : NULL;
+    if (not refused and Index_Argument_May_Be_Overloaded (argument)
+        and not Index_Argument_Admits_Type (argument, index_type))
+      Resolve (argument, Expecting (index_type));
     if (not Index_Argument_Admits_Type (argument, index_type)) {
       Slice index_name = Describe_Type (index_type);
-      Reject (argument, "the index for dimension %u must be of type '%.*s', not %s", i + 1,
-              (int) index_name.length, index_name.data, Describe_Operand (argument));
+      if (not refused) refused = argument;
+      Reject (refused, "the index for dimension %u must be of type '%.*s', not %s", i + 1,
+              (int) index_name.length, index_name.data, Describe_Operand (refused));
     }
   }
   return apply->type;
@@ -21756,6 +21796,8 @@ bool Operand_Fits_Formal (Type *formal, Type **readings, u32 count, Node *operan
 
 bool Operand_Side_Fits_Formal (Type *formal, Type **readings, u32 count, Node *operand) {
   if (count > 0) return Operand_Fits_Formal (formal, readings, count, operand);
+  if (operand and operand->kind == NK_BINARY_OPERATION and operand->binary.operator == TK_AMPERSAND)
+    return Flexible_Can_Denote (operand, formal);
   return not Operand_Denotes_No_Type_Of_Its_Own (operand) or
          Flexible_Can_Denote (operand, formal);
 }
@@ -22151,7 +22193,9 @@ Symbol *Membership_Equality (Type *tested, Node_List *choices, Location at) {
     Reject_At (at, "a value choice of a membership test is compared with the tested value "
                    "by \"=\", and the limited type '%.*s' has no \"=\" visible here",
                (int) tested->name.length, tested->name.data);
-  if (equality and equality->kind == SYMBOL_FUNCTION and not equality->is_predefined
+  if (not equality or equality->is_predefined) equality = Equality_Declared_For (tested);
+  Symbol       *denoted     = Unalias_Operation (Unalias (equality));
+  if (equality and equality->kind == SYMBOL_FUNCTION and not denoted->is_predefined
       and equality->parameter_count == 2)
     return equality;
   return NULL;
@@ -26730,6 +26774,14 @@ bool Catenation_Can_Denote (Node *node, Type *candidate) {
   return true;
 }
 
+bool Catenation_Also_Reads_As (Node *node, Type *candidate) {
+  Type *array = Peel_Generic_Actual_View (candidate);
+  return node and Is_String_Type (array)
+         and Catenation_Components_Of (node, CATENATION_WITHOUT_A_TYPE).without_a_type
+         and Predefined_Operator_Interpretation_Is_Visible (array)
+         and Catenation_Can_Denote (node, array);
+}
+
 bool Conditional_Leaves_A_Choice (Node *node) {
   Interpretation_List  readings = Discover_Conditional (node, Context_Free ());
   if (readings.unknown) return false;
@@ -27418,7 +27470,8 @@ Type *Resolve (Node *node, Resolution_Context context) {
     case NK_SELECTED:
       if (node->type and (node->kind == NK_APPLY ? node->apply.resolution == APPLY_CALL
                                                    or node->apply.resolution == APPLY_INDEX
-                          : node->symbol and node->symbol->kind == SYMBOL_LITERAL)
+                          : node->symbol and (node->symbol->kind == SYMBOL_LITERAL
+                                              or node->symbol->kind == SYMBOL_FUNCTION))
           and not Type_Covers_Strict (operand_type, node->type)) {
         Commit (node, NULL);
         node->type = operand_type;
@@ -62166,6 +62219,25 @@ bool Instance_Check_Is_Deferred (Symbol *template_symbol,
          Elaboration_Root_Unit (instance_symbol);
 }
 
+const char *Spell_Elaborated_Entity (const Symbol *entity) {
+  const char *spelled = Arena_Format ("%.*s", (int) entity->name.length, entity->name.data);
+  for (const Symbol *scope = entity->parent; scope; scope = scope->parent)
+    spelled = Arena_Format ("%.*s.%s", (int) scope->name.length, scope->name.data, spelled);
+  return spelled;
+}
+
+void Emit_Elaborated_Check (u32 condition, bool raise_on_true, const char *message) {
+  u32 raise_label    = Emit_Label ();
+  u32 continue_label = Emit_Label ();
+  Emit_Branch_Weighted ((I1){ condition }, raise_on_true ? raise_label : continue_label,
+                        raise_on_true ? continue_label : raise_label,
+                        raise_on_true ? BRANCH_COLD_WHEN_TRUE : BRANCH_COLD_WHEN_FALSE);
+  Emit_Label_Here (raise_label);
+  Emit_Pending_Message_Text (message);
+  Emit_Raise_Exception_Here ("program_error", "body not yet elaborated");
+  Emit_Label_Here (continue_label);
+}
+
 void Emit_Elaboration_Check (Symbol *callee) {
   Emit_Elaboration_Check_From (callee, ELABORATION_PLACE_IN_SEQUENCE);
 }
@@ -62174,8 +62246,9 @@ void Emit_Elaboration_Check_From (Symbol *callee, Elaboration_Place place) {
   Symbol *guard = cg->function.body_open ? Required_Elaboration_Guard (callee, place) : NULL;
   u32     flag  = guard ? Emit_Elaboration_Flag_Load (guard) : 0;
   if (flag)
-    Emit_Check_With_Raise_Named (flag, false, "program_error",
-                                 "subprogram body not yet elaborated");
+    Emit_Elaborated_Check (flag, false,
+                           Arena_Format ("the body of %s is not yet elaborated",
+                                         Spell_Elaborated_Entity (guard)));
 }
 
 void Note_Elaboration_Invocation (Symbol *callee) {
@@ -65643,7 +65716,22 @@ u32 Emit_Fat_As_Entry_Word (u32 fat_pointer, const char *what) {
                       REG (Emit_Spill_Fat (fat_pointer, what)));
 }
 
+u32 Emit_Interface_Actual_To_Slot (Node *actual, Type *formal_type) {
+  Value view = Emit_Tagged_View (Lower_Tagged_Operand (actual), actual->type, actual, formal_type,
+                                 false);
+  return Emit_Fat_As_Entry_Word (view.reg, "interface reference entry arg");
+}
+
+u32 Emit_Fat_Access_To_Slot (Node *actual, Value value, Type *formal_type) {
+  if (Access_Value_Takes_An_Interface_Table (actual->type, formal_type))
+    value = Emit_Access_To_Interface (value, actual->type, formal_type);
+  return Emit_Fat_As_Entry_Word (Emit_Coerce (value, To_Representation (formal_type)).reg,
+                                 "access entry arg");
+}
+
 u32 Emit_Entry_Default_To_Slot (Node *default_expression, Type *formal_type) {
+  if (Class_Wide_Is_Fat (formal_type))
+    return Emit_Interface_Actual_To_Slot (default_expression, formal_type);
   if (Is_Array_Like (formal_type) and
       Type_Needs_Fat_Pointer (formal_type))
     return Emit_Fat_As_Entry_Word (
@@ -65655,6 +65743,8 @@ u32 Emit_Entry_Default_To_Slot (Node *default_expression, Type *formal_type) {
   Value          lowered              = Lower_Expression (default_expression);
   u32            value                = lowered.reg;
   Representation value_representation = lowered.representation;
+  if (Entry_Slot_Passes_Access_As_Fat (formal_type))
+    return Emit_Fat_Access_To_Slot (default_expression, lowered, formal_type);
   if (formal_type) {
     Representation formal_representation = To_Representation (formal_type);
     value                = Emit_Convert_Scalar_To_Type (lowered, formal_type,
@@ -67741,6 +67831,8 @@ Value Lower_Conversion_Apply (Node *node, Symbol *symbol) {
 
   if (Is_Access (target_type)) {
     Emit_Accessibility_Check (operand, target_type);
+    if (Access_Value_Takes_An_Interface_Table (source_type, target_type))
+      return Emit_Access_To_Interface (lowered, source_type, target_type);
     Emit_Access_Subtype_Constraint_Check (lowered.reg, lowered.representation, target_type,
                                           "access conversion constraint");
   }
@@ -68385,6 +68477,12 @@ Value Lower_Entry_Call (Node *node, Symbol *symbol,
     Parameter_Mode_Kind mode        = formal ? formal->mode : MODE_IN;
     bool                writes_back = formal and (mode == MODE_OUT or mode == MODE_IN_OUT);
 
+    if (formal and Class_Wide_Is_Fat (formal_type)) {
+      Emit_Rendezvous_Word_Store (parameter_block, slot,
+                                  Emit_Interface_Actual_To_Slot (value_node, formal_type), NULL);
+      continue;
+    }
+
     if (writes_back and formal_type and
         not Accept_Formal_Is_Bound_By_Reference (formal_type) and
         not Is_Composite (Get_Underlying (formal_type))) {
@@ -68478,12 +68576,14 @@ Value Lower_Entry_Call (Node *node, Symbol *symbol,
 
     bool slot_fat_array  = Is_Array_Like (formal_type) and
                            Type_Needs_Fat_Pointer (formal_type);
-    bool slot_fat_access = Entry_Slot_Passes_Access_As_Fat (formal_type) and
-                           Llvm_Is_Fat_Pointer (arg_t.type);
+    bool slot_fat_access = Entry_Slot_Passes_Access_As_Fat (formal_type);
     Emit_Entry_Actual_Subtype_Checks (formal_type, value_node, argument_register, arg_t,
                                       slot_fat_array, slice_staged);
-    if (slot_fat_array or slot_fat_access) {
-      u32 fat_value = slot_fat_array and not slice_staged
+    if (slot_fat_access) {
+      argument_register = Emit_Fat_Access_To_Slot (value_node,
+                                                   Wrap (argument_register, arg_t), formal_type);
+    } else if (slot_fat_array) {
+      u32 fat_value = not slice_staged
         ? Normalize_To_Fat_Pointer (value_node, argument_value,
                                     value_node ? value_node->type : formal_type,
                                     Pick_Bound_Representation (formal_type))
@@ -69015,6 +69115,12 @@ void Bind_Default_Actuals (Symbol *symbol, Symbol *view,
     Tag_Hand held          = Hand_Tag_To (Formal_Is_Controlling (symbol, i)
                                             ? Tag_Indeterminate_Call (default_expression) : NULL,
                                           tag);
+    if (Actual_Binds_As_A_Tagged_View (symbol, i, default_expression) and
+        Type_Needs_Fat_Pointer (symbol->parameters[i].parameter_type)) {
+      Bind_Tagged_Actual (symbol, i, default_expression, &binding[i]);
+      Take_Tag_Back (held);
+      continue;
+    }
     Value    default_value = Lower_Expression (default_expression);
     Take_Tag_Back (held);
     Emit_Initial_Value_Length_Check (formal_type, default_expression, default_value);
@@ -78856,6 +78962,27 @@ Value Emit_Interface_Reference (Value value, Type *source, Node *operand, Type *
   return Wrap (Emit_Build_Fat_Pointer (object, table), FAT_POINTER_REPRESENTATION);
 }
 
+bool Access_Value_Takes_An_Interface_Table (Type *source, Type *target) {
+  return Is_Access (source) and Is_Access (target) and
+         Class_Wide_Is_Fat (Get_Designated (target)) and Is_Tagged (Get_Designated (source));
+}
+
+Value Emit_Access_To_Interface (Value value, Type *source, Type *target) {
+  Type *interface  = Specific_Of (Get_Designated (target));
+  Type *designated = Get_Designated (source);
+  if (Value_Is_An_Interface_Reference (value) and
+      Interface_Slots_Are_A_Prefix (interface, designated))
+    return value;
+  u32 slot   = Emit_Frame_Slot ("alloca " FAT_PTR_TYPE "  ; an access to an interface's class\n");
+  u32 object = Emit_Object_Of_Value (value);
+  Emit ("  store " FAT_PTR_TYPE " zeroinitializer, ptr %s\n", REG (slot));
+  u32   skip = Emit_Open_Null_Skip (object);
+  Value view = Emit_Interface_Reference (value, designated, NULL, interface);
+  Emit ("  store " FAT_PTR_TYPE " %s, ptr %s\n", REG (view.reg), REG (slot));
+  Emit_Close_Null_Skip (skip);
+  return Wrap (Emit_Load_Fat (slot), FAT_POINTER_REPRESENTATION);
+}
+
 Value Emit_Tagged_View (Value value, Type *source, Node *operand, Type *target, bool checked) {
   if (Is_Class_Wide (target) and Is_Interface (target))
     return Emit_Interface_Reference (value, source, operand, Specific_Of (target));
@@ -78962,8 +79089,11 @@ void Bind_Tagged_Actual (Symbol *symbol, u32 slot, Node *actual, Actual_Binding 
                                   : Lower_Tagged_Operand (actual);
   if (Value_Is_An_Interface_Reference (held))
     binding->interface_table = Emit_Extract_Fat_Bounds (held.reg);
-  Value view    = Emit_Tagged_View (held, actual_type, Is_Access (actual->type) ? NULL : actual,
-                                    formal_type, false);
+  Value view    = Access_Value_Takes_An_Interface_Table (actual->type, formal->parameter_type)
+                    ? Emit_Access_To_Interface (held, actual->type, formal->parameter_type)
+                    : Emit_Tagged_View (held, actual_type,
+                                        Is_Access (actual->type) ? NULL : actual, formal_type,
+                                        false);
   bool  spilled = Value_Is_An_Interface_Reference (view) and
                   Class_Wide_Is_Fat (formal->parameter_type);
   binding->actual_type    = actual->type;
@@ -85076,8 +85206,7 @@ void Emit_Created_Task_Activation (Type       *object_type,
 
   u32 unelaborated = Emit_Task_Body_Unelaborated (object_type, 0);
   if (unelaborated)
-    Emit_Check_With_Raise_Named (unelaborated, true, "program_error",
-                                 "task body not yet elaborated");
+    Emit_Elaborated_Check (unelaborated, true, TASK_BODY_UNELABORATED);
 
   Emit_Created_Task_Operation (object_type, address, element_count,
                                element_size, COMPONENT_TASK_CREATE, 0,
@@ -93059,7 +93188,8 @@ void Emit_Activate_Pending_Tasks_Range (u32 from, u32 to) {
       for (u32 i = from; i < to; i++)
         Emit_Pending_Entry_Operation (cg->tasking.activations.items[i],
                                       COMPONENT_TASK_COMPLETE, 0);
-      Emit_Raise_Program_Error ("task body not yet elaborated");
+      Emit_Pending_Message_Text (TASK_BODY_UNELABORATED);
+      Emit_Raise_Exception_Here ("program_error", "task body not yet elaborated");
       Emit_Label_Here (success_label);
     }
   }
@@ -100657,8 +100787,7 @@ void Emit_Package_Task_Activation (Node_List *const *lists,
                                  Task_Object_Elaboration_Tested);
   u32 unelaborated = cg->tasking.task_activation_unelaborated;
   if (unelaborated)
-    Emit_Check_With_Raise_Named (unelaborated, true, "program_error",
-                                 "task body not yet elaborated");
+    Emit_Elaborated_Check (unelaborated, true, TASK_BODY_UNELABORATED);
   Walk_Task_Object_Declarations (lists, list_count, Task_Object_Started);
 }
 
@@ -105400,6 +105529,16 @@ void ALI_Collect_Unit (ALI_Info *ali, Node *compilation_unit, const char *source
       Unit_Name_To_File (with.name, ".ali", file_name, sizeof file_name);
       with.ali_file = Arena_Duplicate_Slice (Slice_Of_Text (file_name));
     }
+    for (Node *applying = compilation_unit; applying and with.name.length;
+         applying = Unit_Whose_Context_Also_Applies (applying))
+      For_Each_Context_Clause_Name (applying->compilation_unit.context,
+                                    ELABORATE_PRAGMA_ARGUMENTS, argument) {
+        if (not Slices_Match (Flatten_Dotted_Name (argument), with.name)) continue;
+        if (argument_cursor.item->pragma_node.kind == PRAGMA_ELABORATE_ALL)
+          with.elaborate_all = true;
+        else
+          with.elaborate = true;
+      }
     Vector_Push (entry->withs, with);
   }
 
@@ -106319,6 +106458,13 @@ bool ALI_Take_Cache_Line (void *context, char **field, u32 count) {
     case ALI_LINE_Z:
       if (count > 1) ALI_Strip_Marker (field[1]);
       Vector_Push (entry->withs, Copy_String (count > 1 ? field[1] : ""));
+      for (u32 i = 2; i < count; i++) {
+        bool is_elaborate_all = strcmp (field[i], "EA") == 0;
+        if (is_elaborate_all or strcmp (field[i], "E") == 0)
+          Vector_Push (entry->elaborate_pragmas,
+                       ((ALI_Elaborate_Pragma){ .unit             = Copy_String (field[1]),
+                                                .is_elaborate_all = is_elaborate_all }));
+      }
       entry->names_a_limited_view |= ALI_Line_Kind_Of (field[0]) == ALI_LINE_Y;
       break;
     case ALI_LINE_XR: {
@@ -106712,11 +106858,73 @@ void Wire_External_Body_Dependences () {
     char            *path  = ALI_Find (name);
     ALI_Cache_Entry *entry = path ? ALI_Read (path) : NULL;
     if (not entry or entry->flags.is_pure) continue;
-    for (u32 i = 0; i < entry->withs.count; i++) {
-      Slice dependence_name = Slice_Of_Text (entry->withs.items[i]);
-      if (Slices_Match (dependence_name, name)) continue;
-      u32 dependence = Find_Elaboration_Vertex (dependence_name, UNIT_SPECIFICATION);
-      if (dependence) Add_Elaboration_Edge (dependence, number, EDGE_WITH);
+    Wire_Recorded_Context (entry, number);
+  }
+}
+
+void Wire_Recorded_Context (const ALI_Cache_Entry *entry, u32 body) {
+  for (u32 i = 0; i < entry->withs.count; i++) {
+    Slice name = Slice_Of_Text (entry->withs.items[i]);
+    if (Slices_Match (name, Elaboration_Vertex_Numbered (body)->name)) continue;
+    u32 dependence = Find_Elaboration_Vertex (name, UNIT_BODY)
+                     ? Elaboration_Vertex_Of (name, UNIT_SPECIFICATION)
+                     : Find_Elaboration_Vertex (name, UNIT_SPECIFICATION);
+    Add_Elaboration_Edge (dependence, body, EDGE_WITH);
+  }
+  for (u32 i = 0; i < entry->elaborate_pragmas.count; i++) {
+    const ALI_Elaborate_Pragma *written = &entry->elaborate_pragmas.items[i];
+    Add_Elaboration_Edge (Find_Elaboration_Vertex (Slice_Of_Text (written->unit), UNIT_BODY), body,
+                          written->is_elaborate_all ? EDGE_ELABORATE_ALL : EDGE_ELABORATE);
+  }
+  for (u32 i = 0; i < entry->stubs.count; i++) {
+    char            *path    = ALI_Find (Qualify_Name (Slice_Of_Text (entry->unit_name),
+                                                       Slice_Of_Text (entry->stubs.items[i])));
+    ALI_Cache_Entry *subunit = path ? ALI_Read (path) : NULL;
+    if (subunit) Wire_Recorded_Context (subunit, body);
+  }
+}
+
+void Collect_Needed_Units (u32 number, const Elaboration_Needs *needs, bool *reached) {
+  Vector_Of (u32) pending = { 0 };
+  Vector_Push (pending, number);
+  while (pending.count) {
+    u32 at = pending.items[--pending.count];
+    if (not at or reached[at]) continue;
+    reached[at] = true;
+    Slice name = Elaboration_Vertex_Numbered (at)->name;
+    Vector_Push (pending, Find_Elaboration_Vertex (name, UNIT_SPECIFICATION));
+    Vector_Push (pending, Find_Elaboration_Vertex (name, UNIT_BODY));
+    for (u32 i = 0; i < needs[at].count; i++) Vector_Push (pending, needs[at].items[i]);
+  }
+}
+
+void Extend_Elaborate_All () {
+  u32                vertex_count = Library_Elaboration.vertices.count;
+  Elaboration_Needs *needs        = Arena_Allocate ((vertex_count + 1) * sizeof *needs);
+  bool              *reached      = Arena_Allocate ((vertex_count + 1) * sizeof *reached);
+  memset (needs, 0, (vertex_count + 1) * sizeof *needs);
+  for (u32 number = 1; number <= vertex_count; number++) {
+    const Elaboration_Vertex *vertex = Elaboration_Vertex_Numbered (number);
+    for (u32 i = 0; i < vertex->successors.count; i++)
+      if (vertex->successors.items[i].kind == EDGE_WITH)
+        Vector_Push (needs[vertex->successors.items[i].successor], number);
+  }
+  for (u32 number = 1; number <= vertex_count; number++) {
+    bool collected = false;
+    for (u32 i = 0; i < Elaboration_Vertex_Numbered (number)->successors.count; i++) {
+      Elaboration_Edge edge = Elaboration_Vertex_Numbered (number)->successors.items[i];
+      if (edge.kind != EDGE_ELABORATE_ALL) continue;
+      if (not collected) {
+        memset (reached, 0, (vertex_count + 1) * sizeof *reached);
+        Collect_Needed_Units (number, needs, reached);
+        collected = true;
+      }
+      Slice dependent = Elaboration_Vertex_Numbered (edge.successor)->name;
+      for (u32 needed = 1; needed <= vertex_count; needed++)
+        if (reached[needed]
+            and Elaboration_Vertex_Numbered (needed)->part == UNIT_BODY
+            and not Slices_Match (Elaboration_Vertex_Numbered (needed)->name, dependent))
+          Add_Elaboration_Edge (needed, edge.successor, EDGE_ELABORATE);
     }
   }
 }
@@ -106737,6 +106945,7 @@ void Defer_To_External_Bodies () {
 
 bool Compute_Elaboration_Order () {
   Defer_To_External_Bodies ();
+  Extend_Elaborate_All ();
   u32 vertex_count = Library_Elaboration.vertices.count;
   for (u32 number = 1; number <= vertex_count; number++) {
     Elaboration_Vertex *vertex = Elaboration_Vertex_Numbered (number);
@@ -111588,13 +111797,23 @@ void Load_Library_Unit_Body (const Library_Unit_Load *load) {
     return;
   }
   Mark_Body_Loaded (name);
-  if (Body_Awaits_A_Unit_Of_This_Compilation (name, body_compilation_unit))
+  if (Body_Awaits_A_Declaration_Being_Loaded (unit, body_compilation_unit)
+      or Body_Awaits_A_Unit_Of_This_Compilation (name, body_compilation_unit))
     Vector_Push (Deferred_Library_Bodies, ((Deferred_Library_Body){
       .name                  = name,
       .body                  = body_compilation_unit,
       .code_already_compiled = code_already_compiled }));
   else
     Resolve_Library_Body (name, body_compilation_unit, code_already_compiled);
+}
+
+bool Body_Awaits_A_Declaration_Being_Loaded (Node *declaration, Node *body_compilation_unit) {
+  if (Loading_Packages.count == 0) return false;
+  if (not Specification_Declares_A_Generic_Unit (declaration)) return true;
+  For_Each_Context_Clause_Name (body_compilation_unit->compilation_unit.context,
+                                WITH_NAMES_WRITTEN_HERE, named)
+    if (Loading_Set_Contains (Flatten_Dotted_Name (named))) return true;
+  return false;
 }
 
 bool Context_Awaits_A_Unit_Of_This_Compilation (Node *compilation_unit) {
@@ -114679,6 +114898,9 @@ Dialect_Switch_Result Dialect_Translate_Switch (Dialect_Kind dialect,
       return DIALECT_SWITCH_CONSUMED;
     case DIALECT_EFFECT_WARNING_LETTERS:
       Dialect_Apply_Warning_Letters (text + strlen (row->spelling));
+      return DIALECT_SWITCH_CONSUMED;
+    case DIALECT_EFFECT_SOURCE_BYTES:
+      Source_Is_Read_By_Bytes = true;
       return DIALECT_SWITCH_CONSUMED;
     case DIALECT_EFFECT_CHECK_LEVEL:
       return Dialect_Apply_Check_Level (dialect, text, text + strlen (row->spelling));
@@ -123240,6 +123462,12 @@ const char *Project_Canonical_Path (Slice path) {
   return resolved;
 }
 
+Slice Project_Directory_Prefix (const Project *project) {
+  Slice directory = Slice_Of_Text (Project_Canonical_Path (Slice_Of_Text (project->directory)));
+  if (directory.length and directory.data[directory.length - 1] == '/') return directory;
+  return Slice_Of_Text (Arena_Format ("%.*s/", (int) directory.length, directory.data));
+}
+
 bool Project_Values_Are_One (Project_Text_Kind kind, Slice left, Slice right) {
   if (Slices_Equal (left, right))                              return true;
   if (kind != PROJECT_TEXT_PATH)                               return false;
@@ -125998,7 +126226,7 @@ Gpr_Value Project_Gpr_Reference (Gpr_Parser *parser, const Gpr_Name *name, bool 
       if (not Slices_Match (attribute, Slice_Of_Text (Project_Gpr_Self_Name[i])))
         continue;
       Project_Gpr_Value_Add (&value, i == GPR_SELF_NAME ? target->name
-                           : Slice_Of_Text (target->directory));
+                           : Project_Directory_Prefix (target));
       return value;
     }
 
@@ -129585,7 +129813,7 @@ int Project_Link_Main (const Project_Source *main_source,
                                                   ATTR_C_DEFAULT_SWITCHES, source->simple,
                                                   source->plan.unit_index, S ("Ada"));
     const char   *wanted  = Project_Optimization_In (source->project, &compile);
-    if (wanted and (not chosen or strcmp (wanted, chosen) != 0) and
+    if (wanted and strcmp (wanted, chosen ? chosen : "-O2") != 0 and
         not request->optimization.given and Project_Note_Once (Slice_Of_Text (source->path)))
       Report_Driver_Warning ("'%s' asks for %s, but a program optimizes "
                              "once, at its native build; '%s' decides", source->path, wanted,

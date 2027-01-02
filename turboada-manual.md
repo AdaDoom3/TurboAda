@@ -954,7 +954,10 @@ it, whatever case each spells it in.
 A source file is read as UTF-8 when its characters decode as UTF-8 or it opens
 with a byte order mark, and as Latin-1 otherwise; either way an identifier
 names the same characters, and a character literal and a string literal hold
-the characters, not the bytes.
+the characters, not the bytes. GNAT's `-gnatWb`
+([F.6](#f6-dialect-compatibility---gnat---greenhills)) reads a file without a byte
+order mark as Latin-1 whatever it holds, so that the literals of a UTF-8 file
+hold its bytes.
 
 ```ada
 Πλάτων      -- a letter of the Greek script
@@ -16466,6 +16469,8 @@ performed in some order that is otherwise not defined by the language.
 > make them unnecessary. A call of a subprogram, the instantiation of a
 > generic unit and the activation of a task each check that the body
 > concerned has been elaborated, and PROGRAM_ERROR is raised otherwise.
+> The message of the exception names the subprogram whose body was not yet
+> elaborated.
 > The check is made for a call written in the elaboration code of a unit,
 > for a call made from a subprogram that elaboration code calls, at any
 > depth, and for a call through an access-to-subprogram value. It applies
@@ -25729,7 +25734,8 @@ packages that `renames` or `extends` a package of another project; and
 `null;`. Values are strings and lists joined by `&`, where a list may
 follow a list or begin the expression but never follow a string (`"a" &
 ("b")` is an error saying which side has to change). A reference names a
-variable, `Project'Name`, `Project'Project_Dir`, an attribute of this
+variable, `Project'Name`, `Project'Project_Dir` (the absolute directory of
+the project file, ending in `/`), an attribute of this
 project, of an imported or extended one (`Base'Object_Dir`), or of one of
 their packages with its index (`Base.Compiler'Switches ("Ada")`); a
 reference to an attribute not yet written answers with its default.
@@ -26206,8 +26212,8 @@ first row that matches decides, and it has one of four dispositions:
 
 | Disposition | Effect | GNAT | Green Hills |
 |---|---|---|---|
-| mapped | the flag lands on the behavior of this compiler | `-gnatp`: every check omitted, as `--suppress=all`; `-Og`, `-Ofast`, `-Oz`: `-O1`, `-O3`, `-Os`; `-gnatw<letters>`: the warning classes below; `-cargs`, `-bargs`, `-largs`: the sections below | `-check=none`: every check omitted, `-check=all`: nothing, any other level: unsupported; `-G`: `-g`; `-Onone`, `-Ogeneral`, `-Ospeed`, `-Osize`, `-Omax`: `-O0`, `-O2`, `-O3`, `-Os`, `-O3` |
-| accepted | the flag means something to the other toolchain and nothing here, and is read without effect | `-gnato`, `-gnatE`, `-gnatn`, `-gnatN`, `-gnatf`, `-gnatq`, `-gnatv`, `-gnat83`, `-gnata`, `-fstack-check` | `--long_long`, `-ada83` |
+| mapped | the flag lands on the behavior of this compiler | `-gnatp`: every check omitted, as `--suppress=all`; `-Og`, `-Ofast`, `-Oz`: `-O1`, `-O3`, `-Os`; `-gnatw<letters>`: the warning classes below; `-gnatWb`: a source file without a byte order mark is read byte by byte; `-cargs`, `-bargs`, `-largs`: the sections below | `-check=none`: every check omitted, `-check=all`: nothing, any other level: unsupported; `-G`: `-g`; `-Onone`, `-Ogeneral`, `-Ospeed`, `-Osize`, `-Omax`: `-O0`, `-O2`, `-O3`, `-Os`, `-O3` |
+| accepted | the flag means something to the other toolchain and nothing here, and is read without effect | `-gnato`, `-gnatE`, `-gnatn`, `-gnatN`, `-gnatf`, `-gnatq`, `-gnatv`, `-gnat83`, `-gnata`, `-gnatW8`, `-fstack-check` | `--long_long`, `-ada83` |
 | toolchain | the flag belongs to the toolchain's own link: it is handed to the link when the target links through that toolchain's driver ([F.9](#f9-how-a-program-is-linked)), and is otherwise unsupported | | `-cpu=`, `-bsp=`, `-os_dir=`, `-lnk=`, `-map`, `-map=` |
 | unsupported | the flag asks for what this compiler does not do; a warning names it and it is skipped, never an error | `-gnatg`, `-gnatl`, `-gnatQ`, `-gnat95`, `-gnat05`, `-gnat12`, `-gnat2005`, `-gnat2012`, `-gnat2022`, `-gnatec=`, `-gnatem=`, `-gnateT=`, `-gnaty…`, `-gnatV…`, and any other `-gnat…` | `--no_long_long`, `-ada95` |
 
@@ -26470,14 +26476,21 @@ What differs is this:
   take their container as an ordinary `in` or `in out` parameter, not an
   aliased one; the reference designates the element in the container's
   storage and stays valid until the element is deleted or moved.
-- Tampering with cursors or with elements is detected, and raises
-  Program_Error, while a callback of the same container runs —
-  `Query_Element`, `Update_Element`, the `Iterate` that takes a procedure,
-  `Update_Element_Preserving_Key` — and while a holder's element is being
-  queried or updated. A `for` loop and a reference do not hold the
-  container busy: inserting or deleting inside `for E of V` is not
-  detected, and its effect is not defined. `Reference_Preserving_Key` does
-  not check, when the reference is gone, that the key was preserved.
+- Tampering with cursors is detected, and raises Program_Error, while a
+  callback of the same container runs — `Query_Element`,
+  `Update_Element`, the `Iterate` that takes a procedure,
+  `Update_Element_Preserving_Key` — while a `for` loop or an iterator
+  runs over it, and while a reference to one of its elements exists. The
+  reference that `V (I)` or `M (Key)` makes in a statement exists until
+  the statement ends, so `V.Append (V (1))` raises Program_Error;
+  `V.Append (V.Element (1))` does not. Tampering with elements is
+  detected in the containers of indefinite elements only: where the
+  elements are definite, as Ada 2022 has it, `Replace`,
+  `Replace_Element` and `Swap` are allowed while a reference exists, so
+  `M.Replace (Key, M (Key) + 1)` is. A holder refuses to replace its
+  element while a reference to it exists or a callback has it.
+  `Reference_Preserving_Key` does not check, when the reference is gone,
+  that the key was preserved.
 - The aspects `Aggregate`, `Stable_Properties`, `Nonblocking` and `Global`,
   and the preconditions and postconditions the standard writes, are not
   given; the checks they express are made by the bodies, and raise the
@@ -26665,7 +26678,15 @@ with `Standin`, `Standout`, `Standerr` and `Invalid_FD`; `Open_Read`,
 `Open_Read_Write`, `Open_Append`, `Create_File`, `Read`, `Write`,
 `Close`, `File_Length`, `Delete_File` and `Rename_File`;
 `Is_Regular_File`, `Is_Directory` and `Is_Absolute_Path`; `Getenv` and
-`Setenv`; `Errno_Message`; and `OS_Exit` and `OS_Abort`. The descriptors 0,
+`Setenv`; `Argument_List`, `Spawn`, `Normalize_Arguments`,
+`Locate_Exec_On_Path` and `Locate_Regular_File`; `Errno_Message`; and
+`OS_Exit` and `OS_Abort`. `Spawn` runs a program to its end, as a
+procedure that reports success, as a function that returns the exit
+status, or as a procedure that sends the output to a named file; it does
+not search the path, which is what `Locate_Exec_On_Path` is for. A
+program that cannot be started gives status 1, or -1 on Windows, and one
+that a signal ended gives -1. The `Spawn` that takes a `File_Descriptor`
+and the `Non_Blocking_` forms are not provided. The descriptors 0,
 1 and 2 are the standard input, output and error that `Ada.Text_IO`
 uses, and `Write` flushes, so lines written through either appear in the
 order they were written. A descriptor this package opens is its own, not

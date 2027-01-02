@@ -60482,7 +60482,9 @@ procedure Turbo_Engine is
       if Scene = Splash_Scene then
         Splash;
       else
-        if Back_Number /= 0 or Match /= No_Match then Draw_World (W, View, (if Viewed then 0 else Slot), Clock); end if;
+        if (Back_Number /= 0 or Match /= No_Match) and then Arenas (W.Level) /= null then
+          Draw_World (W, View, (if Viewed then 0 else Slot), Clock);
+        end if;
         if First_Person
           and then W.Players (Slot).State = Alive
           and then Match /= Replay_Match
