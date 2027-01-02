@@ -36438,162 +36438,165 @@ _Static_assert ((1u << POOL_CLASS_SHIFT) == POOL_BLOCK_ALIGN_BYTES,
   "  %_r = call i32 @closedir(ptr %handle)\n"                                                 \
   "  ret void\n")
 
-#define POSIX_PROCESSES_TEXT                                                                         \
-  RUNTIME_PROSE (                                                                                    \
-  "; A program run to its end, its output to a file when one is named: zero\n"                       \
-  "; when the file cannot be created. The code is the exit status, 1 when the\n"                     \
-  "; program cannot be started and -1 when it did not exit by itself.\n")                            \
-  RUNTIME_DEFINED (LARGE_ROUTINE, "i32", "__ada_process_run",                                        \
-                   ("ptr", "%arguments", "ptr", "%output", "i32", "%error_too", "ptr", "%code"),     \
-                   " nounwind",                                                                      \
-                   "creat posix_spawn_file_actions_init posix_spawn_file_actions_adddup2 "           \
-                   "posix_spawn_file_actions_addclose posix_spawn_file_actions_destroy posix_spawn " \
-                   "environ close waitpid kill",                                                     \
-  "entry:\n"                                                                                         \
-  "  %actions = alloca [32 x i64], align 16\n"                                                       \
-  "  %process = alloca i32, align 4\n"                                                               \
-  "  %status  = alloca i32, align 4\n"                                                               \
-  "  store i32 1, ptr %code\n"                                                                       \
-  "  %program  = load ptr, ptr %arguments\n"                                                         \
-  "  %inherits = icmp eq ptr %output, null\n"                                                        \
-  "  br i1 %inherits, label %start, label %create\n"                                                 \
-  "\n"                                                                                               \
-  "create:\n"                                                                                        \
-  "  %file    = call i32 @creat(ptr %output, i32 438)\n"                                             \
-  "  %refused = icmp slt i32 %file, 0\n"                                                             \
-  "  br i1 %refused, label %no_file, label %redirect\n"                                              \
-  "\n"                                                                                               \
-  "no_file:\n"                                                                                       \
-  "  ret i32 0\n"                                                                                    \
-  "\n"                                                                                               \
-  "redirect:\n"                                                                                      \
-  "  %_i = call i32 @posix_spawn_file_actions_init(ptr %actions)\n"                                  \
-  "  %_o = call i32 @posix_spawn_file_actions_adddup2(ptr %actions, i32 %file, i32 1)\n"             \
-  "  %both = icmp ne i32 %error_too, 0\n"                                                            \
-  "  br i1 %both, label %redirect_error, label %redirected\n"                                        \
-  "\n"                                                                                               \
-  "redirect_error:\n"                                                                                \
-  "  %_e = call i32 @posix_spawn_file_actions_adddup2(ptr %actions, i32 %file, i32 2)\n"             \
-  "  br label %redirected\n"                                                                         \
-  "\n"                                                                                               \
-  "redirected:\n"                                                                                    \
-  "  %apart = icmp sgt i32 %file, 2\n"                                                               \
-  "  br i1 %apart, label %close_in_child, label %start\n"                                            \
-  "\n"                                                                                               \
-  "close_in_child:\n"                                                                                \
-  "  %_c = call i32 @posix_spawn_file_actions_addclose(ptr %actions, i32 %file)\n"                   \
-  "  br label %start\n"                                                                              \
-  "\n"                                                                                               \
-  "start:\n"                                                                                         \
-  "  %given       = phi ptr [ null, %entry ], [ %actions, %redirected ]"                             \
-    ", [ %actions, %close_in_child ]\n"                                                              \
-  "  %opened      = phi i32 [ -1, %entry ], [ %file, %redirected ]"                                  \
-    ", [ %file, %close_in_child ]\n"                                                                 \
-  "  %environment = load ptr, ptr @environ\n"                                                        \
-  "  %failure     = call i32 @posix_spawn(ptr %process, ptr %program, ptr %given"                    \
-    ", ptr null, ptr %arguments, ptr %environment)\n"                                                \
-  "  %has_file    = icmp sge i32 %opened, 0\n"                                                       \
-  "  br i1 %has_file, label %release, label %started\n"                                              \
-  "\n"                                                                                               \
-  "release:\n"                                                                                       \
-  "  %_d = call i32 @posix_spawn_file_actions_destroy(ptr %actions)\n"                               \
-  "  %_x = call i32 @close(i32 %opened)\n"                                                           \
-  "  br label %started\n"                                                                            \
-  "\n"                                                                                               \
-  "started:\n"                                                                                       \
-  "  %runs  = icmp eq i32 %failure, 0\n"                                                             \
-  "  %child = load i32, ptr %process\n"                                                              \
-  "  br i1 %runs, label %wait, label %done\n"                                                        \
-  "\n"                                                                                               \
-  "wait:\n"                                                                                          \
-  "  %ended = call i32 @waitpid(i32 %child, ptr %status, i32 0)\n"                                   \
-  "  %found = icmp eq i32 %ended, %child\n"                                                          \
-  "  br i1 %found, label %finished, label %interrupted\n"                                            \
-  "\n"                                                                                               \
-  "interrupted:\n"                                                                                   \
-  "  %gone  = call i32 @kill(i32 %child, i32 0)\n"                                                   \
-  "  %again = icmp eq i32 %gone, 0\n"                                                                \
-  "  br i1 %again, label %wait, label %lost\n"                                                       \
-  "\n"                                                                                               \
-  "lost:\n"                                                                                          \
-  "  store i32 -1, ptr %code\n"                                                                      \
-  "  br label %done\n"                                                                               \
-  "\n"                                                                                               \
-  "finished:\n"                                                                                      \
-  "  %word    = load i32, ptr %status\n"                                                             \
-  "  %signal  = and i32 %word, 127\n"                                                                \
-  "  %exited  = icmp eq i32 %signal, 0\n"                                                            \
-  "  %shifted = lshr i32 %word, 8\n"                                                                 \
-  "  %own     = and i32 %shifted, 255\n"                                                             \
-  "  %result  = select i1 %exited, i32 %own, i32 -1\n"                                               \
-  "  store i32 %result, ptr %code\n"                                                                 \
-  "  br label %done\n"                                                                               \
-  "\n"                                                                                               \
-  "done:\n"                                                                                          \
-  "  ret i32 1\n")                                                                                   \
-  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_process_can_run", ("ptr", "%path"), " nounwind", "access", \
-  "  %barred = call i32 @access(ptr %path, i32 1)\n"                                                 \
-  "  %clear  = icmp eq i32 %barred, 0\n"                                                             \
-  "  %usable = zext i1 %clear to i32\n"                                                              \
+#define POSIX_PROCESSES_TEXT                                                                     \
+  RUNTIME_PROSE (                                                                                \
+  "; A program run to its end, its output to a file when one is named: zero\n"                   \
+  "; when the file cannot be created. The code is the exit status, 1 when the\n"                 \
+  "; program cannot be started and -1 when it did not exit by itself.\n")                        \
+  RUNTIME_DEFINED (LARGE_ROUTINE, "i32", "__ada_process_run",                                    \
+                   ("ptr", "%arguments", "ptr", "%output", "i32", "%error_too", "ptr", "%code"), \
+                   " nounwind",                                                                  \
+                   "creat posix_spawn_file_actions_init posix_spawn_file_actions_adddup2 "       \
+                   "posix_spawn_file_actions_addclose posix_spawn_file_actions_destroy "         \
+                   "posix_spawn "                                                                \
+                   "environ close waitpid kill",                                                 \
+  "entry:\n"                                                                                     \
+  "  %actions = alloca [32 x i64], align 16\n"                                                   \
+  "  %process = alloca i32, align 4\n"                                                           \
+  "  %status  = alloca i32, align 4\n"                                                           \
+  "  store i32 1, ptr %code\n"                                                                   \
+  "  %program  = load ptr, ptr %arguments\n"                                                     \
+  "  %inherits = icmp eq ptr %output, null\n"                                                    \
+  "  br i1 %inherits, label %start, label %create\n"                                             \
+  "\n"                                                                                           \
+  "create:\n"                                                                                    \
+  "  %file    = call i32 @creat(ptr %output, i32 438)\n"                                         \
+  "  %refused = icmp slt i32 %file, 0\n"                                                         \
+  "  br i1 %refused, label %no_file, label %redirect\n"                                          \
+  "\n"                                                                                           \
+  "no_file:\n"                                                                                   \
+  "  ret i32 0\n"                                                                                \
+  "\n"                                                                                           \
+  "redirect:\n"                                                                                  \
+  "  %_i = call i32 @posix_spawn_file_actions_init(ptr %actions)\n"                              \
+  "  %_o = call i32 @posix_spawn_file_actions_adddup2(ptr %actions, i32 %file, i32 1)\n"         \
+  "  %both = icmp ne i32 %error_too, 0\n"                                                        \
+  "  br i1 %both, label %redirect_error, label %redirected\n"                                    \
+  "\n"                                                                                           \
+  "redirect_error:\n"                                                                            \
+  "  %_e = call i32 @posix_spawn_file_actions_adddup2(ptr %actions, i32 %file, i32 2)\n"         \
+  "  br label %redirected\n"                                                                     \
+  "\n"                                                                                           \
+  "redirected:\n"                                                                                \
+  "  %apart = icmp sgt i32 %file, 2\n"                                                           \
+  "  br i1 %apart, label %close_in_child, label %start\n"                                        \
+  "\n"                                                                                           \
+  "close_in_child:\n"                                                                            \
+  "  %_c = call i32 @posix_spawn_file_actions_addclose(ptr %actions, i32 %file)\n"               \
+  "  br label %start\n"                                                                          \
+  "\n"                                                                                           \
+  "start:\n"                                                                                     \
+  "  %given       = phi ptr [ null, %entry ], [ %actions, %redirected ]"                         \
+    ", [ %actions, %close_in_child ]\n"                                                          \
+  "  %opened      = phi i32 [ -1, %entry ], [ %file, %redirected ]"                              \
+    ", [ %file, %close_in_child ]\n"                                                             \
+  "  %environment = load ptr, ptr @environ\n"                                                    \
+  "  %failure     = call i32 @posix_spawn(ptr %process, ptr %program, ptr %given"                \
+    ", ptr null, ptr %arguments, ptr %environment)\n"                                            \
+  "  %has_file    = icmp sge i32 %opened, 0\n"                                                   \
+  "  br i1 %has_file, label %release, label %started\n"                                          \
+  "\n"                                                                                           \
+  "release:\n"                                                                                   \
+  "  %_d = call i32 @posix_spawn_file_actions_destroy(ptr %actions)\n"                           \
+  "  %_x = call i32 @close(i32 %opened)\n"                                                       \
+  "  br label %started\n"                                                                        \
+  "\n"                                                                                           \
+  "started:\n"                                                                                   \
+  "  %runs  = icmp eq i32 %failure, 0\n"                                                         \
+  "  %child = load i32, ptr %process\n"                                                          \
+  "  br i1 %runs, label %wait, label %done\n"                                                    \
+  "\n"                                                                                           \
+  "wait:\n"                                                                                      \
+  "  %ended = call i32 @waitpid(i32 %child, ptr %status, i32 0)\n"                               \
+  "  %found = icmp eq i32 %ended, %child\n"                                                      \
+  "  br i1 %found, label %finished, label %interrupted\n"                                        \
+  "\n"                                                                                           \
+  "interrupted:\n"                                                                               \
+  "  %gone  = call i32 @kill(i32 %child, i32 0)\n"                                               \
+  "  %again = icmp eq i32 %gone, 0\n"                                                            \
+  "  br i1 %again, label %wait, label %lost\n"                                                   \
+  "\n"                                                                                           \
+  "lost:\n"                                                                                      \
+  "  store i32 -1, ptr %code\n"                                                                  \
+  "  br label %done\n"                                                                           \
+  "\n"                                                                                           \
+  "finished:\n"                                                                                  \
+  "  %word    = load i32, ptr %status\n"                                                         \
+  "  %signal  = and i32 %word, 127\n"                                                            \
+  "  %exited  = icmp eq i32 %signal, 0\n"                                                        \
+  "  %shifted = lshr i32 %word, 8\n"                                                             \
+  "  %own     = and i32 %shifted, 255\n"                                                         \
+  "  %result  = select i1 %exited, i32 %own, i32 -1\n"                                           \
+  "  store i32 %result, ptr %code\n"                                                             \
+  "  br label %done\n"                                                                           \
+  "\n"                                                                                           \
+  "done:\n"                                                                                      \
+  "  ret i32 1\n")                                                                               \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_process_can_run", ("ptr", "%path"),                    \
+                   " nounwind", "access",                                                        \
+  "  %barred = call i32 @access(ptr %path, i32 1)\n"                                             \
+  "  %clear  = icmp eq i32 %barred, 0\n"                                                         \
+  "  %usable = zext i1 %clear to i32\n"                                                          \
   "  ret i32 %usable\n")
 
-#define WINDOWS_PROCESSES_TEXT                                                                        \
-  RUNTIME_DEFINED (LARGE_ROUTINE, "i32", "__ada_process_run",                                         \
-                   ("ptr", "%arguments", "ptr", "%output", "i32", "%error_too", "ptr", "%code"),      \
-                   " nounwind",                                                                       \
-                   "_spawnv _creat _dup _dup2 _close",                                                \
-  "entry:\n"                                                                                          \
-  "  store i32 -1, ptr %code\n"                                                                       \
-  "  %program  = load ptr, ptr %arguments\n"                                                          \
-  "  %both     = icmp ne i32 %error_too, 0\n"                                                         \
-  "  %inherits = icmp eq ptr %output, null\n"                                                         \
-  "  br i1 %inherits, label %plain, label %create\n"                                                  \
-  "\n"                                                                                                \
-  "plain:\n"                                                                                          \
-  "  %alone = call iPTR @_spawnv(i32 0, ptr %program, ptr %arguments)\n"                              \
-  "  %exit  = trunc iPTR %alone to i32\n"                                                             \
-  "  store i32 %exit, ptr %code\n"                                                                    \
-  "  ret i32 1\n"                                                                                     \
-  "\n"                                                                                                \
-  "create:\n"                                                                                         \
-  "  %file    = call i32 @_creat(ptr %output, i32 384)\n"                                             \
-  "  %refused = icmp slt i32 %file, 0\n"                                                              \
-  "  br i1 %refused, label %no_file, label %redirect\n"                                               \
-  "\n"                                                                                                \
-  "no_file:\n"                                                                                        \
-  "  ret i32 0\n"                                                                                     \
-  "\n"                                                                                                \
-  "redirect:\n"                                                                                       \
-  "  %saved_output = call i32 @_dup(i32 1)\n"                                                         \
-  "  %_o = call i32 @_dup2(i32 %file, i32 1)\n"                                                       \
-  "  br i1 %both, label %redirect_error, label %run\n"                                                \
-  "\n"                                                                                                \
-  "redirect_error:\n"                                                                                 \
-  "  %kept_error = call i32 @_dup(i32 2)\n"                                                           \
-  "  %_e = call i32 @_dup2(i32 %file, i32 2)\n"                                                       \
-  "  br label %run\n"                                                                                 \
-  "\n"                                                                                                \
-  "run:\n"                                                                                            \
-  "  %saved_error = phi i32 [ -1, %redirect ], [ %kept_error, %redirect_error ]\n"                    \
-  "  %ran    = call iPTR @_spawnv(i32 0, ptr %program, ptr %arguments)\n"                             \
-  "  %result = trunc iPTR %ran to i32\n"                                                              \
-  "  store i32 %result, ptr %code\n"                                                                  \
-  "  %_ro = call i32 @_dup2(i32 %saved_output, i32 1)\n"                                              \
-  "  %_co = call i32 @_close(i32 %saved_output)\n"                                                    \
-  "  br i1 %both, label %restore_error, label %restored\n"                                            \
-  "\n"                                                                                                \
-  "restore_error:\n"                                                                                  \
-  "  %_re = call i32 @_dup2(i32 %saved_error, i32 2)\n"                                               \
-  "  %_ce = call i32 @_close(i32 %saved_error)\n"                                                     \
-  "  br label %restored\n"                                                                            \
-  "\n"                                                                                                \
-  "restored:\n"                                                                                       \
-  "  %_cf = call i32 @_close(i32 %file)\n"                                                            \
-  "  ret i32 1\n")                                                                                    \
-  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_process_can_run", ("ptr", "%path"), " nounwind", "_access", \
-  "  %barred = call i32 @_access(ptr %path, i32 0)\n"                                                 \
-  "  %clear  = icmp eq i32 %barred, 0\n"                                                              \
-  "  %usable = zext i1 %clear to i32\n"                                                               \
+#define WINDOWS_PROCESSES_TEXT                                                                   \
+  RUNTIME_DEFINED (LARGE_ROUTINE, "i32", "__ada_process_run",                                    \
+                   ("ptr", "%arguments", "ptr", "%output", "i32", "%error_too", "ptr", "%code"), \
+                   " nounwind",                                                                  \
+                   "_spawnv _creat _dup _dup2 _close",                                           \
+  "entry:\n"                                                                                     \
+  "  store i32 -1, ptr %code\n"                                                                  \
+  "  %program  = load ptr, ptr %arguments\n"                                                     \
+  "  %both     = icmp ne i32 %error_too, 0\n"                                                    \
+  "  %inherits = icmp eq ptr %output, null\n"                                                    \
+  "  br i1 %inherits, label %plain, label %create\n"                                             \
+  "\n"                                                                                           \
+  "plain:\n"                                                                                     \
+  "  %alone = call iPTR @_spawnv(i32 0, ptr %program, ptr %arguments)\n"                         \
+  "  %exit  = trunc iPTR %alone to i32\n"                                                        \
+  "  store i32 %exit, ptr %code\n"                                                               \
+  "  ret i32 1\n"                                                                                \
+  "\n"                                                                                           \
+  "create:\n"                                                                                    \
+  "  %file    = call i32 @_creat(ptr %output, i32 384)\n"                                        \
+  "  %refused = icmp slt i32 %file, 0\n"                                                         \
+  "  br i1 %refused, label %no_file, label %redirect\n"                                          \
+  "\n"                                                                                           \
+  "no_file:\n"                                                                                   \
+  "  ret i32 0\n"                                                                                \
+  "\n"                                                                                           \
+  "redirect:\n"                                                                                  \
+  "  %saved_output = call i32 @_dup(i32 1)\n"                                                    \
+  "  %_o = call i32 @_dup2(i32 %file, i32 1)\n"                                                  \
+  "  br i1 %both, label %redirect_error, label %run\n"                                           \
+  "\n"                                                                                           \
+  "redirect_error:\n"                                                                            \
+  "  %kept_error = call i32 @_dup(i32 2)\n"                                                      \
+  "  %_e = call i32 @_dup2(i32 %file, i32 2)\n"                                                  \
+  "  br label %run\n"                                                                            \
+  "\n"                                                                                           \
+  "run:\n"                                                                                       \
+  "  %saved_error = phi i32 [ -1, %redirect ], [ %kept_error, %redirect_error ]\n"               \
+  "  %ran    = call iPTR @_spawnv(i32 0, ptr %program, ptr %arguments)\n"                        \
+  "  %result = trunc iPTR %ran to i32\n"                                                         \
+  "  store i32 %result, ptr %code\n"                                                             \
+  "  %_ro = call i32 @_dup2(i32 %saved_output, i32 1)\n"                                         \
+  "  %_co = call i32 @_close(i32 %saved_output)\n"                                               \
+  "  br i1 %both, label %restore_error, label %restored\n"                                       \
+  "\n"                                                                                           \
+  "restore_error:\n"                                                                             \
+  "  %_re = call i32 @_dup2(i32 %saved_error, i32 2)\n"                                          \
+  "  %_ce = call i32 @_close(i32 %saved_error)\n"                                                \
+  "  br label %restored\n"                                                                       \
+  "\n"                                                                                           \
+  "restored:\n"                                                                                  \
+  "  %_cf = call i32 @_close(i32 %file)\n"                                                       \
+  "  ret i32 1\n")                                                                               \
+  RUNTIME_DEFINED (ROUTINE, "i32", "__ada_process_can_run", ("ptr", "%path"),                    \
+                   " nounwind", "_access",                                                       \
+  "  %barred = call i32 @_access(ptr %path, i32 0)\n"                                            \
+  "  %clear  = icmp eq i32 %barred, 0\n"                                                         \
+  "  %usable = zext i1 %clear to i32\n"                                                          \
   "  ret i32 %usable\n")
 
 #define WINDOWS_DIRECTORIES_TEXT                                                              \
