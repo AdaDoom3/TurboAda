@@ -1396,6 +1396,7 @@ Scan_Index Scan_Source_File (const char *text, size_t length, const char *filena
   Scan_Index  index  = Scan_Source (marked ? text + Utf8_Byte_Order_Mark.length : text, limit,
                                     classes, structure);
   if (marked) index.encoding = SOURCE_ENCODING_UTF8;
+  else if (Source_Is_Read_By_Bytes) index.encoding = SOURCE_ENCODING_SINGLE_BYTE;
   Register_Source_For_Diagnostics (filename, &index);
   return index;
 }
@@ -11893,12 +11894,14 @@ bool Object_Size_Is_Strided (Type *type) {
 }
 
 bool Accept_Formal_Is_Bound_By_Reference (Type *formal_type) {
+  if (Class_Wide_Is_Fat (formal_type)) return false;
   Type *type = Get_Underlying (formal_type);
   if (Is_Record (type)) return true;
   return Is_Array_Like (type) and not Type_Needs_Fat_Pointer (type) and Size_Of (type) == 0;
 }
 
 bool Accept_Formal_Is_Bound_As_Fat_Pointer (Type *formal_type) {
+  if (Class_Wide_Is_Fat (formal_type)) return true;
   Type *type = Get_Underlying (formal_type);
   return type and Type_Needs_Fat_Pointer (type) and (Is_Array_Like (type) or Is_Access (type));
 }
@@ -14636,6 +14639,8 @@ bool Formal_Accepts_Some_Reading (Type *parameter_type, Node *actual,
   if (Operand_Denotes_No_Type_Of_Its_Own (actual))
     return Flexible_Can_Denote (actual, parameter_type);
 
+  if (Catenation_Also_Reads_As (actual, parameter_type)) return true;
+
   Interpretation_List interpretations;
   if (not Collect_Actual_Readings (actual, &interpretations)) return false;
 
@@ -15860,10 +15865,10 @@ u32 Count_Argument_Ways_From (Node *actual, Type *expected_type,
                               const Interpretation_List *readings) {
   if (Operand_Denotes_No_Type_Of_Its_Own (actual))
     return Flexible_Can_Denote (actual, expected_type) ? 1 : 0;
-  if (readings->unknown)
-    return not actual or not actual->type
-           or Overload_Formal_Accepts (expected_type, actual->type) ? 1 : 0;
-  return Count_Covered_Ways (readings, expected_type);
+  u32 ways = not readings->unknown ? Count_Covered_Ways (readings, expected_type)
+           : not actual or not actual->type
+             or Overload_Formal_Accepts (expected_type, actual->type) ? 1 : 0;
+  return ways or not Catenation_Also_Reads_As (actual, expected_type) ? ways : 1;
 }
 
 bool Is_Typed_Implicit_Literal (Symbol *candidate) {
@@ -18436,7 +18441,7 @@ Operation_Region Collect_Operations_Of (Type *type, Slice name, Interpretation_L
           continue;
         for (Symbol *subprogram = entry; subprogram;
              subprogram = subprogram->next_overload)
-          if (Is_Subprogram (subprogram) and
+          if (Is_Subprogram (subprogram) and subprogram->visibility != VIS_USE_VISIBLE and
               operates_on (subprogram, region.named_type))
             Interpretation_Add (operations, subprogram, Get_Denoted_Type (subprogram), NULL, NULL);
       }
@@ -21791,6 +21796,8 @@ bool Operand_Fits_Formal (Type *formal, Type **readings, u32 count, Node *operan
 
 bool Operand_Side_Fits_Formal (Type *formal, Type **readings, u32 count, Node *operand) {
   if (count > 0) return Operand_Fits_Formal (formal, readings, count, operand);
+  if (operand and operand->kind == NK_BINARY_OPERATION and operand->binary.operator == TK_AMPERSAND)
+    return Flexible_Can_Denote (operand, formal);
   return not Operand_Denotes_No_Type_Of_Its_Own (operand) or
          Flexible_Can_Denote (operand, formal);
 }
@@ -22186,7 +22193,9 @@ Symbol *Membership_Equality (Type *tested, Node_List *choices, Location at) {
     Reject_At (at, "a value choice of a membership test is compared with the tested value "
                    "by \"=\", and the limited type '%.*s' has no \"=\" visible here",
                (int) tested->name.length, tested->name.data);
-  if (equality and equality->kind == SYMBOL_FUNCTION and not equality->is_predefined
+  if (not equality or equality->is_predefined) equality = Equality_Declared_For (tested);
+  Symbol       *denoted     = Unalias_Operation (Unalias (equality));
+  if (equality and equality->kind == SYMBOL_FUNCTION and not denoted->is_predefined
       and equality->parameter_count == 2)
     return equality;
   return NULL;
@@ -26763,6 +26772,14 @@ bool Catenation_Can_Denote (Node *node, Type *candidate) {
       return false;
   }
   return true;
+}
+
+bool Catenation_Also_Reads_As (Node *node, Type *candidate) {
+  Type *array = Peel_Generic_Actual_View (candidate);
+  return node and Is_String_Type (array)
+         and Catenation_Components_Of (node, CATENATION_WITHOUT_A_TYPE).without_a_type
+         and Predefined_Operator_Interpretation_Is_Visible (array)
+         and Catenation_Can_Denote (node, array);
 }
 
 bool Conditional_Leaves_A_Choice (Node *node) {
@@ -65699,7 +65716,22 @@ u32 Emit_Fat_As_Entry_Word (u32 fat_pointer, const char *what) {
                       REG (Emit_Spill_Fat (fat_pointer, what)));
 }
 
+u32 Emit_Interface_Actual_To_Slot (Node *actual, Type *formal_type) {
+  Value view = Emit_Tagged_View (Lower_Tagged_Operand (actual), actual->type, actual, formal_type,
+                                 false);
+  return Emit_Fat_As_Entry_Word (view.reg, "interface reference entry arg");
+}
+
+u32 Emit_Fat_Access_To_Slot (Node *actual, Value value, Type *formal_type) {
+  if (Access_Value_Takes_An_Interface_Table (actual->type, formal_type))
+    value = Emit_Access_To_Interface (value, actual->type, formal_type);
+  return Emit_Fat_As_Entry_Word (Emit_Coerce (value, To_Representation (formal_type)).reg,
+                                 "access entry arg");
+}
+
 u32 Emit_Entry_Default_To_Slot (Node *default_expression, Type *formal_type) {
+  if (Class_Wide_Is_Fat (formal_type))
+    return Emit_Interface_Actual_To_Slot (default_expression, formal_type);
   if (Is_Array_Like (formal_type) and
       Type_Needs_Fat_Pointer (formal_type))
     return Emit_Fat_As_Entry_Word (
@@ -65711,6 +65743,8 @@ u32 Emit_Entry_Default_To_Slot (Node *default_expression, Type *formal_type) {
   Value          lowered              = Lower_Expression (default_expression);
   u32            value                = lowered.reg;
   Representation value_representation = lowered.representation;
+  if (Entry_Slot_Passes_Access_As_Fat (formal_type))
+    return Emit_Fat_Access_To_Slot (default_expression, lowered, formal_type);
   if (formal_type) {
     Representation formal_representation = To_Representation (formal_type);
     value                = Emit_Convert_Scalar_To_Type (lowered, formal_type,
@@ -67797,6 +67831,8 @@ Value Lower_Conversion_Apply (Node *node, Symbol *symbol) {
 
   if (Is_Access (target_type)) {
     Emit_Accessibility_Check (operand, target_type);
+    if (Access_Value_Takes_An_Interface_Table (source_type, target_type))
+      return Emit_Access_To_Interface (lowered, source_type, target_type);
     Emit_Access_Subtype_Constraint_Check (lowered.reg, lowered.representation, target_type,
                                           "access conversion constraint");
   }
@@ -68441,6 +68477,12 @@ Value Lower_Entry_Call (Node *node, Symbol *symbol,
     Parameter_Mode_Kind mode        = formal ? formal->mode : MODE_IN;
     bool                writes_back = formal and (mode == MODE_OUT or mode == MODE_IN_OUT);
 
+    if (formal and Class_Wide_Is_Fat (formal_type)) {
+      Emit_Rendezvous_Word_Store (parameter_block, slot,
+                                  Emit_Interface_Actual_To_Slot (value_node, formal_type), NULL);
+      continue;
+    }
+
     if (writes_back and formal_type and
         not Accept_Formal_Is_Bound_By_Reference (formal_type) and
         not Is_Composite (Get_Underlying (formal_type))) {
@@ -68534,12 +68576,14 @@ Value Lower_Entry_Call (Node *node, Symbol *symbol,
 
     bool slot_fat_array  = Is_Array_Like (formal_type) and
                            Type_Needs_Fat_Pointer (formal_type);
-    bool slot_fat_access = Entry_Slot_Passes_Access_As_Fat (formal_type) and
-                           Llvm_Is_Fat_Pointer (arg_t.type);
+    bool slot_fat_access = Entry_Slot_Passes_Access_As_Fat (formal_type);
     Emit_Entry_Actual_Subtype_Checks (formal_type, value_node, argument_register, arg_t,
                                       slot_fat_array, slice_staged);
-    if (slot_fat_array or slot_fat_access) {
-      u32 fat_value = slot_fat_array and not slice_staged
+    if (slot_fat_access) {
+      argument_register = Emit_Fat_Access_To_Slot (value_node,
+                                                   Wrap (argument_register, arg_t), formal_type);
+    } else if (slot_fat_array) {
+      u32 fat_value = not slice_staged
         ? Normalize_To_Fat_Pointer (value_node, argument_value,
                                     value_node ? value_node->type : formal_type,
                                     Pick_Bound_Representation (formal_type))
@@ -69071,6 +69115,12 @@ void Bind_Default_Actuals (Symbol *symbol, Symbol *view,
     Tag_Hand held          = Hand_Tag_To (Formal_Is_Controlling (symbol, i)
                                             ? Tag_Indeterminate_Call (default_expression) : NULL,
                                           tag);
+    if (Actual_Binds_As_A_Tagged_View (symbol, i, default_expression) and
+        Type_Needs_Fat_Pointer (symbol->parameters[i].parameter_type)) {
+      Bind_Tagged_Actual (symbol, i, default_expression, &binding[i]);
+      Take_Tag_Back (held);
+      continue;
+    }
     Value    default_value = Lower_Expression (default_expression);
     Take_Tag_Back (held);
     Emit_Initial_Value_Length_Check (formal_type, default_expression, default_value);
@@ -78912,6 +78962,27 @@ Value Emit_Interface_Reference (Value value, Type *source, Node *operand, Type *
   return Wrap (Emit_Build_Fat_Pointer (object, table), FAT_POINTER_REPRESENTATION);
 }
 
+bool Access_Value_Takes_An_Interface_Table (Type *source, Type *target) {
+  return Is_Access (source) and Is_Access (target) and
+         Class_Wide_Is_Fat (Get_Designated (target)) and Is_Tagged (Get_Designated (source));
+}
+
+Value Emit_Access_To_Interface (Value value, Type *source, Type *target) {
+  Type *interface  = Specific_Of (Get_Designated (target));
+  Type *designated = Get_Designated (source);
+  if (Value_Is_An_Interface_Reference (value) and
+      Interface_Slots_Are_A_Prefix (interface, designated))
+    return value;
+  u32 slot   = Emit_Frame_Slot ("alloca " FAT_PTR_TYPE "  ; an access to an interface's class\n");
+  u32 object = Emit_Object_Of_Value (value);
+  Emit ("  store " FAT_PTR_TYPE " zeroinitializer, ptr %s\n", REG (slot));
+  u32   skip = Emit_Open_Null_Skip (object);
+  Value view = Emit_Interface_Reference (value, designated, NULL, interface);
+  Emit ("  store " FAT_PTR_TYPE " %s, ptr %s\n", REG (view.reg), REG (slot));
+  Emit_Close_Null_Skip (skip);
+  return Wrap (Emit_Load_Fat (slot), FAT_POINTER_REPRESENTATION);
+}
+
 Value Emit_Tagged_View (Value value, Type *source, Node *operand, Type *target, bool checked) {
   if (Is_Class_Wide (target) and Is_Interface (target))
     return Emit_Interface_Reference (value, source, operand, Specific_Of (target));
@@ -79018,8 +79089,11 @@ void Bind_Tagged_Actual (Symbol *symbol, u32 slot, Node *actual, Actual_Binding 
                                   : Lower_Tagged_Operand (actual);
   if (Value_Is_An_Interface_Reference (held))
     binding->interface_table = Emit_Extract_Fat_Bounds (held.reg);
-  Value view    = Emit_Tagged_View (held, actual_type, Is_Access (actual->type) ? NULL : actual,
-                                    formal_type, false);
+  Value view    = Access_Value_Takes_An_Interface_Table (actual->type, formal->parameter_type)
+                    ? Emit_Access_To_Interface (held, actual->type, formal->parameter_type)
+                    : Emit_Tagged_View (held, actual_type,
+                                        Is_Access (actual->type) ? NULL : actual, formal_type,
+                                        false);
   bool  spilled = Value_Is_An_Interface_Reference (view) and
                   Class_Wide_Is_Fat (formal->parameter_type);
   binding->actual_type    = actual->type;
@@ -114824,6 +114898,9 @@ Dialect_Switch_Result Dialect_Translate_Switch (Dialect_Kind dialect,
       return DIALECT_SWITCH_CONSUMED;
     case DIALECT_EFFECT_WARNING_LETTERS:
       Dialect_Apply_Warning_Letters (text + strlen (row->spelling));
+      return DIALECT_SWITCH_CONSUMED;
+    case DIALECT_EFFECT_SOURCE_BYTES:
+      Source_Is_Read_By_Bytes = true;
       return DIALECT_SWITCH_CONSUMED;
     case DIALECT_EFFECT_CHECK_LEVEL:
       return Dialect_Apply_Check_Level (dialect, text, text + strlen (row->spelling));

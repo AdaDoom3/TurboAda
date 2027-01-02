@@ -954,7 +954,10 @@ it, whatever case each spells it in.
 A source file is read as UTF-8 when its characters decode as UTF-8 or it opens
 with a byte order mark, and as Latin-1 otherwise; either way an identifier
 names the same characters, and a character literal and a string literal hold
-the characters, not the bytes.
+the characters, not the bytes. GNAT's `-gnatWb`
+([F.6](#f6-dialect-compatibility---gnat---greenhills)) reads a file without a byte
+order mark as Latin-1 whatever it holds, so that the literals of a UTF-8 file
+hold its bytes.
 
 ```ada
 Πλάτων      -- a letter of the Greek script
@@ -26209,8 +26212,8 @@ first row that matches decides, and it has one of four dispositions:
 
 | Disposition | Effect | GNAT | Green Hills |
 |---|---|---|---|
-| mapped | the flag lands on the behavior of this compiler | `-gnatp`: every check omitted, as `--suppress=all`; `-Og`, `-Ofast`, `-Oz`: `-O1`, `-O3`, `-Os`; `-gnatw<letters>`: the warning classes below; `-cargs`, `-bargs`, `-largs`: the sections below | `-check=none`: every check omitted, `-check=all`: nothing, any other level: unsupported; `-G`: `-g`; `-Onone`, `-Ogeneral`, `-Ospeed`, `-Osize`, `-Omax`: `-O0`, `-O2`, `-O3`, `-Os`, `-O3` |
-| accepted | the flag means something to the other toolchain and nothing here, and is read without effect | `-gnato`, `-gnatE`, `-gnatn`, `-gnatN`, `-gnatf`, `-gnatq`, `-gnatv`, `-gnat83`, `-gnata`, `-fstack-check` | `--long_long`, `-ada83` |
+| mapped | the flag lands on the behavior of this compiler | `-gnatp`: every check omitted, as `--suppress=all`; `-Og`, `-Ofast`, `-Oz`: `-O1`, `-O3`, `-Os`; `-gnatw<letters>`: the warning classes below; `-gnatWb`: a source file without a byte order mark is read byte by byte; `-cargs`, `-bargs`, `-largs`: the sections below | `-check=none`: every check omitted, `-check=all`: nothing, any other level: unsupported; `-G`: `-g`; `-Onone`, `-Ogeneral`, `-Ospeed`, `-Osize`, `-Omax`: `-O0`, `-O2`, `-O3`, `-Os`, `-O3` |
+| accepted | the flag means something to the other toolchain and nothing here, and is read without effect | `-gnato`, `-gnatE`, `-gnatn`, `-gnatN`, `-gnatf`, `-gnatq`, `-gnatv`, `-gnat83`, `-gnata`, `-gnatW8`, `-fstack-check` | `--long_long`, `-ada83` |
 | toolchain | the flag belongs to the toolchain's own link: it is handed to the link when the target links through that toolchain's driver ([F.9](#f9-how-a-program-is-linked)), and is otherwise unsupported | | `-cpu=`, `-bsp=`, `-os_dir=`, `-lnk=`, `-map`, `-map=` |
 | unsupported | the flag asks for what this compiler does not do; a warning names it and it is skipped, never an error | `-gnatg`, `-gnatl`, `-gnatQ`, `-gnat95`, `-gnat05`, `-gnat12`, `-gnat2005`, `-gnat2012`, `-gnat2022`, `-gnatec=`, `-gnatem=`, `-gnateT=`, `-gnaty…`, `-gnatV…`, and any other `-gnat…` | `--no_long_long`, `-ada95` |
 
@@ -26675,7 +26678,15 @@ with `Standin`, `Standout`, `Standerr` and `Invalid_FD`; `Open_Read`,
 `Open_Read_Write`, `Open_Append`, `Create_File`, `Read`, `Write`,
 `Close`, `File_Length`, `Delete_File` and `Rename_File`;
 `Is_Regular_File`, `Is_Directory` and `Is_Absolute_Path`; `Getenv` and
-`Setenv`; `Errno_Message`; and `OS_Exit` and `OS_Abort`. The descriptors 0,
+`Setenv`; `Argument_List`, `Spawn`, `Normalize_Arguments`,
+`Locate_Exec_On_Path` and `Locate_Regular_File`; `Errno_Message`; and
+`OS_Exit` and `OS_Abort`. `Spawn` runs a program to its end, as a
+procedure that reports success, as a function that returns the exit
+status, or as a procedure that sends the output to a named file; it does
+not search the path, which is what `Locate_Exec_On_Path` is for. A
+program that cannot be started gives status 1, or -1 on Windows, and one
+that a signal ended gives -1. The `Spawn` that takes a `File_Descriptor`
+and the `Non_Blocking_` forms are not provided. The descriptors 0,
 1 and 2 are the standard input, output and error that `Ada.Text_IO`
 uses, and `Write` flushes, so lines written through either appear in the
 order they were written. A descriptor this package opens is its own, not
